@@ -1,6 +1,6 @@
 // @ts-nocheck
 
-import { csvUrl, getSourceReport, listMeasurements, patchMeasurement, transitionMeasurement } from "./project_control_data";
+import { csvUrl, getSourceReport, listMeasurements, patchActivityQcFeedback, patchMeasurement, transitionMeasurement } from "./project_control_data";
 
 export interface ProjectControlUiDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -19,8 +19,10 @@ const sections = [
   { key: "material", label: "مصالح / بالانس" },
 ];
 const DEFAULT_SECTION = "activity";
+const MEASUREMENT_FIELD_SELECTOR = "[data-pcm-field]";
+const ACTIVITY_QC_FEEDBACK_SELECTOR = "[data-pcm-qc-feedback-station], [data-pcm-qc-feedback-status]";
+const PC_INTERACTIVE_SELECTOR = `${MEASUREMENT_FIELD_SELECTOR}, ${ACTIVITY_QC_FEEDBACK_SELECTOR}`;
 const state: Record<string, any> = {};
-const saveTimers: Record<string, number> = {};
 
 function normalize(v: unknown): string { return String(v ?? "").trim().toLowerCase(); }
 function upper(v: unknown): string { return String(v ?? "").trim().toUpperCase(); }
@@ -130,7 +132,7 @@ function renderKpis(root: HTMLElement, summary: any, section: string): void {
 }
 function statusClass(value: unknown): string {
   const v = upper(value);
-  if (["PASSED", "VERIFIED", "CLOSED"].includes(v)) return "success";
+  if (["APPROVED", "PASSED", "VERIFIED", "CLOSED"].includes(v)) return "success";
   if (["FAILED", "REJECTED"].includes(v)) return "danger";
   if (["MEASURED", "SUBMITTED", "PENDING"].includes(v)) return "warning";
   return "neutral";
@@ -141,6 +143,15 @@ function qcLabel(value: unknown): string {
     PASSED: "تایید QC",
     FAILED: "رد QC",
     NA: "نیاز ندارد",
+  };
+  return map[upper(value)] || String(value || "-");
+}
+function stationStatusLabel(value: unknown): string {
+  const map: Record<string, string> = {
+    PENDING: "در انتظار",
+    APPROVED: "تایید",
+    REJECTED: "رد",
+    RETURNED: "برگشتی",
   };
   return map[upper(value)] || String(value || "-");
 }
@@ -155,6 +166,11 @@ function measurementLabel(value: unknown): string {
 function inputValue(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
 }
+function activeMeasurementField(root: HTMLElement): HTMLElement | null {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !root.contains(active)) return null;
+  return active.matches(MEASUREMENT_FIELD_SELECTOR) ? active : null;
+}
 function pmsBadges(row: any): string {
   const steps = asArray(row?.pms_steps);
   if (!steps.length) return `<span class="muted">-</span>`;
@@ -163,6 +179,144 @@ function pmsBadges(row: any): string {
       ${esc(step?.step_title || step?.step_code || "-")}
     </span>
   `).join(" ");
+}
+function supervisorPmsSelect(row: any, lockedAttr: string): string {
+  const steps = asArray(row?.pms_steps);
+  const current = upper(row?.supervisor_pms_step_code);
+  const disabledAttr = lockedAttr || (!steps.length ? " disabled" : "");
+  return `
+    <select class="form-control compact-input" data-pcm-field="supervisor_pms_step_code" data-row-id="${esc(row.row_id)}"${disabledAttr}>
+      <option value="">انتخاب PMS</option>
+      ${steps.map((step) => {
+        const code = upper(step?.step_code);
+        const label = step?.step_title || step?.step_code || "-";
+        return `<option value="${esc(code)}" ${current === code ? "selected" : ""}>${esc(label)}</option>`;
+      }).join("")}
+    </select>
+  `;
+}
+function permitQcStationSummary(row: any): string {
+  const links = asArray(row?.permit_qc_links);
+  const stations = links.flatMap((link) =>
+    asArray(link?.stations).map((station) => ({
+      ...station,
+      permit_no: link?.permit_no,
+    }))
+  );
+  if (!stations.length) {
+    const linkedCount = Number(row?.linked_count ?? row?.permit_qc_summary?.linked_count ?? 0);
+    const emptyText = linkedCount > 0 ? "بدون ایستگاه" : "در انتظار Permit";
+    return `<span class="muted" data-pcm-qc-stations data-pcm-qc-station-count="0">${esc(emptyText)}</span>`;
+  }
+
+  const labelFor = (station: any) => `${station?.station_label || station?.station_key || "ایستگاه"}: ${stationStatusLabel(station?.status_code)}`;
+  const visible = stations.slice(0, 3).map(labelFor);
+  const more = stations.length > visible.length ? ` +${stations.length - visible.length}` : "";
+  const full = stations.map((station) => {
+    const permitNo = station?.permit_no ? `${station.permit_no} | ` : "";
+    const required = station?.is_required ? "required" : "optional";
+    return `${permitNo}${labelFor(station)} (${required})`;
+  }).join(" | ");
+  return `
+    <span class="muted" data-pcm-qc-stations data-pcm-qc-station-count="${esc(stations.length)}" title="${esc(full)}">
+      ${esc(visible.join("، "))}${esc(more)}
+    </span>
+  `;
+}
+function activityQcFeedbackLabel(value: unknown): string {
+  const map: Record<string, string> = {
+    APPROVED: "تایید فعالیت",
+    RETURNED: "عودت فعالیت",
+    REJECTED: "رد فعالیت",
+  };
+  return map[upper(value)] || String(value || "");
+}
+function activityQcFeedbackValue(station: any, feedback: any): string {
+  const official = upper(station?.status_code);
+  if (official === "APPROVED" || official === "REJECTED") return official;
+  return upper(feedback?.status_code);
+}
+function activityQcFeedbackCell(row: any, lockedAttr: string): string {
+  if (upper(row?.qc_source || "MANUAL") !== "PERMIT_QC") return `<span class="muted">-</span>`;
+  const links = asArray(row?.permit_qc_links);
+  const stations = links.flatMap((link) =>
+    asArray(link?.stations).map((station) => ({
+      ...station,
+      permit_id: link?.id,
+      permit_no: link?.permit_no,
+    }))
+  );
+  if (!stations.length) {
+    const emptyText = Number(row?.linked_count ?? row?.permit_qc_summary?.linked_count ?? 0) > 0 ? "بدون ایستگاه" : "در انتظار Permit";
+    return `<span class="muted" data-pcm-qc-feedback-empty>${esc(emptyText)}</span>`;
+  }
+  const feedbackMap: Record<string, any> = {};
+  asArray(row?.activity_qc_feedback).forEach((feedback) => {
+    const stationId = String(feedback?.permit_station_id || feedback?.station_id || "");
+    if (stationId) feedbackMap[stationId] = feedback;
+  });
+  const selectedStation = stations.find((station) => feedbackMap[String(station?.id || "")]) || stations[0];
+  const selectedStationId = String(selectedStation?.id || "");
+  const selectedFeedback = feedbackMap[selectedStationId] || null;
+  const selectedValue = activityQcFeedbackValue(selectedStation, selectedFeedback);
+  const officialStatus = upper(selectedStation?.status_code);
+  const statusLocked = Boolean(lockedAttr) || officialStatus === "APPROVED" || officialStatus === "REJECTED";
+  const stationDisabled = (Boolean(lockedAttr) || stations.length <= 1) ? " disabled" : "";
+  const statusDisabled = statusLocked ? " disabled" : "";
+  const title = officialStatus === "APPROVED"
+    ? "این ایستگاه از سمت Permit تایید شده است."
+    : officialStatus === "REJECTED"
+      ? "این ایستگاه از سمت Permit رد شده است."
+      : "بازخورد فعالیت در Timeline پرمیت ثبت می‌شود و وضعیت رسمی ایستگاه را تغییر نمی‌دهد.";
+  return `
+    <div class="pc-qc-feedback" title="${esc(title)}">
+      <select class="form-control compact-input" data-pcm-qc-feedback-station data-row-id="${esc(row.row_id)}"${stationDisabled}>
+        ${stations.map((station) => {
+          const stationId = String(station?.id || "");
+          const feedback = feedbackMap[stationId] || {};
+          const label = station?.station_label || station?.station_key || `Station ${stationId}`;
+          const permitNo = station?.permit_no ? `${station.permit_no} / ` : "";
+          return `<option value="${esc(stationId)}"
+            data-official-status="${esc(upper(station?.status_code))}"
+            data-feedback-status="${esc(upper(feedback?.status_code))}"
+            ${stationId === selectedStationId ? "selected" : ""}>${esc(permitNo + label)}</option>`;
+        }).join("")}
+      </select>
+      <select class="form-control compact-input" data-pcm-qc-feedback-status data-row-id="${esc(row.row_id)}" data-row-locked="${lockedAttr ? "1" : "0"}"${statusDisabled}>
+        <option value="" ${!selectedValue ? "selected" : ""}>بازخورد</option>
+        ${["APPROVED", "RETURNED", "REJECTED"].map((value) => (
+          `<option value="${value}" ${selectedValue === value ? "selected" : ""}>${esc(activityQcFeedbackLabel(value))}</option>`
+        )).join("")}
+      </select>
+    </div>
+  `;
+}
+function qcCell(row: any, lockedAttr: string): string {
+  const source = upper(row?.qc_source || "MANUAL");
+  const effectiveStatus = upper(row?.effective_qc_status || row?.qc_status || "PENDING");
+  if (source === "PERMIT_QC") {
+    const summary = row?.permit_qc_summary || {};
+    const linkedCount = summary?.linked_count ?? row?.linked_count ?? 0;
+    const title = [
+      "source: Permit/QC",
+      `linked: ${linkedCount}`,
+      `approved: ${summary?.approved_count ?? 0}`,
+      `pending: ${summary?.pending_count ?? 0}`,
+      `failed: ${summary?.failed_count ?? 0}`,
+    ].join(" | ");
+    return `
+      <span class="module-crud-status is-${statusClass(effectiveStatus)}"
+        data-pcm-qc-source="PERMIT_QC"
+        data-pcm-qc-status="${esc(effectiveStatus)}"
+        data-pcm-qc-linked-count="${esc(linkedCount)}"
+        title="${esc(title)}">${esc(qcLabel(effectiveStatus))}</span>
+    `;
+  }
+  return `
+    <select class="form-control compact-input" data-pcm-field="qc_status" data-row-id="${esc(row.row_id)}" data-pcm-qc-source="MANUAL"${lockedAttr}>
+      ${["PENDING", "PASSED", "FAILED", "NA"].map((v) => `<option value="${v}" ${upper(row.qc_status) === v ? "selected" : ""}>${esc(qcLabel(v))}</option>`).join("")}
+    </select>
+  `;
 }
 function renderReadOnlyTable(root: HTMLElement, data: any): void {
   const columns = asArray(data.columns);
@@ -183,8 +337,7 @@ function renderActivityTable(root: HTMLElement, data: any): void {
         <tr>
           <th>گزارش</th><th>فعالیت</th><th>محل</th><th>واحد پیمانکار</th>
           <th>امروز پیمانکار</th><th>تجمعی پیمانکار</th><th>واحد مشاور</th>
-          <th>امروز مشاور</th><th>تجمعی مشاور</th><th>پیشرفت اعلامی</th>
-          <th>پیشرفت تاییدی</th><th>PMS</th><th>QC</th><th>وضعیت</th><th>اقدامات</th>
+          <th>اندازه تاییدی مشاور</th><th>PMS</th><th>PMS مشاور</th><th>QC</th><th>ایستگاه QC</th><th>بازخورد فعالیت</th><th>وضعیت</th><th>اقدامات</th>
         </tr>
       </thead>
       <tbody>
@@ -200,16 +353,12 @@ function renderActivityTable(root: HTMLElement, data: any): void {
             <td>${esc(row.contractor_today_quantity ?? "-")}</td>
             <td>${esc(row.contractor_cumulative_quantity ?? "-")}</td>
             <td><input class="form-control compact-input" data-pcm-field="supervisor_unit" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.supervisor_unit || row.contractor_unit))}"${lockedAttr}></td>
-            <td><input class="form-control compact-input" type="number" min="0" step="0.01" data-pcm-field="supervisor_today_quantity" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.supervisor_today_quantity))}"${lockedAttr}></td>
-            <td><input class="form-control compact-input" type="number" min="0" step="0.01" data-pcm-field="supervisor_cumulative_quantity" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.supervisor_cumulative_quantity))}"${lockedAttr}></td>
-            <td>${esc(row.claimed_progress_pct ?? "-")}</td>
-            <td><input class="form-control compact-input" type="number" min="0" max="100" step="0.01" data-pcm-field="verified_progress_pct" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.verified_progress_pct))}"${lockedAttr}></td>
+            <td><input class="form-control compact-input" type="number" min="0" step="0.01" data-pcm-field="supervisor_approved_quantity" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.supervisor_approved_quantity ?? row.supervisor_cumulative_quantity))}"${lockedAttr}></td>
             <td>${pmsBadges(row)}</td>
-            <td>
-              <select class="form-control compact-input" data-pcm-field="qc_status" data-row-id="${esc(row.row_id)}"${lockedAttr}>
-                ${["PENDING", "PASSED", "FAILED", "NA"].map((v) => `<option value="${v}" ${upper(row.qc_status) === v ? "selected" : ""}>${esc(qcLabel(v))}</option>`).join("")}
-              </select>
-            </td>
+            <td>${supervisorPmsSelect(row, lockedAttr)}</td>
+            <td>${qcCell(row, lockedAttr)}</td>
+            <td>${upper(row?.qc_source || "MANUAL") === "PERMIT_QC" ? permitQcStationSummary(row) : `<span class="muted">-</span>`}</td>
+            <td>${activityQcFeedbackCell(row, lockedAttr)}</td>
             <td><span class="module-crud-status is-${statusClass(row.measurement_status)}" data-pcm-status-for="${esc(row.row_id)}">${esc(measurementLabel(row.measurement_status || "DRAFT"))}</span></td>
             <td>
               <button type="button" class="btn btn-sm" data-pc-action="finalize" data-row-id="${esc(row.row_id)}"${locked ? " disabled title=\"این ردیف نهایی شده است.\"" : ""}>نهایی‌سازی</button>
@@ -246,31 +395,53 @@ function bindActivityTableActions(root: HTMLElement, key: string, deps: ProjectC
       try {
         await transitionMeasurement(Number((button as HTMLElement).dataset.rowId || 0), "VERIFIED", deps);
         deps.showToast("ردیف فعالیت نهایی شد.", "success");
-        void load(root, key, deps);
+        void load(root, key, deps, { force: true });
       } catch (err) {
         deps.showToast(err instanceof Error ? err.message : "نهایی‌سازی انجام نشد.", "error");
       }
     });
   });
 }
-async function load(root: HTMLElement, key: string, deps: ProjectControlUiDeps): Promise<void> {
+async function load(root: HTMLElement, key: string, deps: ProjectControlUiDeps, options: { force?: boolean } = {}): Promise<void> {
+  state[key] ||= {};
   const section = currentSection(key);
   syncSectionChrome(root, key);
+  if (!options.force && section === "activity" && activeMeasurementField(root)) {
+    state[key].deferredLoad = true;
+    return;
+  }
+  const loadSeq = Number(state[key].loadSeq || 0) + 1;
+  state[key].loadSeq = loadSeq;
+  state[key].loading = true;
   if (section === "activity") {
     const data = await listMeasurements(measurementParams(root), deps);
+    if (loadSeq !== Number(state[key].loadSeq || 0)) return;
     state[key].data = data;
+    if (!options.force && activeMeasurementField(root)) {
+      state[key].deferredLoad = true;
+      state[key].loading = false;
+      state[key].hasLoaded = true;
+      return;
+    }
     renderKpis(root, data.summary || {}, section);
     renderActivityTable(root, data);
     bindActivityTableActions(root, key, deps);
+    state[key].loading = false;
+    state[key].hasLoaded = true;
+    state[key].deferredLoad = false;
     return;
   }
   const data = await fetchJson(deps, `/api/v1/site-logs/reports/table?${reportParams(root, key)}`);
+  if (loadSeq !== Number(state[key].loadSeq || 0)) return;
   state[key].data = data;
   renderKpis(root, data.summary || {}, section);
   renderReadOnlyTable(root, data);
+  state[key].loading = false;
+  state[key].hasLoaded = true;
+  state[key].deferredLoad = false;
 }
 function fieldPayload(field: string, raw: string): Record<string, unknown> {
-  if (["supervisor_today_quantity", "supervisor_cumulative_quantity", "verified_progress_pct"].includes(field)) {
+  if (["supervisor_today_quantity", "supervisor_cumulative_quantity", "supervisor_approved_quantity", "verified_progress_pct"].includes(field)) {
     return { [field]: raw.trim() ? Number(raw) : null };
   }
   return { [field]: raw.trim() || null };
@@ -291,10 +462,61 @@ async function saveField(root: HTMLElement, key: string, deps: ProjectControlUiD
     deps.showToast(err instanceof Error ? err.message : "ذخیره اندازه‌گیری انجام نشد.", "error");
   }
 }
+function syncActivityQcFeedbackStatus(stationSelect: HTMLSelectElement): void {
+  const rowEl = stationSelect.closest("tr");
+  const statusSelect = rowEl?.querySelector("[data-pcm-qc-feedback-status]") as HTMLSelectElement | null;
+  const selectedOption = stationSelect.selectedOptions?.[0] as HTMLOptionElement | undefined;
+  if (!statusSelect || !selectedOption) return;
+  const official = upper(selectedOption.dataset.officialStatus);
+  const feedback = upper(selectedOption.dataset.feedbackStatus);
+  const officialFinal = official === "APPROVED" || official === "REJECTED";
+  statusSelect.disabled = statusSelect.dataset.rowLocked === "1" || officialFinal;
+  statusSelect.value = officialFinal ? official : feedback;
+}
+async function saveActivityQcFeedback(
+  root: HTMLElement,
+  key: string,
+  deps: ProjectControlUiDeps,
+  statusSelect: HTMLSelectElement
+): Promise<void> {
+  if (statusSelect.disabled) return;
+  const rowEl = statusSelect.closest("tr");
+  const stationSelect = rowEl?.querySelector("[data-pcm-qc-feedback-station]") as HTMLSelectElement | null;
+  const rowId = Number(statusSelect.dataset.rowId || 0);
+  const permitStationId = Number(stationSelect?.value || 0);
+  const statusCode = upper(statusSelect.value);
+  if (!rowId || !permitStationId || !statusCode) return;
+
+  let note = "";
+  if (statusCode === "RETURNED" || statusCode === "REJECTED") {
+    const promptText = statusCode === "RETURNED" ? "دلیل عودت فعالیت را وارد کنید:" : "دلیل رد فعالیت را وارد کنید:";
+    const entered = window.prompt(promptText, "");
+    if (entered === null) {
+      if (stationSelect) syncActivityQcFeedbackStatus(stationSelect);
+      return;
+    }
+    note = String(entered || "").trim();
+  }
+
+  try {
+    const result = await patchActivityQcFeedback(
+      rowId,
+      { permit_station_id: permitStationId, status_code: statusCode, note },
+      deps
+    );
+    const message = String((result?.data as any)?.message || "بازخورد QC فعالیت ثبت شد.");
+    deps.showToast(message, "success");
+    void load(root, key, deps, { force: true });
+  } catch (err) {
+    deps.showToast(err instanceof Error ? err.message : "ثبت بازخورد QC فعالیت انجام نشد.", "error");
+    if (stationSelect) syncActivityQcFeedbackStatus(stationSelect);
+  }
+}
 function renderSourceDrawer(root: HTMLElement, payload: any): void {
   const data = payload?.data || {};
   const log = data?.site_log || {};
   const row = data?.row || {};
+  const sourceLogs = asArray(data?.source_logs || row?.source_reports);
   q(root, "[data-pc-drawer]")!.innerHTML = `
     <div class="module-drawer open">
       <div class="module-drawer-header">
@@ -315,6 +537,26 @@ function renderSourceDrawer(root: HTMLElement, payload: any): void {
           <h4>${esc(row.activity_title || "-")}</h4>
           <p>${esc(log.current_work_summary || log.summary || "-")}</p>
         </div>
+        ${sourceLogs.length > 1 ? `
+          <div class="module-card module-card-flat">
+            <h4>گزارش‌های منبع</h4>
+            <div class="table-responsive">
+              <table class="edms-table compact">
+                <thead><tr><th>گزارش</th><th>تاریخ</th><th>امروز پیمانکار</th><th>تجمعی پیمانکار</th></tr></thead>
+                <tbody>
+                  ${sourceLogs.map((item) => `
+                    <tr>
+                      <td>${esc(item?.log_no || "-")}</td>
+                      <td>${esc(item?.log_date || "-")}</td>
+                      <td>${esc(item?.contractor_today_quantity ?? "-")}</td>
+                      <td>${esc(item?.contractor_cumulative_quantity ?? "-")}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ""}
       </div>
     </div>
   `;
@@ -400,19 +642,28 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
     </div>
   `;
   syncSectionChrome(root, key);
+  root.addEventListener("pointerdown", (ev) => {
+    const target = ev.target as HTMLElement;
+    if (!target.closest(PC_INTERACTIVE_SELECTOR)) return;
+    ev.stopPropagation();
+  });
   root.addEventListener("click", async (ev) => {
     const target = ev.target as HTMLElement;
+    if (target.closest(PC_INTERACTIVE_SELECTOR)) {
+      ev.stopPropagation();
+      return;
+    }
     const sectionEl = target.closest("[data-pc-section]") as HTMLElement | null;
     if (sectionEl) {
       setSection(key, sectionEl.dataset.pcSection);
       syncSectionChrome(root, key);
-      void load(root, key, deps);
+      void load(root, key, deps, { force: true });
       return;
     }
     const actionEl = target.closest("[data-pc-action]") as HTMLElement | null;
     if (!actionEl) return;
     const action = actionEl.dataset.pcAction || "";
-    if (action === "run") void load(root, key, deps);
+    if (action === "run") void load(root, key, deps, { force: true });
     if (action === "csv") {
       if (currentSection(key) === "activity") window.open(csvUrl("wide", measurementParams(root)), "_blank");
       else window.open(`/api/v1/site-logs/reports/table.csv?${reportParams(root, key)}`, "_blank");
@@ -430,7 +681,7 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
       try {
         await transitionMeasurement(Number(actionEl.dataset.rowId || 0), "VERIFIED", deps);
         deps.showToast("ردیف فعالیت نهایی شد.", "success");
-        void load(root, key, deps);
+        void load(root, key, deps, { force: true });
       } catch (err) {
         deps.showToast(err instanceof Error ? err.message : "نهایی‌سازی انجام نشد.", "error");
       }
@@ -446,24 +697,58 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
   });
   root.addEventListener("change", (ev) => {
     const target = ev.target as HTMLElement;
-    if (target.matches("[data-pc-filter]")) void load(root, key, deps);
-    if (target.matches("[data-pcm-field]")) void saveField(root, key, deps, target as HTMLInputElement | HTMLSelectElement);
+    if (target.matches("[data-pcm-qc-feedback-station]")) {
+      ev.stopPropagation();
+      syncActivityQcFeedbackStatus(target as HTMLSelectElement);
+      return;
+    }
+    if (target.matches("[data-pcm-qc-feedback-status]")) {
+      ev.stopPropagation();
+      void saveActivityQcFeedback(root, key, deps, target as HTMLSelectElement);
+      return;
+    }
+    if (target.matches(MEASUREMENT_FIELD_SELECTOR)) {
+      ev.stopPropagation();
+      void saveField(root, key, deps, target as HTMLInputElement | HTMLSelectElement);
+      return;
+    }
+    if (target.matches("[data-pc-filter]")) void load(root, key, deps, { force: true });
   });
   root.addEventListener("input", (ev) => {
-    const target = ev.target as HTMLInputElement;
-    if (!target.matches("[data-pcm-field]")) return;
-    const timerKey = `${target.dataset.rowId}:${target.dataset.pcmField}`;
-    window.clearTimeout(saveTimers[timerKey]);
-    saveTimers[timerKey] = window.setTimeout(() => void saveField(root, key, deps, target), 320);
+    const target = ev.target as HTMLElement;
+    if (!target.matches(MEASUREMENT_FIELD_SELECTOR)) return;
+    ev.stopPropagation();
+  });
+  root.addEventListener("keydown", (ev) => {
+    const target = ev.target as HTMLElement;
+    if (ev.key !== "Enter" || !target.matches(MEASUREMENT_FIELD_SELECTOR)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    void saveField(root, key, deps, target as HTMLInputElement | HTMLSelectElement);
+    (target as HTMLInputElement | HTMLSelectElement).blur();
+  });
+  root.addEventListener("focusout", (ev) => {
+    const target = ev.target as HTMLElement;
+    if (!target.matches(MEASUREMENT_FIELD_SELECTOR)) return;
+    window.setTimeout(() => {
+      if (activeMeasurementField(root)) return;
+      if (!state[key]?.deferredLoad) return;
+      void load(root, key, deps, { force: true });
+    }, 0);
   });
 }
 async function open(moduleKey: string, tabKey: string, deps: ProjectControlUiDeps): Promise<boolean> {
   const root = rootFor(moduleKey, tabKey);
   if (!root) return false;
   const key = keyOf(moduleKey, tabKey);
+  state[key] ||= {};
   setSection(key, state[key]?.section || DEFAULT_SECTION);
   renderShell(root, key, deps);
-  await load(root, key, deps);
+  if (!state[key].hasLoaded && !state[key].loading) {
+    await load(root, key, deps);
+  } else {
+    syncSectionChrome(root, key);
+  }
   return true;
 }
 export function createProjectControlUiBridge(): ProjectControlUiBridge {

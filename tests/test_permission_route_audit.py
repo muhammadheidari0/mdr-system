@@ -33,6 +33,7 @@ PUBLIC_OR_TOKEN_ROUTE_WHITELIST = {
     "/api/v1/storage/site-manifest",
     "/api/v1/storage/site-agent/download/{file_id}",
     "/api/v1/storage/site-agent/heartbeat",
+    "/api/v1/site-logs/reports/table.csv",
 }
 
 

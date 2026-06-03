@@ -40,6 +40,14 @@ export interface TransmittalMutationsBridge {
   previewCover(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<{ html: string; fileName: string }>;
   downloadCover(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Blob>;
   downloadPackage(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Blob>;
+  uploadSignedFile(
+    transmittalId: string,
+    file: File,
+    deps: TransmittalMutationHttpDeps
+  ): Promise<Record<string, unknown>>;
+  downloadSignedFile(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Blob>;
+  previewSignedFile(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Blob>;
+  deleteSignedFile(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Record<string, unknown>>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -153,6 +161,61 @@ async function downloadPackage(transmittalId: string, deps: TransmittalMutationH
   return response.blob();
 }
 
+async function uploadSignedFile(
+  transmittalId: string,
+  file: File,
+  deps: TransmittalMutationHttpDeps
+): Promise<Record<string, unknown>> {
+  const id = String(transmittalId || "").trim();
+  const formData = new FormData();
+  formData.append("file", file);
+  return requestJson(
+    `/api/v1/transmittal/item/${encodeURIComponent(id)}/signed-file`,
+    {
+      method: "POST",
+      body: formData,
+    },
+    deps
+  );
+}
+
+async function signedFileBlob(
+  transmittalId: string,
+  endpoint: "download" | "preview",
+  deps: TransmittalMutationHttpDeps
+): Promise<Blob> {
+  const id = String(transmittalId || "").trim();
+  const response = await deps.fetch(`/api/v1/transmittal/item/${encodeURIComponent(id)}/signed-file/${endpoint}`);
+  if (!response.ok) {
+    let message = endpoint === "preview" ? "Preview failed" : "Download failed";
+    const body = asRecord(await parseJsonSafe(response.clone()));
+    const detail = String(body.detail || body.message || "").trim();
+    if (detail) message = detail;
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
+async function downloadSignedFile(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Blob> {
+  return signedFileBlob(transmittalId, "download", deps);
+}
+
+async function previewSignedFile(transmittalId: string, deps: TransmittalMutationHttpDeps): Promise<Blob> {
+  return signedFileBlob(transmittalId, "preview", deps);
+}
+
+async function deleteSignedFile(
+  transmittalId: string,
+  deps: TransmittalMutationHttpDeps
+): Promise<Record<string, unknown>> {
+  const id = String(transmittalId || "").trim();
+  return requestJson(
+    `/api/v1/transmittal/item/${encodeURIComponent(id)}/signed-file`,
+    { method: "DELETE" },
+    deps
+  );
+}
+
 async function previewCover(
   transmittalId: string,
   deps: TransmittalMutationHttpDeps
@@ -182,5 +245,9 @@ export function createTransmittalMutationsBridge(): TransmittalMutationsBridge {
     previewCover,
     downloadCover,
     downloadPackage,
+    uploadSignedFile,
+    downloadSignedFile,
+    previewSignedFile,
+    deleteSignedFile,
   };
 }

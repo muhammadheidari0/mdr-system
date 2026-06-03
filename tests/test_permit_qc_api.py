@@ -4,7 +4,7 @@ import uuid
 
 from fastapi.testclient import TestClient
 
-from app.db.models import Discipline, Organization, Project
+from app.db.models import Discipline, Organization, OrganizationApprovalRoute, Project
 from app.db.session import SessionLocal
 from app.main import app
 from tests.auth_helpers import get_auth_headers
@@ -15,6 +15,43 @@ client = TestClient(app)
 
 def _admin_headers() -> dict[str, str]:
     return get_auth_headers(client)
+
+
+def _current_user_org_id(headers: dict[str, str]) -> int:
+    res = client.get("/api/v1/auth/me", headers=headers)
+    assert res.status_code == 200, res.text
+    return int(res.json().get("organization_id") or 0)
+
+
+def _ensure_permit_approval_route(headers: dict[str, str], *, consultant_org_id: int, project_code: str) -> None:
+    contractor_org_id = _current_user_org_id(headers)
+    assert contractor_org_id > 0
+    with SessionLocal() as db:
+        row = (
+            db.query(OrganizationApprovalRoute)
+            .filter(
+                OrganizationApprovalRoute.contractor_org_id == contractor_org_id,
+                OrganizationApprovalRoute.approver_org_id == int(consultant_org_id),
+                OrganizationApprovalRoute.project_code == str(project_code).upper(),
+                OrganizationApprovalRoute.organization_contract_id.is_(None),
+            )
+            .first()
+        )
+        if row is None:
+            row = OrganizationApprovalRoute(
+                contractor_org_id=contractor_org_id,
+                approver_org_id=int(consultant_org_id),
+                project_code=str(project_code).upper(),
+                organization_contract_id=None,
+                sort_order=1,
+            )
+            db.add(row)
+        row.applies_to_permit_qc = True
+        row.applies_to_site_log = False
+        row.applies_to_comm_items = False
+        row.is_default = True
+        row.is_active = True
+        db.commit()
 
 
 def _seed_project_discipline_and_org() -> tuple[str, str, int]:
@@ -121,14 +158,45 @@ def _seed_template(
     return template_id, station_id, check_id
 
 
+def _assign_template(
+    headers: dict[str, str],
+    *,
+    template_id: int,
+    project_code: str,
+    discipline_code: str,
+) -> int:
+    assignment_res = client.post(
+        "/api/v1/permit-qc/template-assignments/upsert",
+        headers=headers,
+        json={
+            "template_id": template_id,
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "priority": 100,
+            "is_active": True,
+        },
+    )
+    assert assignment_res.status_code == 200, assignment_res.text
+    assignment_id = int((assignment_res.json().get("data") or {}).get("id") or 0)
+    assert assignment_id > 0
+    return assignment_id
+
+
 def test_permit_qc_core_flow_with_review_timeline_and_attachments() -> None:
     headers = _admin_headers()
     project_code, discipline_code, consultant_org_id = _seed_project_discipline_and_org()
+    _ensure_permit_approval_route(headers, consultant_org_id=consultant_org_id, project_code=project_code)
     template_id, _, _ = _seed_template(
         headers,
         project_code=project_code,
         discipline_code=discipline_code,
         consultant_org_id=consultant_org_id,
+    )
+    _assign_template(
+        headers,
+        template_id=template_id,
+        project_code=project_code,
+        discipline_code=discipline_code,
     )
 
     permit_no = f"{project_code}-PERMIT-{uuid.uuid4().hex[:6]}".upper()
@@ -226,6 +294,13 @@ def test_permit_qc_core_flow_with_review_timeline_and_attachments() -> None:
     attachments = attachments_res.json().get("data") or []
     assert any(int(item.get("id") or 0) == attachment_id for item in attachments)
 
+    download_res = client.get(
+        f"/api/v1/permit-qc/attachments/{attachment_id}/download?module_key=contractor",
+        headers=headers,
+    )
+    assert download_res.status_code == 200, download_res.text
+    assert b"permit qc test" in download_res.content
+
     timeline_res = client.get(
         f"/api/v1/permit-qc/{permit_id}/timeline?module_key=contractor",
         headers=headers,
@@ -246,11 +321,52 @@ def test_permit_qc_core_flow_with_review_timeline_and_attachments() -> None:
     assert delete_attachment_res.status_code == 200, delete_attachment_res.text
     assert delete_attachment_res.json().get("ok") is True
 
+    attachments_after_delete = client.get(
+        f"/api/v1/permit-qc/{permit_id}/attachments?module_key=contractor",
+        headers=headers,
+    )
+    assert attachments_after_delete.status_code == 200, attachments_after_delete.text
+    assert all(
+        int(item.get("id") or 0) != attachment_id
+        for item in (attachments_after_delete.json().get("data") or [])
+    )
+
+    download_after_delete = client.get(
+        f"/api/v1/permit-qc/attachments/{attachment_id}/download?module_key=contractor",
+        headers=headers,
+    )
+    assert download_after_delete.status_code == 404
+
+    timeline_after_delete = client.get(
+        f"/api/v1/permit-qc/{permit_id}/timeline?module_key=contractor",
+        headers=headers,
+    )
+    assert timeline_after_delete.status_code == 200, timeline_after_delete.text
+    event_types_after_delete = {
+        str(item.get("event_type") or "")
+        for item in (timeline_after_delete.json().get("data") or [])
+    }
+    assert "ATTACHMENT_DELETE" in event_types_after_delete
+
 
 def test_permit_qc_cancel_in_draft() -> None:
     headers = _admin_headers()
     project_code, discipline_code, consultant_org_id = _seed_project_discipline_and_org()
+    _ensure_permit_approval_route(headers, consultant_org_id=consultant_org_id, project_code=project_code)
     permit_no = f"{project_code}-CAN-{uuid.uuid4().hex[:6]}".upper()
+
+    template_id, _, _ = _seed_template(
+        headers,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        consultant_org_id=consultant_org_id,
+    )
+    _assign_template(
+        headers,
+        template_id=template_id,
+        project_code=project_code,
+        discipline_code=discipline_code,
+    )
 
     create_res = client.post(
         "/api/v1/permit-qc/create",
@@ -262,6 +378,7 @@ def test_permit_qc_cancel_in_draft() -> None:
             "title": "Cancel case",
             "project_code": project_code,
             "discipline_code": discipline_code,
+            "template_id": template_id,
             "consultant_org_id": consultant_org_id,
         },
     )
@@ -276,3 +393,39 @@ def test_permit_qc_cancel_in_draft() -> None:
     assert cancel_res.status_code == 200, cancel_res.text
     cancelled = cancel_res.json().get("data") or {}
     assert cancelled.get("status_code") == "CANCELLED"
+
+
+def test_permit_qc_contractor_create_generates_number_and_rejects_consultant_module() -> None:
+    headers = _admin_headers()
+    project_code, discipline_code, consultant_org_id = _seed_project_discipline_and_org()
+    _ensure_permit_approval_route(headers, consultant_org_id=consultant_org_id, project_code=project_code)
+
+    consultant_module_res = client.post(
+        "/api/v1/permit-qc/create",
+        headers=headers,
+        json={
+            "module_key": "consultant",
+            "title": "Consultant module create should fail",
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "consultant_org_id": consultant_org_id,
+        },
+    )
+    assert consultant_module_res.status_code == 403, consultant_module_res.text
+
+    create_res = client.post(
+        "/api/v1/permit-qc/create",
+        headers=headers,
+        json={
+            "module_key": "contractor",
+            "title": "Auto numbered permit",
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "consultant_org_id": consultant_org_id,
+        },
+    )
+    assert create_res.status_code == 200, create_res.text
+    created = create_res.json().get("data") or {}
+    assert str(created.get("permit_no") or "").startswith(f"{project_code}-PERMIT-")
+    assert created.get("permit_date")
+    assert created.get("approver_org_id") == consultant_org_id

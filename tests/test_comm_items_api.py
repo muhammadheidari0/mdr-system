@@ -239,7 +239,7 @@ def test_comm_items_requests_tab_returns_rfi_and_ncr() -> None:
         "project_code": project_code,
         "discipline_code": discipline_code,
         "title": f"NCR mixed {uuid4().hex[:6]}",
-        "status_code": "ISSUED",
+        "status_code": "DRAFT",
         "priority": "NORMAL",
         "ncr": {
             "kind": "NCR",
@@ -293,7 +293,7 @@ def test_comm_items_reject_cross_type_detail_payloads() -> None:
         "project_code": project_code,
         "discipline_code": discipline_code,
         "title": f"NCR wrong {uuid4().hex[:6]}",
-        "status_code": "ISSUED",
+        "status_code": "DRAFT",
         "ncr": {
             "kind": "NCR",
             "severity": "MAJOR",
@@ -334,7 +334,7 @@ def test_comm_items_attachment_slot_validation_and_real_formats() -> None:
         "project_code": project_code,
         "discipline_code": discipline_code,
         "title": f"NCR attach {uuid4().hex[:6]}",
-        "status_code": "ISSUED",
+        "status_code": "DRAFT",
         "ncr": {
             "kind": "NCR",
             "severity": "MAJOR",

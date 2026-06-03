@@ -60,7 +60,7 @@ function requiresNote(
 
 function canUseReviewResult(statusCode: unknown): boolean {
   const status = normalize(statusCode);
-  return ["IN_REVIEW", "APPROVED", "APPROVED_AS_NOTED", "REVISE_RESUBMIT", "REJECTED", "CLOSED"].includes(status);
+  return ["RESPONDED", "CLOSED"].includes(status);
 }
 
 export function createCommItemsWorkflowBridge(): CommItemsWorkflowBridge {

@@ -94,6 +94,20 @@ def _create_template_with_single_check(
     check_rows = ((((check_res.json().get("data") or {}).get("stations") or [{}])[0].get("checks") or []))
     check_id = int((check_rows[0].get("id") or 0))
     assert check_id > 0
+
+    assignment_res = client.post(
+        "/api/v1/permit-qc/template-assignments/upsert",
+        headers=headers,
+        json={
+            "template_id": template_id,
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "priority": 100,
+            "is_active": True,
+        },
+    )
+    assert assignment_res.status_code == 200, assignment_res.text
+
     return template_id, station_id, check_id
 
 

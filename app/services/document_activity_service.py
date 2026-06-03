@@ -24,6 +24,8 @@ def serialize_document_snapshot(document: MdrDocument | None) -> dict[str, Any] 
         "doc_title_e": document.doc_title_e,
         "doc_title_p": document.doc_title_p,
         "subject": document.subject,
+        "preparer_org_id": int(document.preparer_org_id or 0) or None,
+        "preparer_org_code": document.preparer_org_code,
         "project_code": document.project_code,
         "phase_code": document.phase_code,
         "discipline_code": document.discipline_code,

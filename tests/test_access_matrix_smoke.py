@@ -90,9 +90,11 @@ def test_smoke_navigation_for_all_org_categories() -> None:
         "module_reports:read",
         "module_site_logs_contractor:read",
         "module_comm_items_contractor:read",
+        "module_material_requests_contractor:read",
         "module_permit_qc_contractor:read",
         "module_site_logs_consultant:read",
         "module_comm_items_consultant:read",
+        "module_material_requests_consultant:read",
         "module_permit_qc_consultant:read",
     ]
 
@@ -258,6 +260,8 @@ def test_navigation_hides_tabs_when_module_visibility_lacks_domain_read() -> Non
     consultant_modified["user"]["site_logs:read"] = False
     consultant_modified["user"]["module_comm_items_consultant:read"] = True
     consultant_modified["user"]["comm_items:read"] = True
+    consultant_modified["user"]["module_material_requests_consultant:read"] = True
+    consultant_modified["user"]["material_requests:read"] = False
     consultant_modified["user"]["module_permit_qc_consultant:read"] = True
     consultant_modified["user"]["permit_qc:read"] = False
 
@@ -266,6 +270,8 @@ def test_navigation_hides_tabs_when_module_visibility_lacks_domain_read() -> Non
     contractor_modified["user"]["hub_contractor:read"] = True
     contractor_modified["user"]["module_comm_items_contractor:read"] = True
     contractor_modified["user"]["comm_items:read"] = False
+    contractor_modified["user"]["module_material_requests_contractor:read"] = True
+    contractor_modified["user"]["material_requests:read"] = False
     contractor_modified["user"]["module_site_logs_contractor:read"] = True
     contractor_modified["user"]["site_logs:read"] = True
 
@@ -300,6 +306,7 @@ def test_navigation_hides_tabs_when_module_visibility_lacks_domain_read() -> Non
         consultant_tabs = consultant_body.get("consultant_tabs", {})
         assert consultant_tabs.get("inspection") is False
         assert consultant_tabs.get("defects") is True
+        assert consultant_tabs.get("material_requests") is False
         assert consultant_tabs.get("instructions") is True
         assert consultant_tabs.get("control") is True
         assert consultant_tabs.get("permit_qc") is False
@@ -310,6 +317,7 @@ def test_navigation_hides_tabs_when_module_visibility_lacks_domain_read() -> Non
         contractor_tabs = contractor_body.get("contractor_tabs", {})
         assert contractor_tabs.get("execution") is True
         assert contractor_tabs.get("requests") is False
+        assert contractor_tabs.get("material_requests") is False
     finally:
         _save_matrix(admin, "consultant", consultant_original)
         _save_matrix(admin, "contractor", contractor_original)
@@ -504,7 +512,7 @@ def test_smoke_endpoint_authorization_respects_permission_matrix_for_contractor(
     contractor_payload = _get_matrix(admin, "contractor")
     contractor_original = deepcopy(contractor_payload.get("matrix") or {})
     available = set(str(item) for item in (contractor_payload.get("permissions") or []))
-    target_permissions = ("workboard:read", "site_logs:read", "comm_items:read", "bim:read")
+    target_permissions = ("workboard:read", "site_logs:read", "comm_items:read", "material_requests:read", "bim:read")
     can_toggle = [permission for permission in target_permissions if permission in available]
     assert can_toggle
 
@@ -519,6 +527,7 @@ def test_smoke_endpoint_authorization_respects_permission_matrix_for_contractor(
             "/api/v1/workboard/catalog",
             "/api/v1/site-logs/catalog",
             "/api/v1/comm-items/catalog",
+            "/api/v1/material-requests/catalog?module_key=contractor",
             "/api/v1/bim/config",
         ]
         for url in baseline_urls:
@@ -535,6 +544,7 @@ def test_smoke_endpoint_authorization_respects_permission_matrix_for_contractor(
             "/api/v1/workboard/catalog": 403,
             "/api/v1/site-logs/catalog": 403,
             "/api/v1/comm-items/catalog": 403,
+            "/api/v1/material-requests/catalog?module_key=contractor": 403,
             "/api/v1/bim/config": 403,
         }
         for url, expected_status in blocked_expectations.items():

@@ -62,6 +62,7 @@
             <th>کد</th>
             <th>نام سازمان</th>
             <th>قراردادها</th>
+            <th>تاییدکننده‌ها</th>
             <th>نوع</th>
             <th>والد</th>
             <th>کاربران</th>
@@ -72,7 +73,7 @@
         </thead>
         <tbody id="organizationsTableBody">
           <tr>
-            <td colspan="10" class="center-text muted" style="padding: 36px;">در حال بارگذاری سازمان‌ها...</td>
+            <td colspan="11" class="center-text muted" style="padding: 36px;">در حال بارگذاری سازمان‌ها...</td>
           </tr>
         </tbody>
       </table>
@@ -149,6 +150,20 @@
           </button>
         </div>
         <div id="organizationContractsList" class="organization-contracts-list"></div>
+      </section>
+
+      <section class="organization-approval-routes-section">
+        <div class="organization-contracts-header">
+          <div>
+            <label class="form-label-sm">سازمان‌های تاییدکننده Permit / گزارش</label>
+            <small class="form-help">برای سازمان پیمانکار مشخص کنید پرمیت‌ها و گزارش‌های کارگاهی برای کدام مشاور یا کارفرما ارسال شوند.</small>
+          </div>
+          <button type="button" class="btn-secondary" data-org-action="add-approval-route-row">
+            <span class="material-icons-round">add</span>
+            افزودن تاییدکننده
+          </button>
+        </div>
+        <div id="organizationApprovalRoutesList" class="organization-approval-routes-list"></div>
       </section>
     </form>
 

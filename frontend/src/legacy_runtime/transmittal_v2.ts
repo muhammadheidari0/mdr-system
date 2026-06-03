@@ -347,6 +347,17 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         return normalizeTr2FileKind(value) === "native" ? "Native" : "PDF";
     }
 
+    function formatBytes(value) {
+        const bytes = Number(value || 0);
+        if (!Number.isFinite(bytes) || bytes <= 0) return "-";
+        if (bytes < 1024) return `${bytes} B`;
+        const kb = bytes / 1024;
+        if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+        const mb = kb / 1024;
+        if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+        return `${(mb / 1024).toFixed(1)} GB`;
+    }
+
     function normalizeTr2FileOptions(options, fallback = "pdf", includeFallback = true) {
         const source = Array.isArray(options) ? options : [];
         const seen = new Set();
@@ -589,6 +600,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         state.searchDocs = [];
         const projectEl = document.getElementById("tr2-project");
         const subjectEl = document.getElementById("tr2-subject");
+        const locationZoneEl = document.getElementById("tr2-location-zone");
         const notesEl = document.getElementById("tr2-notes");
         const searchEl = document.getElementById("tr2-doc-search");
         const nextNoEl = document.getElementById("tr2-next-number");
@@ -596,6 +608,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         setSelectedDisciplineCodes([]);
         renderPartySelects();
         if (subjectEl) subjectEl.value = "";
+        if (locationZoneEl) locationZoneEl.value = "";
         if (notesEl) notesEl.value = "";
         if (searchEl) searchEl.value = "";
         if (nextNoEl) nextNoEl.value = "";
@@ -743,6 +756,57 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         `;
     }
 
+    function renderSignedTransmittalFile(detail) {
+        const id = String(detail?.id || detail?.transmittal_no || "").trim();
+        if (!id) return "";
+        const signed = detail?.signed_file && typeof detail.signed_file === "object" ? detail.signed_file : null;
+        const fileName = String(signed?.file_name || "").trim();
+        const uploadedParts = [];
+        if (signed?.uploaded_at) uploadedParts.push(formatShamsiDateTime(signed.uploaded_at));
+        if (signed?.uploaded_by_name) uploadedParts.push(String(signed.uploaded_by_name));
+        if (signed?.size_bytes) uploadedParts.push(formatBytes(signed.size_bytes));
+        return `
+            <div class="tr2-signed-card" data-tr2-signed-card data-id="${escapeHtml(id)}" data-file-name="${escapeHtml(fileName)}">
+                <div class="tr2-signed-card-head">
+                    <div>
+                        <h4 class="general-settings-title" style="font-size:0.9rem; margin-bottom:4px;">
+                            <span class="material-icons-round">draw</span>
+                            فایل امضا شده ترنسمیتال
+                        </h4>
+                        <p class="tr2-signed-help">PDF یا تصویر امضا شده را برای همین ترنسمیتال ذخیره کنید.</p>
+                    </div>
+                    ${fileName ? '<span class="ci-form-badge ci-form-status-badge">ثبت شده</span>' : '<span class="ci-form-badge">بدون فایل</span>'}
+                </div>
+                ${fileName ? `
+                    <div class="tr2-signed-file-row">
+                        <span class="material-icons-round">attach_file</span>
+                        <div class="tr2-signed-file-main">
+                            <strong>${escapeHtml(fileName)}</strong>
+                            <span>${escapeHtml(uploadedParts.join(" · ") || "-")}</span>
+                        </div>
+                        <div class="tr2-signed-file-actions">
+                            <button class="btn btn-secondary" type="button" data-tr2-action="preview-signed-file" data-id="${escapeHtml(id)}"><span class="material-icons-round">visibility</span>مشاهده</button>
+                            <button class="btn btn-secondary" type="button" data-tr2-action="download-signed-file" data-id="${escapeHtml(id)}"><span class="material-icons-round">download</span>دانلود</button>
+                            <button class="btn btn-secondary" type="button" data-tr2-action="delete-signed-file" data-id="${escapeHtml(id)}"><span class="material-icons-round">delete</span>حذف</button>
+                        </div>
+                    </div>
+                ` : ""}
+                <div class="tr2-signed-upload-row">
+                    <label class="tr2-signed-picker">
+                        <input type="file" accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg" data-tr2-signed-file-input data-id="${escapeHtml(id)}">
+                        <span class="material-icons-round">upload_file</span>
+                        <span data-tr2-signed-picker-label>انتخاب PDF یا تصویر</span>
+                    </label>
+                    <span class="tr2-signed-selected" data-tr2-signed-selected aria-live="polite" hidden></span>
+                    <button class="btn btn-primary" type="button" data-tr2-action="upload-signed-file" data-id="${escapeHtml(id)}">
+                        <span class="material-icons-round">cloud_upload</span>
+                        ${fileName ? "جایگزینی فایل" : "آپلود فایل"}
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
     function renderDetailActions(detail) {
         const id = String(detail?.id || detail?.transmittal_no || "").trim();
         const status = normalizeTransmittalStatus(detail?.status);
@@ -810,7 +874,12 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
                     <div class="general-overview-value">${formatShamsiDate(detail?.created_at)}</div>
                     <div class="general-overview-label">تاریخ ایجاد</div>
                 </div>
+                <div class="general-overview-card">
+                    <div class="general-overview-value">${escapeHtml(detail?.location_zone || "-")}</div>
+                    <div class="general-overview-label">محل / زون</div>
+                </div>
             </div>
+            ${renderSignedTransmittalFile(detail)}
             <div style="margin-bottom: 14px;">
                 <h4 class="general-settings-title" style="font-size:0.9rem; margin-bottom:6px;">
                     <span class="material-icons-round">description</span>
@@ -1089,6 +1158,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
 
             const projectEl = document.getElementById("tr2-project");
             const subjectEl = document.getElementById("tr2-subject");
+            const locationZoneEl = document.getElementById("tr2-location-zone");
             const notesEl = document.getElementById("tr2-notes");
             if (projectEl) {
                 projectEl.value = (detail.project_code || "").toUpperCase();
@@ -1097,6 +1167,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
             setSelectedDisciplineCodes([]);
             renderPartySelects(detail.sender || "", detail.receiver || "", detail.direction || "O");
             if (subjectEl) subjectEl.value = "";
+            if (locationZoneEl) locationZoneEl.value = detail.location_zone || "";
             if (notesEl) notesEl.value = detail.notes || "";
 
             state.selectedDocs = Array.isArray(detail.documents) ? detail.documents.map((d) => {
@@ -1236,6 +1307,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         const receiver = currentReceiverCode();
         const direction = currentDirectionCode();
         const subject = String(document.getElementById("tr2-subject")?.value || "").trim();
+        const locationZone = String(document.getElementById("tr2-location-zone")?.value || "").trim();
         const notes = String(document.getElementById("tr2-notes")?.value || "").trim();
         const btn = document.getElementById("tr2-submit-btn");
 
@@ -1262,6 +1334,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
                 receiver,
                 direction,
                 subject,
+                location_zone: locationZone,
                 notes,
                 issue_now: issueNow,
                 documents: state.selectedDocs.map((d) => ({
@@ -1408,6 +1481,97 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         }
     };
 
+    function signedFileInputFor(transmittalId) {
+        const id = String(transmittalId || "").trim();
+        const inputs = Array.from(document.querySelectorAll("[data-tr2-signed-file-input]"));
+        return inputs.find((input) => String(input?.dataset?.id || "").trim() === id) || null;
+    }
+
+    function signedFileNameFor(transmittalId) {
+        const id = String(transmittalId || "").trim();
+        const cards = Array.from(document.querySelectorAll("[data-tr2-signed-card]"));
+        const card = cards.find((item) => String(item?.dataset?.id || "").trim() === id);
+        return String(card?.dataset?.fileName || `Signed_Transmittal_${id}`).trim() || `Signed_Transmittal_${id}`;
+    }
+
+    function isAllowedSignedUpload(file) {
+        const name = String(file?.name || "").trim().toLowerCase();
+        return /\.(pdf|png|jpe?g)$/.test(name);
+    }
+
+    window.uploadSignedTransmittalFile = async function uploadSignedTransmittalFile(id) {
+        const transmittalId = String(id || "").trim();
+        const input = signedFileInputFor(transmittalId);
+        const file = input?.files?.[0] || null;
+        if (!transmittalId || !file) {
+            notify("warning", "برای آپلود، ابتدا PDF یا تصویر امضا شده را انتخاب کنید.");
+            return;
+        }
+        if (!isAllowedSignedUpload(file)) {
+            notify("error", "فقط فایل PDF، PNG، JPG یا JPEG قابل آپلود است.");
+            return;
+        }
+        try {
+            const mutationBridge = requireBridge(TS_TRANSMITTAL_MUTATIONS, "Transmittal mutations");
+            await mutationBridge.uploadSignedFile(transmittalId, file, { fetch: getTransmittalFetchFn() });
+            notify("success", "فایل امضا شده ترنسمیتال ذخیره شد.");
+            if (typeof window.openTransmittalDetail === "function") {
+                await window.openTransmittalDetail(transmittalId);
+            }
+        } catch (error) {
+            notify("error", error.message || "آپلود فایل امضا شده ناموفق بود.");
+        }
+    };
+
+    window.previewSignedTransmittalFile = async function previewSignedTransmittalFile(id) {
+        const transmittalId = String(id || "").trim();
+        if (!transmittalId) return;
+        const previewWindow = window.open("", "_blank", "noopener");
+        try {
+            const mutationBridge = requireBridge(TS_TRANSMITTAL_MUTATIONS, "Transmittal mutations");
+            const blob = await mutationBridge.previewSignedFile(transmittalId, { fetch: getTransmittalFetchFn() });
+            const url = window.URL.createObjectURL(blob);
+            if (previewWindow) {
+                previewWindow.location.href = url;
+            } else {
+                downloadBlob(blob, signedFileNameFor(transmittalId));
+            }
+            window.setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+        } catch (error) {
+            if (previewWindow) previewWindow.close();
+            notify("error", error.message || "مشاهده فایل امضا شده ناموفق بود.");
+        }
+    };
+
+    window.downloadSignedTransmittalFile = async function downloadSignedTransmittalFile(id) {
+        const transmittalId = String(id || "").trim();
+        if (!transmittalId) return;
+        try {
+            const mutationBridge = requireBridge(TS_TRANSMITTAL_MUTATIONS, "Transmittal mutations");
+            const blob = await mutationBridge.downloadSignedFile(transmittalId, { fetch: getTransmittalFetchFn() });
+            downloadBlob(blob, signedFileNameFor(transmittalId));
+            notify("success", "فایل امضا شده دانلود شد.");
+        } catch (error) {
+            notify("error", error.message || "دانلود فایل امضا شده ناموفق بود.");
+        }
+    };
+
+    window.deleteSignedTransmittalFile = async function deleteSignedTransmittalFile(id) {
+        const transmittalId = String(id || "").trim();
+        if (!transmittalId) return;
+        if (!window.confirm("فایل امضا شده این ترنسمیتال حذف شود؟")) return;
+        try {
+            const mutationBridge = requireBridge(TS_TRANSMITTAL_MUTATIONS, "Transmittal mutations");
+            await mutationBridge.deleteSignedFile(transmittalId, { fetch: getTransmittalFetchFn() });
+            notify("success", "فایل امضا شده حذف شد.");
+            if (typeof window.openTransmittalDetail === "function") {
+                await window.openTransmittalDetail(transmittalId);
+            }
+        } catch (error) {
+            notify("error", error.message || "حذف فایل امضا شده ناموفق بود.");
+        }
+    };
+
     window.downloadTransmittalCover = async function downloadTransmittalCover(id) {
         try {
             const mutationBridge = requireBridge(TS_TRANSMITTAL_MUTATIONS, "Transmittal mutations");
@@ -1447,6 +1611,10 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
             submitIssue: () => window.submitAndIssueTransmittal(),
             downloadCover: (id) => window.downloadTransmittalCover(id),
             downloadPackage: (id) => window.downloadTransmittalPackage(id),
+            uploadSignedFile: (id) => window.uploadSignedTransmittalFile(id),
+            previewSignedFile: (id) => window.previewSignedTransmittalFile(id),
+            downloadSignedFile: (id) => window.downloadSignedTransmittalFile(id),
+            deleteSignedFile: (id) => window.deleteSignedTransmittalFile(id),
             closePrintPreview: () => window.closeTransmittalPrintPreview(),
             printPreview: () => window.printTransmittalPreview(),
             downloadPreview: () => window.downloadTransmittalPreviewPdf(),

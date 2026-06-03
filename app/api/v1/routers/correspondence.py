@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -59,6 +61,21 @@ from app.services import tag_service
 router = APIRouter(prefix="/correspondence", tags=["Correspondence"])
 AUTO_REFERENCE_MAX_RETRIES = 8
 AUTO_REFERENCE_SERIAL_WIDTH = 3
+
+
+def _content_disposition_header(disposition: str, filename: str) -> str:
+    clean_disposition = "inline" if _norm(disposition).lower() == "inline" else "attachment"
+    clean_filename = safe_name(filename) or "file"
+    ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii")
+    ascii_fallback = re.sub(r'[\r\n"\\;]+', "_", ascii_fallback).strip(" ._")
+    suffix = Path(clean_filename).suffix
+    ascii_suffix = suffix if suffix and suffix.isascii() else ""
+    if not ascii_fallback or ascii_fallback.startswith(".") or ascii_fallback == ascii_suffix.lstrip("."):
+        ascii_fallback = f"file{ascii_suffix}"
+    encoded_filename = quote(clean_filename, safe="")
+    if encoded_filename == ascii_fallback:
+        return f'{clean_disposition}; filename="{ascii_fallback}"'
+    return f'{clean_disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_filename}'
 
 
 def _attachment_openproject_status_map(db: Session, attachment_ids: list[int]) -> tuple[dict[tuple[str, int], dict], str]:
@@ -559,7 +576,7 @@ def _download_webdav_attachment(
     return StreamingResponse(
         adapter.download_file_stream(remote_path),
         media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+        headers={"Content-Disposition": _content_disposition_header(disposition, filename)},
     )
 
 

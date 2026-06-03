@@ -301,6 +301,26 @@ def test_webdav_primary_correspondence_attachment_flow(admin_headers: dict[str, 
     assert pdf_attachment_preview.status_code == 200, pdf_attachment_preview.text
     assert pdf_attachment_preview.content == b"webdav-stream-content"
 
+    unicode_filename = "".join(chr(code) for code in (0x0641, 0x0627, 0x0631, 0x0633, 0x06CC)) + ".pdf"
+    unicode_attachment_res = client.post(
+        f"/api/v1/correspondence/{correspondence_id}/attachments/upload",
+        data={"file_kind": "attachment"},
+        files={"file": (unicode_filename, io.BytesIO(b"%PDF-1.4\nunicode-preview\n"), "application/pdf")},
+        headers=admin_headers,
+    )
+    assert unicode_attachment_res.status_code == 200, unicode_attachment_res.text
+    unicode_attachment = unicode_attachment_res.json().get("data") or {}
+    unicode_attachment_id = int(unicode_attachment.get("id") or 0)
+    assert unicode_attachment_id > 0
+    unicode_preview = client.get(
+        f"/api/v1/correspondence/attachments/{unicode_attachment_id}/preview",
+        headers=admin_headers,
+    )
+    assert unicode_preview.status_code == 200, unicode_preview.text
+    assert unicode_preview.content == b"webdav-stream-content"
+    unicode_content_disposition = str(unicode_preview.headers.get("content-disposition") or "")
+    assert "filename*=utf-8''" in unicode_content_disposition.lower()
+
     delete_res = client.delete(f"/api/v1/correspondence/attachments/{attachment_id}", headers=admin_headers)
     assert delete_res.status_code == 200, delete_res.text
     assert webdav_primary.deleted_paths

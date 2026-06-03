@@ -148,6 +148,7 @@ def test_transmittal_download_cover_returns_pdf_attachment():
         "sender": "O",
         "receiver": "C",
         "subject": f"pdf-{uuid.uuid4().hex[:6]}",
+        "location_zone": "Area 01 / Zone North",
         "notes": "",
         "documents": [
             {
@@ -175,6 +176,8 @@ def test_transmittal_download_cover_returns_pdf_attachment():
         assert "برگه ارسال مدارک" in preview_response.text
         assert transmittal_no in preview_response.text
         assert doc_number in preview_response.text
+        assert "محل / زون" in preview_response.text
+        assert "Area 01 / Zone North" in preview_response.text
         assert share_url in preview_response.text
         assert f'href="{share_url}"' in preview_response.text
 
@@ -359,7 +362,7 @@ def test_transmittal_e_copy_auto_creates_pdf_and_native_public_links(monkeypatch
             db.commit()
 
 
-def test_transmittal_download_package_zip_contains_cover_manifest_and_files(tmp_path):
+def test_transmittal_download_package_zip_contains_document_files_only(tmp_path):
     headers = _auth_headers()
     project_code, discipline_code = ensure_project_discipline(client, headers)
     doc_number = f"{project_code}-PKG-{uuid.uuid4().hex[:6].upper()}-TGEN"
@@ -470,17 +473,12 @@ def test_transmittal_download_package_zip_contains_cover_manifest_and_files(tmp_
 
         with zipfile.ZipFile(io.BytesIO(package_response.content)) as package_zip:
             names = package_zip.namelist()
-            assert any(name.endswith(".pdf") and "/00_Cover/" in name for name in names)
-            pdf_entry = next(name for name in names if "/01_Documents/PDF/" in name and name.endswith(".pdf"))
-            native_entry = next(name for name in names if "/01_Documents/Native/" in name and name.endswith(".xlsx"))
-            manifest_entry = next(name for name in names if name.endswith("/manifest.csv"))
+            assert len(names) == 2
+            assert not any("/" in name or name.lower().endswith(("manifest.csv", "readme.txt")) for name in names)
+            pdf_entry = next(name for name in names if name.endswith("_PDF.pdf"))
+            native_entry = next(name for name in names if name.endswith("_Native.xlsx"))
             assert package_zip.read(pdf_entry) == pdf_payload
             assert package_zip.read(native_entry) == native_payload
-            manifest_text = package_zip.read(manifest_entry).decode("utf-8-sig")
-            assert doc_number in manifest_text
-            assert "PDF package copy" in manifest_text
-            assert "Native package copy" in manifest_text
-            assert manifest_text.count("included") == 2
     finally:
         with SessionLocal() as db:
             if created_transmittal_no:

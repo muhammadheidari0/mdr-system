@@ -223,6 +223,10 @@ test("report center shows site log analytical table", async ({ page, request, ba
   await expect(page.locator("#rpt-site-section-title")).toContainText("فعالیت");
   await expect(page.locator("#rpt-site-table-body")).toContainText("Activity DRAFT", { timeout: 20_000 });
 
+  await page.locator('[data-report-section="issue"]').click();
+  await expect(page.locator("#rpt-site-section-title")).toContainText("موانع");
+  await expect(page.locator("#rpt-site-table-body")).toContainText("Issue DRAFT", { timeout: 20_000 });
+
   await expect(page.locator('[data-report-tab-target="powerbi"]')).toHaveCount(0);
   await expect(page.locator("#reports-tab-powerbi")).toHaveCount(0);
 

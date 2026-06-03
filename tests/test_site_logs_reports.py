@@ -81,6 +81,17 @@ def _create_log(
                 "sort_order": 0,
             }
         ],
+        "issue_rows": [
+            {
+                "issue_type": "MATERIAL",
+                "description": "Material delivery delayed",
+                "responsible_party": "Contractor",
+                "due_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+                "status": "OPEN",
+                "note": "Procurement follow-up",
+                "sort_order": 0,
+            }
+        ],
     }
     res = client.post("/api/v1/site-logs/create", json=payload, headers=headers)
     assert res.status_code == 200, res.text
@@ -131,6 +142,7 @@ def test_site_logs_reports_volume_variance_progress() -> None:
             "manpower_rows": [{"sort_order": 0, "verified_count": 8, "verified_hours": 76.0}],
             "equipment_rows": [{"sort_order": 0, "verified_count": 2, "verified_status": "IDLE", "verified_hours": 4.0}],
             "activity_rows": [{"sort_order": 0, "verified_progress_pct": 22.5}],
+            "issue_rows": [{"sort_order": 0, "review_note": "Consultant asks for a recovery plan"}],
             "note": "verified",
         },
         headers=consultant_headers,  # type: ignore[arg-type]
@@ -280,6 +292,23 @@ def test_site_logs_reports_volume_variance_progress() -> None:
     assert any(column.get("key") == "activity_title" for column in activity_body.get("columns", []))
     assert any(column.get("key") == "floor" for column in activity_body.get("columns", []))
     assert any(row.get("activity_title") == "Execution" and row.get("floor") == "B2" for row in activity_body.get("data", []))
+
+    issue_res = client.get(
+        f"/api/v1/site-logs/reports/table?project_code={project_code}&discipline_code={discipline_code}&report_section=issue&page_size=5000",
+        headers=admin,
+    )
+    assert issue_res.status_code == 200, issue_res.text
+    issue_body = issue_res.json()
+    assert issue_body.get("report_section") == "issue"
+    assert any(column.get("key") == "description" for column in issue_body.get("columns", []))
+    assert any(column.get("key") == "review_note" for column in issue_body.get("columns", []))
+    assert any(
+        row.get("description") == "Material delivery delayed"
+        and row.get("status") == "OPEN"
+        and str(row.get("review_note") or "").startswith("Consultant asks")
+        for row in issue_body.get("data", [])
+    )
+    assert int(issue_body.get("summary", {}).get("issue_reviewed_count") or 0) >= 1
 
     verified_filter_res = client.get(
         f"/api/v1/site-logs/reports/table?project_code={project_code}&status_code=VERIFIED&organization_id={contractor.get('organization_id')}",

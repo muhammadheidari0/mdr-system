@@ -6,7 +6,7 @@ export interface PermitQcStateBridge {
   renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], canEdit: boolean): boolean;
   renderStations(host: HTMLElement | null, stations: Record<string, unknown>[], canReview: boolean): boolean;
   renderTimeline(host: HTMLElement | null, rows: Record<string, unknown>[]): boolean;
-  renderTemplates(host: HTMLElement | null, rows: Record<string, unknown>[]): boolean;
+  renderTemplates(host: HTMLElement | null, rows: Record<string, unknown>[], selectedTemplateId?: number, advanced?: boolean): boolean;
 }
 
 function esc(value: unknown): string {
@@ -29,7 +29,7 @@ function asRows(value: unknown): Record<string, unknown>[] {
 function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], canEdit: boolean): boolean {
   if (!(body instanceof HTMLElement)) return false;
   if (!Array.isArray(rows) || !rows.length) {
-    body.innerHTML = `<tr><td colspan="10" class="center-text" style="padding:24px;color:#64748b;">پرمیتی یافت نشد.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="8" class="center-text" style="padding:28px;color:#64748b;">پرمیتی یافت نشد.</td></tr>`;
     return true;
   }
   body.innerHTML = rows
@@ -42,17 +42,52 @@ function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], c
       const allowSubmit = Boolean(actions.submit);
       const allowResubmit = Boolean(actions.resubmit);
       const allowCancel = Boolean(actions.cancel);
+      const allowUpdate = Boolean(actions.update);
+      const requiredTotal = Number(row.required_station_total || 0);
+      const requiredApproved = Number(row.required_station_approved || 0);
+      const progressPercent = requiredTotal > 0 ? Math.max(0, Math.min(100, Math.round((requiredApproved / requiredTotal) * 100))) : 0;
+      const scopeItems = [
+        row.project_code ? `<span>${esc(row.project_code)}</span>` : "",
+        row.discipline_code ? `<span>${esc(row.discipline_code)}</span>` : "",
+        row.topic_code ? `<span>${esc(row.topic_code)}</span>` : "",
+      ].filter(Boolean).join("");
+      const contractTitle = row.contract_number || row.organization_contract_number || "-";
+      const updatedBy = row.updated_by_name || row.created_by_name || "";
       return `
-        <tr>
-          <td>${index + 1}</td>
-          <td style="font-family:monospace;">${esc(row.permit_no || "-")}</td>
-          <td><div class="ci-row-title" title="${esc(row.title || "-")}">${esc(row.title || "-")}</div></td>
-          <td>${esc(row.project_code || "-")}</td>
-          <td>${esc(row.discipline_code || "-")}</td>
+        <tr class="permit-qc-table-row">
+          <td><span class="permit-qc-row-index">${index + 1}</span></td>
+          <td>
+            <button type="button" class="permit-qc-row-title" data-pqc-action="open-detail" data-pqc-id="${permitId}">
+              <span class="permit-qc-row-no">${esc(row.permit_no || "-")}</span>
+              <strong title="${esc(row.title || "-")}">${esc(row.title || "-")}</strong>
+              <small>${esc(row.wall_name || row.floor_label || row.template_assignment_template_name || "-")}</small>
+            </button>
+          </td>
+          <td>
+            <div class="permit-qc-scope-tags">${scopeItems || `<span>-</span>`}</div>
+            <div class="permit-qc-muted-line">${esc(row.contract_block || "-")}</div>
+          </td>
+          <td>
+            <div class="permit-qc-contract-cell">
+              <strong>${esc(contractTitle)}</strong>
+              <span>${esc(row.contract_subject || "-")}</span>
+              <small>${esc(row.work_package || "-")}</small>
+            </div>
+          </td>
           <td><span class="module-crud-status is-${statusClass(row.status_code)}">${esc(row.status_code || "-")}</span></td>
-          <td>${esc(formatShamsiDate(row.permit_date))}</td>
-          <td>${Number(row.required_station_approved || 0)}/${Number(row.required_station_total || 0)}</td>
-          <td>${esc(formatShamsiDateTime(row.updated_at))}</td>
+          <td>
+            <div class="permit-qc-date-cell">
+              <span>${esc(formatShamsiDate(row.permit_date))}</span>
+              <small>${esc(formatShamsiDateTime(row.updated_at))}</small>
+              ${updatedBy ? `<small>${esc(updatedBy)}</small>` : ""}
+            </div>
+          </td>
+          <td>
+            <div class="permit-qc-progress-cell">
+              <div class="permit-qc-progress-bar"><span style="width:${progressPercent}%"></span></div>
+              <span>${requiredApproved}/${requiredTotal}</span>
+            </div>
+          </td>
           <td>
             <div class="archive-row-menu" data-pqc-row-menu>
               <button class="btn-archive-icon archive-row-menu-trigger" type="button" title="عملیات" data-pqc-action="toggle-row-menu" aria-expanded="false">
@@ -63,8 +98,12 @@ function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], c
                   <span class="material-icons-round">visibility</span>
                   <span>جزئیات</span>
                 </button>
+                <button class="archive-row-menu-item" type="button" data-pqc-action="open-print" data-pqc-id="${permitId}">
+                  <span class="material-icons-round">print</span>
+                  <span>چاپ</span>
+                </button>
                 ${
-                  canEdit
+                  canEdit && allowUpdate
                     ? `<button class="archive-row-menu-item" type="button" data-pqc-action="open-edit" data-pqc-id="${permitId}"><span class="material-icons-round">edit</span><span>ویرایش</span></button>`
                     : ""
                 }
@@ -101,6 +140,30 @@ function renderCheckValue(row: Record<string, unknown>): string {
   return String(row.value_text || "-");
 }
 
+function renderCheckInput(row: Record<string, unknown>): string {
+  const checkId = Number(row.id || 0);
+  const checkType = String(row.check_type || "").trim().toUpperCase();
+  const base = `data-pqc-check-input data-pqc-check-id="${checkId}" data-pqc-check-type="${esc(checkType || "TEXT")}"`;
+  if (checkType === "BOOLEAN") {
+    const raw = row.value_bool;
+    return `
+      <select class="module-crud-select" ${base}>
+        <option value="">-</option>
+        <option value="true"${raw === true ? " selected" : ""}>OK</option>
+        <option value="false"${raw === false ? " selected" : ""}>Not OK</option>
+      </select>
+    `;
+  }
+  if (checkType === "NUMBER") {
+    return `<input class="module-crud-input" type="number" step="any" ${base} value="${esc(row.value_number ?? "")}">`;
+  }
+  if (checkType === "DATE") {
+    const value = String(row.value_date || "").slice(0, 10);
+    return `<input class="module-crud-input" type="date" ${base} value="${esc(value)}">`;
+  }
+  return `<input class="module-crud-input" type="text" ${base} value="${esc(row.value_text || "")}">`;
+}
+
 function renderStations(host: HTMLElement | null, stations: Record<string, unknown>[], canReview: boolean): boolean {
   if (!(host instanceof HTMLElement)) return false;
   if (!stations.length) {
@@ -118,7 +181,7 @@ function renderStations(host: HTMLElement | null, stations: Record<string, unkno
               <td>${esc(check.check_code || "-")}</td>
               <td>${esc(check.check_label || "-")}</td>
               <td>${esc(check.check_type || "-")}</td>
-              <td>${esc(renderCheckValue(check))}</td>
+              <td>${canReview ? renderCheckInput(check) : esc(renderCheckValue(check))}</td>
               <td>${esc(check.note || "-")}</td>
             </tr>
           `
@@ -189,7 +252,12 @@ function renderTimeline(host: HTMLElement | null, rows: Record<string, unknown>[
   return true;
 }
 
-function renderTemplates(host: HTMLElement | null, rows: Record<string, unknown>[]): boolean {
+function renderTemplates(
+  host: HTMLElement | null,
+  rows: Record<string, unknown>[],
+  selectedTemplateId = 0,
+  advanced = false
+): boolean {
   if (!(host instanceof HTMLElement)) return false;
   if (!rows.length) {
     host.innerHTML = `<div class="permit-qc-empty">الگویی یافت نشد.</div>`;
@@ -200,41 +268,25 @@ function renderTemplates(host: HTMLElement | null, rows: Record<string, unknown>
       const rowId = Number(row.id || 0);
       const stations = Number(row.station_count || 0);
       const checks = Number(row.check_count || 0);
-      const stationRows = asRows(row.stations);
-      const stationItems = stationRows
-        .map((station) => {
-          const stationId = Number(station.id || 0);
-          const checkRows = asRows(station.checks);
-          const checksText = checkRows
-            .map((check) => `${esc(check.check_code || "-")}:${esc(check.check_label || "-")}`)
-            .join(", ");
-          return `
-            <li class="permit-qc-template-station-item">
-              <button type="button" class="btn-archive-icon" data-pqc-template-station-select="${stationId}" data-pqc-template-id="${rowId}">
-                ${esc(station.station_key || "-")} | ${esc(station.station_label || "-")}
-              </button>
-              <div class="permit-qc-template-station-checks">${checksText || "-"}</div>
-            </li>
-          `;
-        })
-        .join("");
+      const selected = rowId > 0 && rowId === Number(selectedTemplateId || 0);
       return `
-        <div class="permit-qc-template-card" data-pqc-template-id="${rowId}">
+        <div class="permit-qc-template-card permit-qc-template-master-card${selected ? " is-selected" : ""}" data-pqc-template-id="${rowId}">
           <div class="permit-qc-template-head">
             <strong>${esc(row.name || "-")}</strong>
             <div class="permit-qc-template-head-actions">
-              <button type="button" class="btn-archive-icon" data-pqc-template-select="${rowId}">انتخاب</button>
+              <button type="button" class="btn-archive-icon${selected ? " is-selected" : ""}" data-pqc-template-select="${rowId}">${selected ? "انتخاب‌شده" : "انتخاب"}</button>
               <span class="module-crud-status is-${statusClass(row.is_active ? "active" : "inactive")}">${row.is_active ? "فعال" : "غیرفعال"}</span>
             </div>
           </div>
           <div class="permit-qc-template-meta">
-            <span>کد: ${esc(row.code || "-")}</span>
-            <span>پروژه: ${esc(row.project_code || "همه")}</span>
-            <span>دیسیپلین: ${esc(row.discipline_code || "همه")}</span>
+            ${advanced ? `<span>کد: ${esc(row.code || "-")}</span>` : ""}
+            ${advanced ? `<span>پروژه: ${esc(row.project_code || "همه")}</span>` : ""}
+            ${advanced ? `<span>دیسیپلین: ${esc(row.discipline_code || "همه")}</span>` : ""}
+            <span>رسته: ${esc(row.topic_category_label || row.topic_category_code || "همه")}</span>
+            <span>موضوع: ${esc(row.topic_label || row.topic_code || "-")}</span>
             <span>ایستگاه‌ها: ${stations}</span>
             <span>کنترل‌ها: ${checks}</span>
           </div>
-          <ul class="permit-qc-template-stations">${stationItems || `<li class="permit-qc-template-station-item">ایستگاهی ثبت نشده است.</li>`}</ul>
         </div>
       `;
     })

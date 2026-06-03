@@ -23,6 +23,7 @@ export interface SiteLogsDataBridge {
   requestJson(url: string, init: RequestInit | undefined, deps: SiteLogsHttpDeps): Promise<unknown>;
   catalog(deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   activityOptions(params: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
+  cumulativeSnapshot(params: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   qcSnapshot(params: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   list(query: SiteLogsListQuery, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   create(payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
@@ -112,6 +113,10 @@ async function catalog(deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>
 
 async function activityOptions(params: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>> {
   return asRecord(await requestJson(`/api/v1/site-logs/activity-options${toQuery(params)}`, undefined, deps));
+}
+
+async function cumulativeSnapshot(params: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson(`/api/v1/site-logs/cumulative-snapshot${toQuery(params)}`, undefined, deps));
 }
 
 async function qcSnapshot(params: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>> {
@@ -307,6 +312,7 @@ export function createSiteLogsDataBridge(): SiteLogsDataBridge {
     requestJson,
     catalog,
     activityOptions,
+    cumulativeSnapshot,
     qcSnapshot,
     list,
     create,

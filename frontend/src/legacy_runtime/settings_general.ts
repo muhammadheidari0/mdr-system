@@ -164,6 +164,72 @@
         tError(msg);
     }
     function norm(v) { return String(v ?? '').trim(); }
+    const SETTINGS_SECRET_MASK = '********';
+    const SETTINGS_SECRET_INPUT_IDS = new Set([
+        'storageNextcloudAppPasswordInput',
+        'storageNextcloudPublicSharePasswordInput',
+    ]);
+
+    function secretInputById(inputId) {
+        const input = document.getElementById(String(inputId || ''));
+        return input instanceof HTMLInputElement ? input : null;
+    }
+
+    function secretToggleForInput(input) {
+        if (!input?.id) return null;
+        const button = document.querySelector(`[data-integrations-action="toggle-secret-visibility"][data-target-input="${input.id}"]`);
+        return button instanceof HTMLButtonElement ? button : null;
+    }
+
+    function updateSecretToggleState(input) {
+        if (!(input instanceof HTMLInputElement)) return;
+        const toggle = secretToggleForInput(input);
+        if (!toggle) return;
+        const icon = toggle.querySelector('.material-icons-round');
+        const revealed = input.type === 'text';
+        toggle.disabled = Boolean(input.disabled);
+        toggle.title = revealed ? 'Hide password' : 'Show password';
+        toggle.setAttribute('aria-label', toggle.title);
+        if (icon) icon.textContent = revealed ? 'visibility_off' : 'visibility';
+    }
+
+    function setSecretInputMaskedState(input, configured) {
+        if (!(input instanceof HTMLInputElement)) return;
+        input.type = 'password';
+        input.dataset.secretConfigured = configured ? 'true' : 'false';
+        input.dataset.secretPlaceholder = configured ? 'true' : 'false';
+        input.value = configured ? SETTINGS_SECRET_MASK : '';
+        updateSecretToggleState(input);
+    }
+
+    function getSecretInputPayloadValue(input) {
+        if (!(input instanceof HTMLInputElement)) return '';
+        if (
+            input.dataset.secretPlaceholder === 'true'
+            && input.dataset.secretConfigured === 'true'
+            && input.value === SETTINGS_SECRET_MASK
+        ) {
+            return '';
+        }
+        return norm(input.value);
+    }
+
+    function markSecretInputEdited(input) {
+        if (!(input instanceof HTMLInputElement)) return;
+        if (!SETTINGS_SECRET_INPUT_IDS.has(input.id)) return;
+        if (input.dataset.secretPlaceholder === 'true' && input.value !== SETTINGS_SECRET_MASK) {
+            input.dataset.secretPlaceholder = 'false';
+        }
+        updateSecretToggleState(input);
+    }
+
+    function toggleSecretVisibility(inputId) {
+        const input = secretInputById(inputId);
+        if (!input || input.disabled) return;
+        input.type = input.type === 'password' ? 'text' : 'password';
+        updateSecretToggleState(input);
+        input.focus();
+    }
     function esc(v) {
         return String(v ?? '')
             .replace(/&/g, '&amp;')
@@ -1844,6 +1910,8 @@
                 ? 'Default password for Nextcloud public links'
                 : 'No password will be set by default';
         }
+        updateSecretToggleState(nextcloudAppPassword);
+        updateSecretToggleState(nextcloudPublicSharePassword);
         if (nextcloudRootPath) nextcloudRootPath.disabled = !nextcloudOn;
         if (nextcloudLocalMountRoot) nextcloudLocalMountRoot.disabled = !nextcloudOn || nextcloudEnvManagedMount;
         if (nextcloudSkipSsl) nextcloudSkipSsl.disabled = !nextcloudOn || nextcloudEnvManagedSsl;
@@ -2155,6 +2223,9 @@
         const nextcloudLocalMountRootSource = norm(nextcloud.local_mount_root_source || 'none').toLowerCase();
         const nextcloudLocalMountRootConfigured = Boolean(nextcloud.local_mount_root_configured);
         const nextcloudPasswordRequired = nextcloud.public_share_password_required !== false;
+        const nextcloudCredentialsConfigured = Boolean(nextcloud.credentials_configured)
+            || ['env', 'settings'].includes(nextcloudCredentialSource);
+        const nextcloudPublicSharePasswordConfigured = Boolean(nextcloud.public_share_password_configured);
 
         if (primaryProvider) {
             primaryProvider.value = primaryProviderValue;
@@ -2208,8 +2279,8 @@
         }
         if (nextcloudBaseUrl) nextcloudBaseUrl.value = String(nextcloud.base_url || '');
         if (nextcloudUsername) nextcloudUsername.value = String(nextcloud.username || '');
-        if (nextcloudAppPassword) nextcloudAppPassword.value = '';
-        if (nextcloudPublicSharePassword) nextcloudPublicSharePassword.value = '';
+        setSecretInputMaskedState(nextcloudAppPassword, nextcloudCredentialsConfigured);
+        setSecretInputMaskedState(nextcloudPublicSharePassword, nextcloudPublicSharePasswordConfigured);
         if (nextcloudPublicSharePasswordRequired) nextcloudPublicSharePasswordRequired.checked = nextcloudPasswordRequired;
         if (nextcloudRootPath) nextcloudRootPath.value = String(nextcloud.root_path || '');
         if (nextcloudLocalMountRoot) {
@@ -2227,7 +2298,7 @@
             nextcloudCredentialBadge.dataset.tokenSource = nextcloudCredentialSource || 'none';
         }
         if (nextcloudPublicSharePasswordBadge) {
-            const configured = Boolean(nextcloud.public_share_password_configured);
+            const configured = nextcloudPublicSharePasswordConfigured;
             nextcloudPublicSharePasswordBadge.textContent = configured ? 'saved' : 'none';
             nextcloudPublicSharePasswordBadge.dataset.configured = configured ? 'true' : 'false';
         }
@@ -2661,8 +2732,8 @@ in
             mode: nextcloudModeValue,
             base_url: norm(nextcloudBaseUrl.value),
             username: norm(nextcloudUsername.value),
-            app_password: norm(nextcloudAppPassword.value),
-            public_share_password: norm(nextcloudPublicSharePassword.value),
+            app_password: getSecretInputPayloadValue(nextcloudAppPassword),
+            public_share_password: getSecretInputPayloadValue(nextcloudPublicSharePassword),
             public_share_password_required: Boolean(nextcloudPublicSharePasswordRequired.checked),
             root_path: norm(nextcloudRootPath.value),
             local_mount_root: norm(nextcloudLocalMountRoot.value),
@@ -3162,7 +3233,7 @@ in
         const pingBody = {
             base_url: norm(nextcloudBaseUrl?.value),
             username: norm(nextcloudUsername?.value),
-            app_password: norm(nextcloudAppPassword?.value),
+            app_password: getSecretInputPayloadValue(nextcloudAppPassword),
             root_path: norm(nextcloudRootPath?.value),
             skip_ssl_verify: Boolean(nextcloudSkipSsl?.checked),
         };
@@ -3291,6 +3362,10 @@ in
                 event.preventDefault();
                 const action = norm(actionEl.dataset.integrationsAction || '').toLowerCase();
                 try {
+                    if (action === 'toggle-secret-visibility') {
+                        toggleSecretVisibility(actionEl.dataset.targetInput || '');
+                        return;
+                    }
                     if (action === 'save-integrations') {
                         await saveStorageIntegrations();
                         return;
@@ -3402,8 +3477,18 @@ in
             root.addEventListener('input', (event) => {
                 const target = event?.target;
                 if (!target) return;
+                if (target instanceof HTMLInputElement && SETTINGS_SECRET_INPUT_IDS.has(target.id)) {
+                    markSecretInputEdited(target);
+                }
                 if (target.id === 'storageOpenProjectApiTokenInput') {
                     updateStorageIntegrationsFieldState();
+                }
+            });
+            root.addEventListener('focusin', (event) => {
+                const target = event?.target;
+                if (!(target instanceof HTMLInputElement) || !SETTINGS_SECRET_INPUT_IDS.has(target.id)) return;
+                if (target.dataset.secretPlaceholder === 'true' && target.value === SETTINGS_SECRET_MASK) {
+                    window.setTimeout(() => target.select(), 0);
                 }
             });
             root.dataset.integrationsActionsBound = '1';

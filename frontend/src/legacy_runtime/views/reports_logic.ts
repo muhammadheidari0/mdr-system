@@ -7,6 +7,7 @@ const SITE_LOG_REPORT_SECTION_LABELS = {
   equipment: "تجهیزات",
   material: "مصالح",
   activity: "فعالیت",
+  issue: "موانع",
 };
 
 const SITE_LOG_DEFAULT_COLUMNS_BY_SECTION = {
@@ -90,6 +91,20 @@ const SITE_LOG_DEFAULT_COLUMNS_BY_SECTION = {
     "verified_progress_pct",
     "progress_delta_pct",
     "activity_status",
+    "row_attachment_count",
+  ],
+  issue: [
+    "log_no",
+    "log_date",
+    "project_code",
+    "organization_name",
+    "issue_type_label",
+    "description",
+    "responsible_party",
+    "due_date",
+    "status",
+    "note",
+    "review_note",
     "row_attachment_count",
   ],
 };
@@ -360,7 +375,7 @@ function formatNumber(value) {
 function formatCell(column, row) {
   const key = column.key;
   const value = row[key];
-  if (key === "log_date" || key === "created_at" || key === "updated_at") return formatShamsiDate(value) || "-";
+  if (column.type === "date" || key === "log_date" || key === "created_at" || key === "updated_at") return formatShamsiDate(value) || "-";
   if (column.type === "number") return formatNumber(value);
   if (column.type === "percent") return value === null || value === undefined ? "-" : `${formatNumber(value)}%`;
   return value === null || value === undefined || value === "" ? "-" : String(value);
@@ -409,6 +424,14 @@ function renderSiteLogKpis(summary = {}) {
       progress: "پیشرفت اعلامی",
       delta: "اختلاف پیشرفت",
     },
+    issue: {
+      title: "گزارش موانع / ریسک‌های کارگاهی",
+      total: "ردیف موانع",
+      manpower: "دارای نظر مشاور",
+      equipment: "پیوست ردیف‌ها",
+      progress: "باز",
+      delta: "بدون نظر مشاور",
+    },
   };
   const labels = labelSets[section] || labelSets.general;
   setText("rpt-site-section-title", labels.title);
@@ -451,6 +474,13 @@ function renderSiteLogKpis(summary = {}) {
     setText("rpt-site-kpi-equipment", summary.verified_avg_progress_pct === null || summary.verified_avg_progress_pct === undefined ? "-" : `${formatNumber(summary.verified_avg_progress_pct)}%`);
     setText("rpt-site-kpi-progress", summary.claimed_avg_progress_pct === null || summary.claimed_avg_progress_pct === undefined ? "-" : `${formatNumber(summary.claimed_avg_progress_pct)}%`);
     setText("rpt-site-kpi-delta", summary.progress_delta_pct === null || summary.progress_delta_pct === undefined ? "-" : `${formatNumber(summary.progress_delta_pct)}%`);
+    return;
+  }
+  if (section === "issue") {
+    setText("rpt-site-kpi-manpower", formatNumber(summary.issue_reviewed_count || 0));
+    setText("rpt-site-kpi-equipment", formatNumber(summary.row_attachment_count || 0));
+    setText("rpt-site-kpi-progress", formatNumber(summary.issue_open_count || 0));
+    setText("rpt-site-kpi-delta", formatNumber(summary.issue_without_review_count || 0));
     return;
   }
   setText("rpt-site-kpi-manpower", formatNumber(summary.verified_manpower_count ?? summary.claimed_manpower_count ?? 0));

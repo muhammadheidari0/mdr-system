@@ -1,16 +1,15 @@
 from datetime import date, datetime
-import csv
 from html import escape as html_escape
-import io
 import os
+from pathlib import Path
 import re
 import tempfile
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 import zipfile
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, aliased
@@ -34,8 +33,10 @@ from app.db.models import (
 )
 from app.services.document_activity_service import log_document_activity
 from app.services.archive_service import create_archive_file_public_share
+from app.services.folder_service import safe_name
 from app.services.nextcloud_adapter import NextcloudAdapter
 from app.services.pdf_service import generate_transmittal_pdf
+from app.services.storage import StorageManager
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
 from app.services.transmittal_options import (
@@ -50,6 +51,8 @@ STATE_VOID = "void"
 EDITABLE_STATES = {STATE_DRAFT}
 VOIDABLE_STATES = {STATE_DRAFT, STATE_ISSUED}
 ZIP_CHUNK_SIZE = 1024 * 1024
+SIGNED_FILE_ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+SIGNED_FILE_ALLOWED_MIMES = {"application/pdf", "application/x-pdf", "image/png", "image/jpeg"}
 
 
 class TransmittalDocItem(BaseModel):
@@ -71,6 +74,7 @@ class TransmittalCreate(BaseModel):
     receiver: str
     direction: Optional[str] = None
     subject: Optional[str] = None
+    location_zone: Optional[str] = None
     notes: Optional[str] = None
     documents: List[TransmittalDocItem]
     issue_now: bool = False
@@ -87,6 +91,7 @@ class TransmittalResponse(BaseModel):
     direction_label: Optional[str] = None
     sender_label: Optional[str] = None
     receiver_label: Optional[str] = None
+    location_zone: Optional[str] = None
     void_reason: Optional[str] = None
     voided_by: Optional[str] = None
     voided_at: Optional[str] = None
@@ -103,11 +108,13 @@ class TransmittalDetailResponse(BaseModel):
     sender_label: Optional[str] = None
     receiver_label: Optional[str] = None
     subject: str
+    location_zone: Optional[str] = None
     created_at: datetime
     status: str
     void_reason: Optional[str] = None
     voided_by: Optional[str] = None
     voided_at: Optional[str] = None
+    signed_file: Optional[Dict[str, Any]] = None
     documents: List[TransmittalDocItem]
     correspondence_relations: List[Dict[str, object]] = Field(default_factory=list)
 
@@ -255,6 +262,13 @@ def _format_jalali_date(value: Any) -> str:
 def _safe_text(value: Any, fallback: str = "-") -> str:
     text = str(value if value is not None else "").strip()
     return text or fallback
+
+
+def _optional_text(value: Any, max_length: int = 255) -> Optional[str]:
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    return text[:max_length]
 
 
 def _uniq_join(values: List[Any]) -> str:
@@ -489,8 +503,135 @@ def _unique_zip_name(used_names: set[str], name: str) -> str:
         counter += 1
 
 
-def _transmittal_package_root(transmittal_id: Any) -> str:
-    return f"Transmittal_{_zip_safe_segment(transmittal_id, 'transmittal')}"
+def _normalize_signed_file_mime(value: Any) -> str:
+    return str(value or "").split(";", 1)[0].strip().lower()
+
+
+def _signed_file_record(tr: Transmittal) -> Optional[SimpleNamespace]:
+    stored_path = str(getattr(tr, "signed_file_path", None) or "").strip()
+    if not stored_path:
+        return None
+    return SimpleNamespace(
+        original_name=getattr(tr, "signed_file_name", None) or f"Signed_Transmittal_{tr.id}.pdf",
+        stored_path=stored_path,
+        mime_type=getattr(tr, "signed_file_mime_type", None),
+        detected_mime=getattr(tr, "signed_file_detected_mime", None),
+        size_bytes=getattr(tr, "signed_file_size_bytes", None),
+        sha256=getattr(tr, "signed_file_sha256", None),
+        uploaded_at=getattr(tr, "signed_file_uploaded_at", None),
+    )
+
+
+def _serialize_signed_file(tr: Transmittal) -> Optional[Dict[str, Any]]:
+    record = _signed_file_record(tr)
+    if record is None:
+        return None
+    uploaded_at = getattr(tr, "signed_file_uploaded_at", None)
+    return {
+        "file_name": getattr(tr, "signed_file_name", None),
+        "mime_type": getattr(tr, "signed_file_mime_type", None),
+        "detected_mime": getattr(tr, "signed_file_detected_mime", None),
+        "sha256": getattr(tr, "signed_file_sha256", None),
+        "size_bytes": getattr(tr, "signed_file_size_bytes", None),
+        "uploaded_by_id": getattr(tr, "signed_file_uploaded_by_id", None),
+        "uploaded_by_name": getattr(tr, "signed_file_uploaded_by_name", None),
+        "uploaded_at": uploaded_at.isoformat() if uploaded_at else None,
+        "download_url": f"/api/v1/transmittal/item/{tr.id}/signed-file/download",
+        "preview_url": f"/api/v1/transmittal/item/{tr.id}/signed-file/preview",
+    }
+
+
+def _signed_file_preview_media_type(tr: Transmittal) -> Optional[str]:
+    for raw in (getattr(tr, "signed_file_detected_mime", None), getattr(tr, "signed_file_mime_type", None)):
+        mime = _normalize_signed_file_mime(raw)
+        if mime in {"application/pdf", "application/x-pdf"}:
+            return "application/pdf"
+        if mime in {"image/png", "image/jpeg"}:
+            return mime
+    file_name = str(getattr(tr, "signed_file_name", None) or "").strip().lower()
+    if file_name.endswith(".pdf"):
+        return "application/pdf"
+    if file_name.endswith(".png"):
+        return "image/png"
+    if file_name.endswith((".jpg", ".jpeg")):
+        return "image/jpeg"
+    return None
+
+
+def _validate_signed_file_type(file_name: str, detected_mime: Any, declared_mime: Any) -> None:
+    extension = Path(file_name).suffix.lower()
+    if extension not in SIGNED_FILE_ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Signed transmittal file must be PDF, PNG, JPG, or JPEG.")
+    detected = _normalize_signed_file_mime(detected_mime)
+    declared = _normalize_signed_file_mime(declared_mime)
+    if detected and detected not in SIGNED_FILE_ALLOWED_MIMES:
+        raise HTTPException(status_code=415, detail="Signed transmittal file must be PDF or image.")
+    if not detected and declared and declared not in SIGNED_FILE_ALLOWED_MIMES:
+        raise HTTPException(status_code=415, detail="Signed transmittal file must be PDF or image.")
+
+
+def _signed_file_storage_dir(db: Session, tr: Transmittal) -> Path:
+    storage_manager = StorageManager(db)
+    path = storage_manager.get_mdr_base_path() / "transmittals" / safe_name(tr.id) / "Signed"
+    if not storage_manager._is_webdav_primary_mode():
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _delete_stored_signed_file(db: Session, stored_path: str) -> None:
+    raw_path = str(stored_path or "").strip()
+    if not raw_path:
+        return
+    if raw_path.startswith("webdav://"):
+        try:
+            adapter = _package_nextcloud_adapter(db, {})
+            adapter.delete_file(raw_path.replace("webdav://", "", 1))
+        except Exception:
+            pass
+        return
+
+    local_path = Path(_package_local_path(raw_path))
+    try:
+        if local_path.exists():
+            os.remove(local_path)
+    except Exception:
+        pass
+
+
+def _serve_signed_file(
+    db: Session,
+    tr: Transmittal,
+    *,
+    content_disposition_type: str = "attachment",
+    media_type_override: Optional[str] = None,
+):
+    record = _signed_file_record(tr)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Signed transmittal file not found")
+    stored_path = str(record.stored_path or "").strip()
+    filename = safe_name(record.original_name or f"Signed_Transmittal_{tr.id}") or f"Signed_Transmittal_{tr.id}"
+    media_type = media_type_override or _normalize_signed_file_mime(record.detected_mime or record.mime_type) or "application/octet-stream"
+
+    if stored_path.startswith("webdav://"):
+        remote_path = stored_path.replace("webdav://", "", 1)
+        adapter = _package_nextcloud_adapter(db, {})
+        if not adapter.file_exists(remote_path):
+            raise HTTPException(status_code=404, detail="Signed transmittal file not found")
+        return StreamingResponse(
+            adapter.download_file_stream(remote_path),
+            media_type=media_type,
+            headers={"Content-Disposition": f'{content_disposition_type}; filename="{filename}"'},
+        )
+
+    local_path = Path(_package_local_path(stored_path))
+    if not local_path.exists():
+        raise HTTPException(status_code=404, detail="Signed transmittal file not found")
+    return FileResponse(
+        path=str(local_path),
+        filename=filename,
+        media_type=media_type,
+        content_disposition_type=content_disposition_type,
+    )
 
 
 def _package_local_path(stored_path: str) -> str:
@@ -618,45 +759,8 @@ def _transmittal_doc_archive_file(
     return None
 
 
-def _build_manifest_csv(rows: list[dict[str, Any]]) -> str:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(
-        [
-            "Row",
-            "Document No",
-            "Revision",
-            "Status",
-            "File Type",
-            "E-Copy",
-            "Hard",
-            "Package Status",
-            "Zip Path",
-            "Remarks",
-        ]
-    )
-    for row in rows:
-        writer.writerow(
-            [
-                row.get("row") or "",
-                row.get("document_code") or "",
-                row.get("revision") or "",
-                row.get("status") or "",
-                row.get("file_label") or "",
-                "Yes" if row.get("electronic_copy") else "No",
-                "Yes" if row.get("hard_copy") else "No",
-                row.get("package_status") or "",
-                row.get("zip_path") or "",
-                row.get("remarks") or "",
-            ]
-        )
-    return "\ufeff" + buffer.getvalue()
-
-
 def _build_transmittal_package_zip(db: Session, tr: Transmittal) -> tempfile.SpooledTemporaryFile:
-    root = _transmittal_package_root(tr.id)
     used_names: set[str] = set()
-    manifest_rows: list[dict[str, Any]] = []
     adapter_cache: dict[str, Any] = {}
     package_file = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, mode="w+b")
 
@@ -670,54 +774,18 @@ def _build_transmittal_package_zip(db: Session, tr: Transmittal) -> tempfile.Spo
 
     try:
         with zipfile.ZipFile(package_file, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zip_handle:
-            state_record = _get_transmittal_state_record(tr)
-            watermark_text = None
-            if state_record["status"] == STATE_DRAFT:
-                watermark_text = "DRAFT - NOT ISSUED"
-            elif state_record["status"] == STATE_VOID:
-                watermark_text = "VOID"
-            cover_buffer = generate_transmittal_pdf(
-                _build_transmittal_pdf_payload(db, tr),
-                project_name=f"Project {tr.project_code}",
-                watermark_text=watermark_text,
-            )
-            cover_buffer.seek(0)
-            cover_name = _unique_zip_name(
-                used_names,
-                f"{root}/00_Cover/Transmittal_{_zip_safe_segment(tr.id, 'transmittal')}.pdf",
-            )
-            zip_handle.writestr(cover_name, cover_buffer.read())
-
             for idx, doc in enumerate(tr.docs, 1):
                 selected_kind = _normalize_transmittal_file_kind(getattr(doc, "file_kind", "pdf"))
                 file_label = _transmittal_file_label(selected_kind)
                 doc_code = _safe_text(getattr(doc, "document_code", None), "-")
                 revision = _safe_text(getattr(doc, "revision", None), "00")
-                manifest_row = {
-                    "row": idx,
-                    "document_code": doc_code,
-                    "revision": revision,
-                    "status": _safe_text(getattr(doc, "status", None), "IFA"),
-                    "file_label": file_label,
-                    "electronic_copy": bool(getattr(doc, "electronic_copy", False)),
-                    "hard_copy": bool(getattr(doc, "hard_copy", False)),
-                    "remarks": _safe_text(getattr(doc, "remarks", None), ""),
-                    "zip_path": "",
-                    "package_status": "",
-                }
-                if not manifest_row["electronic_copy"]:
-                    manifest_row["package_status"] = "hard-copy-only"
-                    manifest_rows.append(manifest_row)
+                if not bool(getattr(doc, "electronic_copy", False)):
                     continue
 
                 file_record = _transmittal_doc_archive_file(db, mdr_rows.get(doc_code), doc)
                 if file_record is None:
-                    manifest_row["package_status"] = "missing-file-record"
-                    manifest_rows.append(manifest_row)
                     continue
                 if not _package_archive_file_exists(db, file_record, adapter_cache):
-                    manifest_row["package_status"] = "missing-physical-file"
-                    manifest_rows.append(manifest_row)
                     continue
 
                 original_name = _zip_safe_segment(
@@ -725,39 +793,24 @@ def _build_transmittal_package_zip(db: Session, tr: Transmittal) -> tempfile.Spo
                     f"{doc_code}.{'pdf' if selected_kind == 'pdf' else 'native'}",
                 )
                 extension = os.path.splitext(original_name)[1] or (".pdf" if selected_kind == "pdf" else "")
-                folder = "01_Documents/PDF" if selected_kind == "pdf" else "01_Documents/Native"
                 zip_doc_name = _unique_zip_name(
                     used_names,
-                    (
-                        f"{root}/{folder}/"
-                        f"{idx:03d}_{_zip_safe_segment(doc_code, 'document')}_"
-                        f"Rev-{_zip_safe_segment(revision, '00')}_{file_label}{extension}"
-                    ),
+                    f"{idx:03d}_{_zip_safe_segment(doc_code, 'document')}_"
+                    f"Rev-{_zip_safe_segment(revision, '00')}_{file_label}{extension}",
                 )
                 _write_archive_file_to_zip(db, zip_handle, file_record, zip_doc_name, adapter_cache)
-                manifest_row["package_status"] = "included"
-                manifest_row["zip_path"] = zip_doc_name
-                manifest_rows.append(manifest_row)
-
-            zip_handle.writestr(
-                _unique_zip_name(used_names, f"{root}/manifest.csv"),
-                _build_manifest_csv(manifest_rows).encode("utf-8"),
-            )
-            readme_lines = [
-                f"Transmittal package: {tr.id}",
-                f"Generated at: {datetime.utcnow().isoformat()}Z",
-                "",
-                "Folders:",
-                "- 00_Cover: transmittal cover sheet PDF",
-                "- 01_Documents/PDF: selected PDF files",
-                "- 01_Documents/Native: selected editable/native files",
-                "",
-                "See manifest.csv for included and missing files.",
-            ]
-            zip_handle.writestr(
-                _unique_zip_name(used_names, f"{root}/README.txt"),
-                "\n".join(readme_lines).encode("utf-8"),
-            )
+            signed_record = _signed_file_record(tr)
+            if signed_record is not None and _package_archive_file_exists(db, signed_record, adapter_cache):
+                signed_name = _zip_safe_segment(
+                    getattr(signed_record, "original_name", None),
+                    f"Signed_Transmittal_{tr.id}.pdf",
+                )
+                signed_extension = os.path.splitext(signed_name)[1] or ".pdf"
+                zip_signed_name = _unique_zip_name(
+                    used_names,
+                    f"000_Signed_Transmittal_{_zip_safe_segment(tr.id, 'transmittal')}{signed_extension}",
+                )
+                _write_archive_file_to_zip(db, zip_handle, signed_record, zip_signed_name, adapter_cache)
         package_file.seek(0)
         return package_file
     except Exception:
@@ -814,7 +867,6 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
             for row in db.query(MdrDocument).filter(MdrDocument.doc_number.in_(doc_codes)).all()
         }
     disciplines = _uniq_join([getattr(mdr_rows.get(code), "discipline_code", None) for code in doc_codes])
-    packages = _uniq_join([getattr(mdr_rows.get(code), "package_code", None) for code in doc_codes])
     purposes = _purpose_flags(tr.docs)
     rows: list[str] = []
     for idx, doc in enumerate(tr.docs, 1):
@@ -829,19 +881,29 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
         row_remarks = _safe_text(getattr(doc, "remarks", None), receive_note)
         rows.append(
             "<tr>"
-            f"<td>{idx}</td>"
+            f"<td class=\"row-index\">{idx}</td>"
             f"<td class=\"doc-no\">{html_escape(_safe_text(doc.document_code))}</td>"
             f"<td class=\"doc-title\">{html_escape(_safe_text(doc.document_title))}</td>"
             f"<td>{html_escape(_safe_text(doc.revision, '00'))}</td>"
             f"<td>{html_escape(_safe_text(doc.status, 'IFA'))}</td>"
             f"<td>1</td>"
-            f"<td>{html_escape(_copy_format_label(doc))}</td>"
-            f"<td>{_download_link_html(public_share_url)}</td>"
-            f"<td>{html_escape(row_remarks)}</td>"
+            f"<td><span class=\"format-badge\">{html_escape(_copy_format_label(doc))}</span></td>"
+            f"<td class=\"download-cell\">{_download_link_html(public_share_url)}</td>"
+            f"<td class=\"remarks-cell\">{html_escape(row_remarks)}</td>"
             "</tr>"
         )
     if not rows:
         rows.append('<tr><td colspan="9" class="empty-row">مدرکی در این ترنسمیتال ثبت نشده است.</td></tr>')
+
+    subject_label = _display_subject_with_labels(db, tr)
+    status_label = _status_label(state_record["status"])
+    direction_label = _transmittal_direction_label(db, getattr(tr, "direction", None))
+    discipline_label = _safe_text(disciplines, "همه دیسیپلین‌ها")
+    location_zone_label = _safe_text(getattr(tr, "location_zone", None))
+    notes_label = _safe_text(getattr(tr, "notes", None))
+    created_date = _format_jalali_date(tr.created_at)
+    printed_date = _format_jalali_date(datetime.utcnow())
+    document_count = len(tr.docs)
 
     html = f"""<!doctype html>
 <html lang="fa" dir="rtl">
@@ -849,7 +911,7 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
   <meta charset="utf-8">
   <title>برگه ارسال مدارک - {html_escape(_safe_text(tr.id))}</title>
   <style>
-    @page {{ size: A4; margin: 0; }}
+    @page {{ size: A4; margin: 8mm; }}
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0;
@@ -857,123 +919,335 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
       color: #111827;
       font-family: Tahoma, Arial, sans-serif;
       direction: rtl;
-      font-size: 12px;
-      line-height: 1.65;
+      font-size: 11px;
+      line-height: 1.55;
     }}
     .sheet {{
       width: 210mm;
       min-height: 297mm;
       margin: 18px auto;
-      padding: 0;
+      padding: 8mm;
       background: #fff;
-      box-shadow: 0 14px 34px rgba(15,23,42,.18);
+      box-shadow: 0 14px 34px rgba(15,23,42,.16);
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      border-top: 5px solid #0f5f9e;
+    }}
+    table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
+    td, th {{ border: 1px solid #cbd5e1; padding: 5px 7px; vertical-align: middle; }}
+    th {{
+      background: #e8eef8;
+      color: #0f2f56;
+      font-weight: 900;
+      text-align: center;
     }}
     .print-header {{
       flex: 0 0 auto;
+      border: 1px solid #b8c7da;
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 5mm;
+    }}
+    .brand-strip {{
+      display: grid;
+      grid-template-columns: 42mm 1fr 46mm;
+      align-items: stretch;
+      min-height: 25mm;
+      background: linear-gradient(135deg, #f8fbff 0%, #eef5ff 100%);
+      border-bottom: 1px solid #b8c7da;
+    }}
+    .brand-box {{
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding: 6px 9px;
+      border-left: 1px solid #cbd5e1;
+      text-align: right;
+    }}
+    .brand-mark {{
+      direction: ltr;
+      font-size: 16px;
+      font-weight: 900;
+      color: #0f5f9e;
+      letter-spacing: 0;
+    }}
+    .brand-subtitle {{
+      font-size: 9px;
+      color: #64748b;
+    }}
+    .title-cell {{
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      padding: 7px 10px;
+    }}
+    .title-fa {{ font-size: 22px; font-weight: 900; letter-spacing: 0; color: #0f172a; }}
+    .title-en {{ margin-top: 1px; direction: ltr; font-size: 11px; font-weight: 900; color: #0f5f9e; }}
+    .subtitle {{ margin-top: 3px; font-size: 10px; color: #475569; }}
+    .meta-panel {{
+      display: grid;
+      grid-template-columns: 16mm 1fr;
+      align-content: stretch;
+      border-right: 1px solid #cbd5e1;
+      background: #fff;
+      font-size: 10px;
+    }}
+    .meta-panel span,
+    .meta-panel strong {{
+      display: flex;
+      align-items: center;
+      min-height: 8.3mm;
+      padding: 4px 6px;
+      border-bottom: 1px solid #dbe3ee;
+    }}
+    .meta-panel span {{
+      justify-content: center;
+      background: #f1f5f9;
+      color: #334155;
+      font-weight: 900;
+    }}
+    .meta-panel strong {{
+      justify-content: center;
+      font-weight: 900;
+      color: #0f172a;
+    }}
+    .meta-panel span:last-of-type,
+    .meta-panel strong:last-of-type {{ border-bottom: 0; }}
+    .summary-bar {{
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0;
+      background: #fff;
+    }}
+    .summary-item {{
+      min-height: 12mm;
+      padding: 5px 8px;
+      border-left: 1px solid #dbe3ee;
+    }}
+    .summary-item:last-child {{ border-left: 0; }}
+    .summary-item span {{
+      display: block;
+      font-size: 9px;
+      color: #64748b;
+      font-weight: 800;
+    }}
+    .summary-item strong {{
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+      color: #0f172a;
+      font-weight: 900;
+    }}
+    .status-pill {{
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: #075985;
+      border: 1px solid #bae6fd;
+      font-size: 10px;
+      font-weight: 900;
     }}
     .print-content {{
       flex: 1 1 auto;
-      padding: 4mm 8mm 0;
     }}
     .print-footer {{
       flex: 0 0 auto;
       margin-top: auto;
-      padding: 0 8mm;
-    }}
-    table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
-    td, th {{ border: 1px solid #1f2937; padding: 5px 6px; vertical-align: middle; }}
-    th {{ background: #d9d9d9; font-weight: 800; text-align: center; }}
-    .no-border td {{ border: 0; }}
-    .header td {{ height: 28px; border-top: 0; }}
-    .header > tbody > tr > td:first-child {{ border-right: 0; }}
-    .header > tbody > tr > td:last-child {{ border-left: 0; }}
-    .meta {{ width: 42mm; font-size: 11px; }}
-    .meta .label {{ width: 16mm; background: #f3f4f6; font-weight: 800; text-align: center; }}
-    .title-cell {{ text-align: center; }}
-    .title-fa {{ font-size: 21px; font-weight: 900; letter-spacing: 0; }}
-    .title-en {{ margin-top: 1px; direction: ltr; font-size: 12px; font-weight: 900; }}
-    .subtitle {{ font-size: 11px; color: #374151; }}
-    .logo-box {{
-      height: 24mm;
-      border: 1px solid #8b95a1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: 800;
-      background: #fafafa;
     }}
     .section-title {{
-      background: #d6d6d6;
-      border: 1px solid #1f2937;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
       border-bottom: 0;
       margin-top: 4mm;
-      padding: 4px 6px;
-      text-align: center;
+      padding: 5px 8px;
       font-weight: 900;
+      color: #0f2f56;
     }}
-    .info td:nth-child(odd) {{ width: 25mm; background: #f2f2f2; font-weight: 900; text-align: center; }}
-    .info td:nth-child(even) {{ text-align: right; }}
-    .purpose td {{ height: 9mm; text-align: center; font-weight: 700; }}
+    .section-title small {{
+      font-size: 9px;
+      color: #64748b;
+      font-weight: 800;
+    }}
+    .info {{
+      border: 1px solid #cbd5e1;
+    }}
+    .info td {{
+      border-color: #d7e0ec;
+    }}
+    .info td:nth-child(odd) {{
+      width: 24mm;
+      background: #f8fafc;
+      color: #334155;
+      font-weight: 900;
+      text-align: center;
+    }}
+    .info td:nth-child(even) {{
+      text-align: right;
+      font-weight: 700;
+      color: #0f172a;
+    }}
+    .purpose {{
+      border: 1px solid #cbd5e1;
+    }}
+    .purpose td {{
+      height: 10mm;
+      text-align: center;
+      font-weight: 800;
+      border-color: #d7e0ec;
+    }}
     .check {{
       display: inline-block;
       width: 10px;
       height: 10px;
       margin-right: 5px;
-      border: 1.4px solid #111827;
+      border: 1.5px solid #0f5f9e;
       vertical-align: -1px;
       background: #fff;
     }}
-    .check.is-checked {{ background: #111827; box-shadow: inset 0 0 0 2px #fff; }}
-    .docs th {{ font-size: 11px; }}
-    .docs td {{ text-align: center; font-size: 10.5px; }}
-    .docs .doc-no {{ direction: ltr; font-family: Consolas, 'Courier New', monospace; font-weight: 800; }}
-    .docs .doc-title {{ text-align: right; font-size: 10.2px; }}
-    .download-link {{ color: #0f5f9e; font-weight: 900; text-decoration: underline; }}
+    .check.is-checked {{ background: #0f5f9e; box-shadow: inset 0 0 0 2px #fff; }}
+    .docs {{
+      border: 1px solid #cbd5e1;
+    }}
+    .docs th {{ font-size: 9.5px; border-color: #c7d4e5; }}
+    .docs td {{
+      text-align: center;
+      font-size: 9.4px;
+      border-color: #d7e0ec;
+      color: #111827;
+    }}
+    .docs tbody tr:nth-child(even) {{ background: #f8fafc; }}
+    .row-index {{ color: #64748b; font-weight: 900; }}
+    .docs .doc-no {{
+      direction: ltr;
+      font-family: Consolas, 'Courier New', monospace;
+      font-weight: 900;
+      font-size: 8.8px;
+      color: #0f2f56;
+    }}
+    .docs .doc-title {{ text-align: right; font-size: 9.2px; font-weight: 700; }}
+    .format-badge {{
+      display: inline-block;
+      min-width: 18mm;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: #075985;
+      border: 1px solid #bae6fd;
+      font-weight: 900;
+      font-size: 9px;
+    }}
+    .download-cell {{ font-weight: 900; }}
+    .download-link {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #bbf7d0;
+      font-weight: 900;
+      text-decoration: none;
+    }}
+    .remarks-cell {{ color: #334155; font-size: 9px; }}
     .empty-row {{ height: 26mm; color: #64748b; font-weight: 800; }}
-    .signatures td {{ height: 23mm; text-align: center; font-weight: 800; }}
+    .notes-box {{
+      min-height: 12mm;
+      border: 1px solid #cbd5e1;
+      padding: 7px 9px;
+      color: #334155;
+      font-weight: 700;
+      background: #fff;
+    }}
+    .signatures {{
+      border: 1px solid #cbd5e1;
+    }}
+    .signatures td {{
+      height: 22mm;
+      text-align: center;
+      font-weight: 900;
+      border-color: #d7e0ec;
+      background: linear-gradient(180deg, #fff 0%, #fbfdff 100%);
+    }}
+    .signature-line {{
+      display: block;
+      width: 66%;
+      height: 1px;
+      margin: 9mm auto 3px;
+      background: #94a3b8;
+    }}
+    .footer-note {{
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 3mm;
+      padding-top: 2mm;
+      border-top: 1px solid #e2e8f0;
+      color: #64748b;
+      font-size: 9px;
+      font-weight: 700;
+    }}
     .muted {{ color: #64748b; font-size: 10px; }}
     .ltr {{ direction: ltr; unicode-bidi: embed; }}
     @media print {{
       body {{ background: #fff; }}
-      .sheet {{ width: 210mm; min-height: 297mm; margin: 0; box-shadow: none; }}
+      body, .sheet {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+      .sheet {{
+        width: auto;
+        min-height: auto;
+        margin: 0;
+        padding: 0;
+        box-shadow: none;
+      }}
+      .print-header, .section-title, .info, .purpose, .docs, .signatures, .notes-box {{
+        break-inside: avoid;
+      }}
     }}
   </style>
 </head>
 <body>
   <main class="sheet">
     <header class="print-header">
-    <table class="header">
-      <tr>
-        <td class="meta">
-          <table>
-            <tr><td class="label">شماره</td><td class="ltr">{html_escape(_safe_text(tr.id))}</td></tr>
-            <tr><td class="label">ویرایش</td><td>00</td></tr>
-            <tr><td class="label">تاریخ</td><td>{html_escape(_format_jalali_date(tr.created_at))}</td></tr>
-          </table>
-        </td>
-        <td class="title-cell">
+      <div class="brand-strip">
+        <div class="brand-box">
+          <div class="brand-mark">MDR / EDMS</div>
+          <div class="brand-subtitle">Engineering Document Control</div>
+        </div>
+        <div class="title-cell">
           <div class="title-fa">برگه ارسال مدارک / ترنسمیتال</div>
           <div class="title-en">DOCUMENT TRANSMITTAL</div>
           <div class="subtitle">{html_escape(project_name)}</div>
-        </td>
-        <td style="width: 43mm;"><div class="logo-box">لوگوی شرکت</div></td>
-      </tr>
-    </table>
+        </div>
+        <div class="meta-panel">
+          <span>شماره</span><strong class="ltr">{html_escape(_safe_text(tr.id))}</strong>
+          <span>ویرایش</span><strong>00</strong>
+          <span>تاریخ</span><strong>{html_escape(created_date)}</strong>
+        </div>
+      </div>
+      <div class="summary-bar">
+        <div class="summary-item"><span>وضعیت</span><strong><span class="status-pill">{html_escape(status_label)}</span></strong></div>
+        <div class="summary-item"><span>جهت</span><strong>{html_escape(direction_label)}</strong></div>
+        <div class="summary-item"><span>تعداد مدارک</span><strong>{document_count}</strong></div>
+        <div class="summary-item"><span>تاریخ چاپ</span><strong>{html_escape(printed_date)}</strong></div>
+      </div>
     </header>
 
     <section class="print-content">
-    <div class="section-title">مشخصات پروژه و ترنسمیتال</div>
+    <div class="section-title"><span>مشخصات پروژه و ترنسمیتال</span><small>Project & Transmittal Details</small></div>
     <table class="info">
       <tr><td>نام پروژه</td><td>{html_escape(project_name)}</td><td>شماره پروژه</td><td class="ltr">{html_escape(project_code)}</td></tr>
       <tr><td>از</td><td>{html_escape(sender_label)}</td><td>به</td><td>{html_escape(receiver_label)}</td></tr>
-      <tr><td>دیسیپلین</td><td>{html_escape(disciplines)}</td><td>پکیج / ناحیه</td><td>{html_escape(packages)}</td></tr>
-      <tr><td>وضعیت</td><td>{html_escape(_status_label(state_record['status']))}</td><td>موضوع</td><td>{html_escape(_display_subject_with_labels(db, tr))}</td></tr>
+      <tr><td>دیسیپلین</td><td>{html_escape(discipline_label)}</td><td>محل / زون</td><td>{html_escape(location_zone_label)}</td></tr>
+      <tr><td>موضوع</td><td colspan="3">{html_escape(subject_label)}</td></tr>
     </table>
 
-    <div class="section-title">هدف از ارسال</div>
+    <div class="section-title"><span>هدف از ارسال</span><small>Purpose of Issue</small></div>
     <table class="purpose">
       <tr>
         <td>{_checkbox_html(purposes['approval'])} جهت تایید</td>
@@ -984,31 +1258,42 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
       </tr>
     </table>
 
-    <div class="section-title">فهرست مدارک ارسالی</div>
+    <div class="section-title"><span>فهرست مدارک ارسالی</span><small>{document_count} آیتم</small></div>
     <table class="docs">
       <thead>
         <tr>
           <th style="width: 8mm;">ردیف</th>
-          <th style="width: 36mm;">شماره مدرک</th>
+          <th style="width: 38mm;">شماره مدرک</th>
           <th>عنوان مدرک</th>
           <th style="width: 14mm;">ویرایش</th>
           <th style="width: 18mm;">وضعیت</th>
           <th style="width: 14mm;">تعداد</th>
           <th style="width: 22mm;">فرمت</th>
-          <th style="width: 20mm;">دریافت</th>
-          <th style="width: 28mm;">توضیحات</th>
+          <th style="width: 22mm;">دریافت</th>
+          <th style="width: 31mm;">توضیحات</th>
         </tr>
       </thead>
       <tbody>{''.join(rows)}</tbody>
     </table>
 
+    <div class="section-title"><span>یادداشت</span><small>Notes</small></div>
+    <div class="notes-box">{html_escape(notes_label)}</div>
+
     </section>
 
     <footer class="print-footer">
-    <div class="section-title">تایید و دریافت</div>
+    <div class="section-title"><span>تایید و دریافت</span><small>Approval & Receipt</small></div>
     <table class="signatures">
-      <tr><td>تهیه‌کننده / صادرکننده<br><span class="muted">نام، امضا، تاریخ</span></td><td>کنترل مدارک<br><span class="muted">نام، امضا، تاریخ</span></td><td>دریافت‌کننده<br><span class="muted">نام، امضا، تاریخ</span></td></tr>
+      <tr>
+        <td>تهیه‌کننده / صادرکننده<span class="signature-line"></span><span class="muted">نام، امضا، تاریخ</span></td>
+        <td>کنترل مدارک<span class="signature-line"></span><span class="muted">نام، امضا، تاریخ</span></td>
+        <td>دریافت‌کننده<span class="signature-line"></span><span class="muted">نام، امضا، تاریخ</span></td>
+      </tr>
     </table>
+    <div class="footer-note">
+      <span>این برگه توسط سامانه کنترل مدارک تولید شده است.</span>
+      <span class="ltr">{html_escape(_safe_text(tr.id))}</span>
+    </div>
     </footer>
   </main>
 </body>
@@ -1339,6 +1624,7 @@ def get_transmittals(
                 "status": state_record["status"],
                 "direction": getattr(t, "direction", None),
                 **party_labels,
+                "location_zone": getattr(t, "location_zone", None),
                 "void_reason": state_record["void_reason"],
                 "voided_by": state_record["voided_by"],
                 "voided_at": state_record["voided_at"],
@@ -1370,6 +1656,7 @@ def create_transmittal(
         direction=direction,
         sender=sender,
         receiver=receiver,
+        location_zone=_optional_text(payload.location_zone),
         created_by_id=user.id,
         created_by_name=user.full_name or user.email,
         created_at=datetime.utcnow(),
@@ -1475,14 +1762,145 @@ def get_transmittal_detail(
         "direction": tr.direction,
         **party_labels,
         "subject": _display_subject_with_labels(db, tr),
+        "location_zone": getattr(tr, "location_zone", None),
         "created_at": tr.created_at,
         "status": state_record["status"],
         "void_reason": state_record["void_reason"],
         "voided_by": state_record["voided_by"],
         "voided_at": state_record["voided_at"],
+        "signed_file": _serialize_signed_file(tr),
         "documents": document_items,
         "correspondence_relations": correspondence_relations,
     }
+
+
+@router.post("/item/{transmittal_id}/signed-file")
+def upload_signed_transmittal_file(
+    transmittal_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("transmittal:update")),
+):
+    tr = db.query(Transmittal).filter(Transmittal.id == transmittal_id).first()
+    if not tr:
+        raise HTTPException(status_code=404, detail="Transmittal not found")
+    enforce_scope_access(db, user, project_code=tr.project_code)
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="file is required")
+
+    original_name = safe_name(file.filename) or "signed-transmittal.pdf"
+    _validate_signed_file_type(original_name, None, None)
+    now = datetime.utcnow()
+    unique_name = safe_name(f"{now.strftime('%Y%m%d%H%M%S%f')}_{original_name}") or original_name
+    old_path = str(getattr(tr, "signed_file_path", None) or "").strip()
+    storage_manager = StorageManager(db)
+    stored_path = ""
+
+    try:
+        if storage_manager._is_webdav_primary_mode():
+            integrations = get_storage_integrations(db)
+            runtime = resolve_nextcloud_runtime(integrations)
+            root_path = str(runtime.get("root_path") or "")
+            base = storage_manager.get_mdr_webdav_base()
+            absolute_path = f"{base}/transmittals/{safe_name(tr.id)}/Signed/{unique_name}"
+            relative_path = StorageManager.relativize_webdav_path(absolute_path, root_path)
+            saved = storage_manager.save_upload_to_webdav(
+                file=file,
+                remote_relative_path=relative_path,
+                file_kind="attachment",
+            )
+            stored_path = saved.stored_path
+        else:
+            folder = _signed_file_storage_dir(db, tr)
+            saved = storage_manager.save_upload_secure(
+                file=file,
+                destination_folder=str(folder),
+                new_name=unique_name,
+                file_kind="attachment",
+            )
+            stored_path = str(Path(saved.stored_path))
+
+        _validate_signed_file_type(original_name, saved.detected_mime, saved.declared_mime or file.content_type)
+        tr.signed_file_name = original_name
+        tr.signed_file_path = stored_path
+        tr.signed_file_mime_type = saved.declared_mime or str(file.content_type or "").strip() or None
+        tr.signed_file_detected_mime = saved.detected_mime
+        tr.signed_file_sha256 = saved.sha256
+        tr.signed_file_size_bytes = saved.size_bytes
+        tr.signed_file_uploaded_by_id = getattr(user, "id", None)
+        tr.signed_file_uploaded_by_name = str(getattr(user, "full_name", None) or getattr(user, "email", None) or "").strip() or None
+        tr.signed_file_uploaded_at = now
+        db.commit()
+        db.refresh(tr)
+    except HTTPException:
+        db.rollback()
+        if stored_path:
+            _delete_stored_signed_file(db, stored_path)
+        raise
+    except Exception as exc:
+        db.rollback()
+        if stored_path:
+            _delete_stored_signed_file(db, stored_path)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    if old_path and old_path != stored_path:
+        _delete_stored_signed_file(db, old_path)
+    return {"ok": True, "data": _serialize_signed_file(tr)}
+
+
+@router.get("/item/{transmittal_id}/signed-file/download")
+def download_signed_transmittal_file(
+    transmittal_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("transmittal:read")),
+):
+    tr = db.query(Transmittal).filter(Transmittal.id == transmittal_id).first()
+    if not tr:
+        raise HTTPException(status_code=404, detail="Transmittal not found")
+    enforce_scope_access(db, user, project_code=tr.project_code)
+    return _serve_signed_file(db, tr, content_disposition_type="attachment")
+
+
+@router.get("/item/{transmittal_id}/signed-file/preview")
+def preview_signed_transmittal_file(
+    transmittal_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("transmittal:read")),
+):
+    tr = db.query(Transmittal).filter(Transmittal.id == transmittal_id).first()
+    if not tr:
+        raise HTTPException(status_code=404, detail="Transmittal not found")
+    enforce_scope_access(db, user, project_code=tr.project_code)
+    media_type = _signed_file_preview_media_type(tr)
+    if not media_type:
+        raise HTTPException(status_code=415, detail="Preview is supported only for PDF and image files.")
+    return _serve_signed_file(db, tr, content_disposition_type="inline", media_type_override=media_type)
+
+
+@router.delete("/item/{transmittal_id}/signed-file")
+def delete_signed_transmittal_file(
+    transmittal_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("transmittal:update")),
+):
+    tr = db.query(Transmittal).filter(Transmittal.id == transmittal_id).first()
+    if not tr:
+        raise HTTPException(status_code=404, detail="Transmittal not found")
+    enforce_scope_access(db, user, project_code=tr.project_code)
+    old_path = str(getattr(tr, "signed_file_path", None) or "").strip()
+    tr.signed_file_name = None
+    tr.signed_file_path = None
+    tr.signed_file_mime_type = None
+    tr.signed_file_detected_mime = None
+    tr.signed_file_sha256 = None
+    tr.signed_file_size_bytes = None
+    tr.signed_file_uploaded_by_id = None
+    tr.signed_file_uploaded_by_name = None
+    tr.signed_file_uploaded_at = None
+    db.commit()
+    if old_path:
+        _delete_stored_signed_file(db, old_path)
+    return {"ok": True}
 
 
 @router.put("/item/{transmittal_id}")
@@ -1514,6 +1932,7 @@ def edit_transmittal(
     tr.sender = sender
     tr.receiver = receiver
     tr.direction = direction
+    tr.location_zone = _optional_text(payload.location_zone)
 
     db.query(TransmittalDoc).filter(TransmittalDoc.transmittal_id == tr.id).delete(synchronize_session=False)
     for doc_item in payload.documents:

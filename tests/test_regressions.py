@@ -888,6 +888,113 @@ def test_regression_archive_dual_upload_links_files(admin_headers: dict[str, str
                 pass
 
 
+def test_regression_archive_dual_upload_accepts_multiple_native_files(admin_headers: dict[str, str]) -> None:
+    from app.db.models import ArchiveFile, DocumentRevision, MdrDocument, Project
+
+    project_code = f"TM{uuid.uuid4().hex[:6].upper()}"
+    doc_number = f"{project_code}-EGN0001-TGEN"
+    created_project = False
+    file_paths: list[str] = []
+    doc_id: int | None = None
+    pdf_file_id: int | None = None
+    native_file_ids: list[int] = []
+
+    with Session(engine) as db:
+        project = db.query(Project).filter(Project.code == project_code).first()
+        if not project:
+            project = Project(code=project_code, name_e=f"Multi Native {project_code}", is_active=True)
+            db.add(project)
+            created_project = True
+        doc = MdrDocument(
+            doc_number=doc_number,
+            doc_title_e=f"Multi Native Upload {project_code}",
+            subject=f"Multi Native Upload {project_code}",
+            project_code=project_code,
+            mdr_code="E",
+            discipline_code=None,
+            package_code=None,
+            block="T",
+            level_code=None,
+        )
+        db.add(doc)
+        db.commit()
+        db.refresh(doc)
+        doc_id = int(doc.id)
+
+    files = [
+        ("pdf_file", ("multi-native.pdf", io.BytesIO(b"%PDF-multi-native%"), "application/pdf")),
+        ("native_files", ("multi-a.dwg", io.BytesIO(b"dwg-a"), "application/octet-stream")),
+        ("native_files", ("multi-b.dwg", io.BytesIO(b"dwg-b"), "application/octet-stream")),
+    ]
+    response = client.post(
+        "/api/v1/archive/upload-dual",
+        data={"document_id": str(doc_id), "revision": "M1", "status": "IFA"},
+        files=files,
+        headers=admin_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    pdf_file_id = int(body.get("pdf_file_id") or 0)
+    native_file_ids = [int(value) for value in body.get("native_file_ids") or []]
+    assert pdf_file_id > 0
+    assert len(native_file_ids) == 2
+    assert len(set(native_file_ids)) == 2
+
+    with Session(engine) as db:
+        pdf_row = db.query(ArchiveFile).filter(ArchiveFile.id == pdf_file_id).first()
+        native_rows = db.query(ArchiveFile).filter(ArchiveFile.id.in_(native_file_ids)).order_by(ArchiveFile.id.asc()).all()
+        assert pdf_row is not None
+        assert len(native_rows) == 2
+        assert bool(pdf_row.is_primary) is True
+        assert int(pdf_row.companion_file_id or 0) == native_file_ids[0]
+        assert {row.file_kind for row in native_rows} == {"native"}
+        assert all(bool(row.is_primary) is False for row in native_rows)
+        assert {int(row.companion_file_id or 0) for row in native_rows} == {pdf_file_id}
+        assert len({row.stored_path for row in native_rows}) == 2
+        native_names = [str(row.original_name or "") for row in native_rows]
+        assert all("_Native" not in name for name in native_names)
+        assert {name.rsplit("_", 1)[-1] for name in native_names} == {"01.dwg", "02.dwg"}
+        file_paths = [str(pdf_row.stored_path), *[str(row.stored_path) for row in native_rows]]
+
+    list_res = client.get(f"/api/v1/archive/list?project_code={project_code}&limit=200", headers=admin_headers)
+    assert list_res.status_code == 200, list_res.text
+    row_for_doc = next((row for row in list_res.json().get("data", []) if row.get("document_id") == doc_id), None)
+    assert row_for_doc is not None
+    native_files = row_for_doc.get("native_files") or []
+    assert len(native_files) == 2
+    assert {int(row.get("id") or 0) for row in native_files} == set(native_file_ids)
+    assert row_for_doc.get("native_file_id") == native_file_ids[0]
+
+    with Session(engine) as db:
+        for file_id in [pdf_file_id, *native_file_ids]:
+            row = db.query(ArchiveFile).filter(ArchiveFile.id == file_id).first()
+            if row:
+                row.companion_file_id = None
+        db.flush()
+        for file_id in [pdf_file_id, *native_file_ids]:
+            row = db.query(ArchiveFile).filter(ArchiveFile.id == file_id).first()
+            if row:
+                db.delete(row)
+        if doc_id is not None:
+            for rev in db.query(DocumentRevision).filter(DocumentRevision.document_id == doc_id).all():
+                db.delete(rev)
+            doc = db.query(MdrDocument).filter(MdrDocument.id == doc_id).first()
+            if doc:
+                db.delete(doc)
+        if created_project:
+            project = db.query(Project).filter(Project.code == project_code).first()
+            if project:
+                db.delete(project)
+        db.commit()
+
+    for path in file_paths:
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+
+
 def test_regression_archive_native_only_upload_is_listed(admin_headers: dict[str, str]) -> None:
     from app.db.models import ArchiveFile, DocumentRevision, MdrDocument, Project
 

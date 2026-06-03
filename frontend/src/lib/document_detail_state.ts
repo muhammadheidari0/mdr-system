@@ -129,7 +129,6 @@ function revisionSupplementButtons(row: any, capabilities: any, isDeleted: boole
   if (!revisionId) return "";
   const files = Array.isArray(row?.files) ? row.files : [];
   const hasPdf = files.some((file: any) => String(file?.file_kind || "pdf").toLowerCase() !== "native");
-  const hasNative = files.some((file: any) => String(file?.file_kind || "").toLowerCase() === "native");
   const status = esc(row?.status || "");
   const actions: string[] = [];
   if (!hasPdf) {
@@ -137,11 +136,9 @@ function revisionSupplementButtons(row: any, capabilities: any, isDeleted: boole
       <span class="material-icons-round">picture_as_pdf</span>افزودن PDF/خروجی
     </button>`);
   }
-  if (!hasNative) {
-    actions.push(`<button type="button" class="doc-mini-btn" data-doc-detail-action="add-revision-file" data-revision-id="${revisionId}" data-file-kind="native" data-status="${status}">
+  actions.push(`<button type="button" class="doc-mini-btn" data-doc-detail-action="add-revision-file" data-revision-id="${revisionId}" data-file-kind="native" data-status="${status}">
       <span class="material-icons-round">description</span>افزودن Native
     </button>`);
-  }
   return actions.length ? `<div class="doc-file-supplement-actions">${actions.join("")}</div>` : "";
 }
 
@@ -420,6 +417,10 @@ export function renderDocumentDetail(detail: any, state: any) {
   const titleValue = doc?.doc_title_e || doc?.doc_title_p || doc?.subject || "بدون عنوان";
   const summary = `نسخه ${revisionValue} | ${statusValue} | آخرین بروزرسانی ${fmtDate(doc?.updated_at || doc?.created_at)}`;
 
+  const preparerLabel = doc?.preparer_org_code
+    ? `${doc.preparer_org_code}${doc?.preparer_org_name ? ` - ${doc.preparer_org_name}` : ""}`
+    : "-";
+
   setText("docDetailDocNumber", doc?.doc_number || "-");
   setText("docDetailSummary", summary);
   setText("docDetailTitle", titleValue);
@@ -490,6 +491,7 @@ export function renderDocumentDetail(detail: any, state: any) {
           ${metadataFieldRow("پروژه", "project_code", doc?.project_code, false, { locked: true })}
           ${metadataFieldRow("دیسیپلین", "discipline_code", doc?.discipline_code, false, { locked: true })}
           ${metadataFieldRow("کد MDR", "mdr_code", doc?.mdr_code, false, { locked: true })}
+          ${metadataFieldRow("تهیه‌کننده", "preparer_org_code", preparerLabel, false, { locked: true })}
         </div>
       </div>
       <div class="doc-metadata-section">

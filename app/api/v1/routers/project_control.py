@@ -12,10 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import User, get_db, has_permission_for_user, require_permission
 from app.services.project_control_service import (
+    ACTIVITY_QC_FEEDBACK_STATUSES,
     QC_STATUSES,
     csv_text,
     get_source_report,
     list_activity_measurements,
+    update_activity_qc_feedback,
     transition_measurement,
     update_measurement,
 )
@@ -27,7 +29,9 @@ router = APIRouter(prefix="/project-control", tags=["Project Control"])
 class ActivityMeasurementUpdateIn(BaseModel):
     supervisor_today_quantity: Optional[float] = Field(default=None, ge=0)
     supervisor_cumulative_quantity: Optional[float] = Field(default=None, ge=0)
+    supervisor_approved_quantity: Optional[float] = Field(default=None, ge=0)
     supervisor_unit: Optional[str] = Field(default=None, max_length=64)
+    supervisor_pms_step_code: Optional[str] = Field(default=None, max_length=64)
     verified_progress_pct: Optional[float] = Field(default=None, ge=0, le=100)
     qc_status: Optional[str] = Field(default=None, max_length=32)
     qc_note: Optional[str] = None
@@ -36,6 +40,12 @@ class ActivityMeasurementUpdateIn(BaseModel):
 
 class ActivityMeasurementTransitionIn(BaseModel):
     target: str = Field(..., max_length=32)
+
+
+class ActivityQcFeedbackIn(BaseModel):
+    permit_station_id: int = Field(..., ge=1)
+    status_code: str = Field(..., max_length=32)
+    note: Optional[str] = None
 
 
 def _filters(
@@ -127,6 +137,21 @@ def patch_measurement(
     if qc and qc not in QC_STATUSES:
         raise HTTPException(status_code=400, detail=f"Invalid qc_status: {qc}")
     return {"ok": True, "data": update_measurement(db, row_id, body, user)}
+
+
+@router.patch("/activity-measurements/{row_id}/qc-feedback")
+def patch_activity_qc_feedback(
+    row_id: int,
+    payload: ActivityQcFeedbackIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("project_control:qc")),
+):
+    body = payload.model_dump(exclude_unset=True)
+    status_code = str(body.get("status_code") or "").strip().upper()
+    if status_code not in ACTIVITY_QC_FEEDBACK_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Invalid activity QC feedback status: {status_code}")
+    body["status_code"] = status_code
+    return {"ok": True, "data": update_activity_qc_feedback(db, row_id, body, user)}
 
 
 @router.post("/activity-measurements/{row_id}/transition")

@@ -24,6 +24,7 @@ import { createSiteLogsDataBridge } from "../lib/site_logs_data";
 import { createSiteLogsFormBridge } from "../lib/site_logs_form";
 import { createSiteLogsStateBridge } from "../lib/site_logs_state";
 import { createSiteLogsUiBridge } from "../lib/site_logs_ui";
+import { createMaterialRequestsUiBridge } from "../lib/material_requests_ui";
 import { createPermitQcUiBridge } from "../lib/permit_qc_ui";
 import { createProjectControlUiBridge } from "../lib/project_control_ui";
 import { createWorkInstructionsUiBridge } from "../lib/work_instructions_ui";
@@ -56,6 +57,7 @@ window.AppRuntime = {
   siteLogsForm: createSiteLogsFormBridge(),
   siteLogsState: createSiteLogsStateBridge(),
   siteLogsUi: createSiteLogsUiBridge(),
+  materialRequestsUi: createMaterialRequestsUiBridge(),
   permitQcUi: createPermitQcUiBridge(),
   workInstructionsUi: createWorkInstructionsUiBridge(),
   projectControlUi: createProjectControlUiBridge(),

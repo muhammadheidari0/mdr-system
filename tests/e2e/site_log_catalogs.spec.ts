@@ -158,7 +158,7 @@ async function ensureSiteLogContext(
   };
 }
 
-async function seedQcSources(
+async function seedSiteLogRfiNcrSources(
   request: APIRequestContext,
   baseUrl: string,
   adminHeaders: Record<string, string>,
@@ -170,20 +170,21 @@ async function seedQcSources(
     await request.post(`${baseUrl}/api/v1/comm-items/create`, {
       headers: jsonAdminHeaders,
       data: {
-        item_type: "TECH",
+        item_type: "RFI",
         project_code: context.projectCode,
         discipline_code: context.disciplineCode,
         organization_id: context.organizationId,
         contractor_org_id: context.organizationId,
-        title: `Site log IR ${Date.now()}`,
+        title: `Site log RFI ${Date.now()}`,
         status_code: "DRAFT",
         priority: "NORMAL",
-        tech: {
-          tech_subtype_code: "IR",
+        rfi: {
+          question_text:
+            "Requesting clarification for the site log QC reference fixture used by the E2E test.",
         },
       },
     }),
-    "tech IR create (site log qc seed)"
+    "rfi create (site log communication seed)"
   );
 
   await expectOkJson(
@@ -196,7 +197,7 @@ async function seedQcSources(
         organization_id: context.organizationId,
         contractor_org_id: context.organizationId,
         title: `Site log NCR ${Date.now()}`,
-        status_code: "ISSUED",
+        status_code: "DRAFT",
         priority: "NORMAL",
         ncr: {
           kind: "NCR",
@@ -207,7 +208,7 @@ async function seedQcSources(
         },
       },
     }),
-    "ncr create (site log qc seed)"
+    "ncr create (site log communication seed)"
   );
 }
 
@@ -406,6 +407,7 @@ async function saveActivityCatalogViaUi(
   await formContract.selectOption(String(context.contractId));
   await drawer.locator('[data-activity-form-field="activity_code"]').fill(activityCode);
   await drawer.locator('[data-activity-form-field="activity_title"]').fill(activityTitle);
+  await drawer.locator('[data-activity-form-field="work_package"]').fill(`${context.projectCode}-PKG0001`);
   await drawer.locator('[data-activity-form-field="default_location"]').fill(defaultLocation);
   await drawer.locator('[data-activity-form-field="default_unit"]').fill(defaultUnit);
   await drawer.locator('[data-activity-form-field="sort_order"]').fill(String(sortOrder));
@@ -441,15 +443,20 @@ async function searchConsultantSiteLogs(page: Page, query: string): Promise<void
   await page.waitForTimeout(700);
 }
 
-async function createLegacyDraft(
+async function createCatalogBackedDraft(
   request: APIRequestContext,
   baseUrl: string,
   headers: Record<string, string>,
   context: SiteLogContext
-): Promise<{ id: number; logNo: string; legacyRole: string; legacyEquipment: string; legacyStatus: string }> {
-  const legacyRole = `Legacy Role ${uniqueCode("LR", 6)}`;
-  const legacyEquipment = `Legacy Equip ${uniqueCode("LE", 6)}`;
-  const legacyStatus = uniqueCode("legacy_status_", 18).toUpperCase();
+): Promise<{ id: number; logNo: string; catalogRole: string; catalogEquipment: string; catalogStatus: string }> {
+  const roleCode = uniqueCode("CR", 16);
+  const equipmentCode = uniqueCode("CE", 16);
+  const catalogRole = `Catalog Role ${roleCode}`;
+  const catalogEquipment = `Catalog Equip ${equipmentCode}`;
+  const catalogStatus = uniqueCode("CST", 16).toUpperCase();
+  await upsertLegacyCatalogViaApi(request, baseUrl, headers, "role", roleCode, catalogRole, 20);
+  await upsertLegacyCatalogViaApi(request, baseUrl, headers, "equipment", equipmentCode, catalogEquipment, 20);
+  await upsertLegacyCatalogViaApi(request, baseUrl, headers, "equipment_status", catalogStatus, catalogStatus, 20);
   const createBody = await expectOkJson(
     await request.post(`${baseUrl}/api/v1/site-logs/create`, {
       headers: {
@@ -463,10 +470,10 @@ async function createLegacyDraft(
         organization_id: context.organizationId,
         log_date: `${todayIsoDate()}T00:00:00`,
         weather: "CLEAR",
-        current_work_summary: `Legacy draft ${Date.now()}`,
+        current_work_summary: `Catalog-backed draft ${Date.now()}`,
         manpower_rows: [
           {
-            role_label: legacyRole,
+            role_label: catalogRole,
             claimed_count: 2,
             claimed_hours: 8.0,
             sort_order: 0,
@@ -474,8 +481,8 @@ async function createLegacyDraft(
         ],
         equipment_rows: [
           {
-            equipment_label: legacyEquipment,
-            claimed_status: legacyStatus,
+            equipment_label: catalogEquipment,
+            claimed_status: catalogStatus,
             claimed_hours: 6.0,
             sort_order: 0,
           },
@@ -483,7 +490,7 @@ async function createLegacyDraft(
         activity_rows: [],
       },
     }),
-    "site log legacy draft create"
+    "site log catalog-backed draft create"
   );
 
   const data = createBody?.data || {};
@@ -491,7 +498,7 @@ async function createLegacyDraft(
   const logNo = String(data?.log_no || "").trim();
   expect(id).toBeGreaterThan(0);
   expect(logNo).not.toEqual("");
-  return { id, logNo, legacyRole, legacyEquipment, legacyStatus };
+  return { id, logNo, catalogRole, catalogEquipment, catalogStatus };
 }
 
 async function createSubmittedSiteLog(
@@ -785,7 +792,7 @@ test("e2e smoke: site log catalogs feed dropdowns and refresh after updates", as
   ).toHaveCount(0);
 });
 
-test("e2e smoke: legacy free-text site log values stay editable in dropdown form", async ({
+test("e2e smoke: catalog-backed site log values stay editable in dropdown form", async ({
   page,
   request,
   baseURL,
@@ -795,14 +802,14 @@ test("e2e smoke: legacy free-text site log values stay editable in dropdown form
   const token = await apiLoginToken(request, resolvedBaseUrl);
   const headers = bearerHeaders(token);
   const context = await ensureSiteLogContext(request, resolvedBaseUrl, headers);
-  const legacyDraft = await createLegacyDraft(request, resolvedBaseUrl, headers, context);
+  const catalogDraft = await createCatalogBackedDraft(request, resolvedBaseUrl, headers, context);
 
   await seedAuthToken(page, request, resolvedBaseUrl);
   await page.goto("/");
   await gotoContractor(page);
 
-  await searchContractorSiteLogs(page, legacyDraft.logNo);
-  const row = page.locator("#sl-tbody-contractor-execution tr", { hasText: legacyDraft.logNo }).first();
+  await searchContractorSiteLogs(page, catalogDraft.logNo);
+  const row = page.locator("#sl-tbody-contractor-execution tr", { hasText: catalogDraft.logNo }).first();
   await expect(row).toBeVisible({ timeout: 20_000 });
   await row
     .locator('[data-sl-action="open-edit"]')
@@ -824,32 +831,32 @@ test("e2e smoke: legacy free-text site log values stay editable in dropdown form
     '#sl-form-equipment-body-contractor-execution [data-sl-field="claimed_status"]'
   ).first();
 
-  await expect(roleInput).toHaveValue(legacyDraft.legacyRole);
-  await expect(equipmentInput).toHaveValue(legacyDraft.legacyEquipment);
-  await expect(statusInput).toHaveValue(legacyDraft.legacyStatus);
-  await expect(statusStoredInput).toHaveValue(legacyDraft.legacyStatus);
+  await expect(roleInput).toHaveValue(catalogDraft.catalogRole);
+  await expect(equipmentInput).toHaveValue(catalogDraft.catalogEquipment);
+  await expect(statusInput).toHaveValue(catalogDraft.catalogStatus);
+  await expect(statusStoredInput).toHaveValue(catalogDraft.catalogStatus);
 
-  const updatedCurrentWork = `Legacy current work updated ${Date.now()}`;
+  const updatedCurrentWork = `Catalog-backed current work updated ${Date.now()}`;
   await page.fill("#sl-form-current-work-contractor-execution", updatedCurrentWork);
   await page.locator('#sl-form-wrap-contractor-execution [data-sl-action="save-form"]').click();
   await expect
     .poll(async () => {
       const updatedLog = await expectOkJson(
-        await request.get(`${resolvedBaseUrl}/api/v1/site-logs/${legacyDraft.id}`, { headers }),
-        "site log get after legacy ui save"
+        await request.get(`${resolvedBaseUrl}/api/v1/site-logs/${catalogDraft.id}`, { headers }),
+        "site log get after catalog-backed ui save"
       );
       return String(updatedLog?.data?.current_work_summary || "");
     })
     .toBe(updatedCurrentWork);
 
   const updatedLog = await expectOkJson(
-    await request.get(`${resolvedBaseUrl}/api/v1/site-logs/${legacyDraft.id}`, { headers }),
-    "site log get after legacy ui save final"
+    await request.get(`${resolvedBaseUrl}/api/v1/site-logs/${catalogDraft.id}`, { headers }),
+    "site log get after catalog-backed ui save final"
   );
   const updatedData = updatedLog?.data || {};
-  expect(String(updatedData?.manpower_rows?.[0]?.role_label || "")).toBe(legacyDraft.legacyRole);
-  expect(String(updatedData?.equipment_rows?.[0]?.equipment_label || "")).toBe(legacyDraft.legacyEquipment);
-  expect(String(updatedData?.equipment_rows?.[0]?.claimed_status || "")).toBe(legacyDraft.legacyStatus);
+  expect(String(updatedData?.manpower_rows?.[0]?.role_label || "")).toBe(catalogDraft.catalogRole);
+  expect(String(updatedData?.equipment_rows?.[0]?.equipment_label || "")).toBe(catalogDraft.catalogEquipment);
+  expect(String(updatedData?.equipment_rows?.[0]?.claimed_status || "")).toBe(catalogDraft.catalogStatus);
 });
 
 test("e2e: extended site log report flow covers contract activity catalog qc and attachments", async ({
@@ -862,7 +869,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   const token = await apiLoginToken(request, resolvedBaseUrl);
   const headers = bearerHeaders(token);
   const context = await ensureSiteLogContext(request, resolvedBaseUrl, headers);
-  await seedQcSources(request, resolvedBaseUrl, headers, context);
+  await seedSiteLogRfiNcrSources(request, resolvedBaseUrl, headers, context);
 
   const activityCode = uniqueCode("ACT", 16);
   const activityTitle = `Activity ${activityCode}`;
@@ -926,9 +933,9 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await page.fill("#sl-form-current-work-contractor-execution", currentWorkSummary);
   await page.fill("#sl-form-next-plan-contractor-execution", nextPlanSummary);
 
-  await expect.poll(() => qcCardValues(page), { timeout: 20_000 }).toBe("0,1,0,1");
+  await expect.poll(() => qcCardValues(page), { timeout: 20_000 }).toBe("0,0,0,1");
   await page.fill("#sl-form-qc-open-punch-contractor-execution", "3");
-  await expect.poll(() => qcCardValues(page), { timeout: 15_000 }).toBe("0,1,3,1");
+  await expect.poll(() => qcCardValues(page), { timeout: 15_000 }).toBe("0,0,3,1");
   await page.fill("#sl-form-qc-note-contractor-execution", qcNote);
 
   const activityPicker = page.locator("#sl-activity-picker-contractor-execution");
@@ -954,7 +961,9 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await expect(catalogActivityRow.locator('[data-sl-field="unit"]')).toHaveValue(defaultUnit);
   await catalogActivityRow.locator('[data-sl-field="personnel_count"]').fill("12");
   await catalogActivityRow.locator('[data-sl-field="today_quantity"]').fill("4.8");
-  await catalogActivityRow.locator('[data-sl-field="cumulative_quantity"]').fill("18.2");
+  const activityCumulative = catalogActivityRow.locator('[data-sl-field="cumulative_quantity"]');
+  await expect(activityCumulative).toHaveJSProperty("readOnly", true);
+  await expect(activityCumulative).toHaveValue("4.8");
   await catalogActivityRow.locator('[data-sl-field="activity_status"]').fill("IN_PROGRESS");
   await catalogActivityRow.locator('[data-sl-action="toggle-row-menu"]').click();
   await catalogActivityRow.locator('[data-sl-action="toggle-row-detail"]').click();
@@ -968,7 +977,9 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await materialRow.locator('[data-sl-field="unit"]').fill("Ton");
   await materialRow.locator('[data-sl-field="incoming_quantity"]').fill("6");
   await materialRow.locator('[data-sl-field="consumed_quantity"]').fill("4.8");
-  await materialRow.locator('[data-sl-field="cumulative_quantity"]').fill("18.2");
+  const materialCumulative = materialRow.locator('[data-sl-field="cumulative_quantity"]');
+  await expect(materialCumulative).toHaveJSProperty("readOnly", true);
+  await expect(materialCumulative).toHaveValue("4.8");
   await materialRow.locator('[data-sl-action="toggle-row-menu"]').click();
   await materialRow.locator('[data-sl-action="toggle-row-detail"]').click();
   await page
@@ -1055,7 +1066,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   expect(String(savedData?.current_work_summary || "")).toBe(currentWorkSummary);
   expect(String(savedData?.next_plan_summary || "")).toBe(nextPlanSummary);
   expect(Number(savedData?.qc_test_count || 0)).toBe(0);
-  expect(Number(savedData?.qc_inspection_count || 0)).toBeGreaterThanOrEqual(1);
+  expect(Number(savedData?.qc_inspection_count || 0)).toBe(0);
   expect(Number(savedData?.qc_open_ncr_count || 0)).toBeGreaterThanOrEqual(1);
   expect(Number(savedData?.qc_open_punch_count || 0)).toBe(3);
   expect(String(savedData?.qc_summary_note || "")).toBe(qcNote);
@@ -1063,7 +1074,9 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   expect(String(savedData?.activity_rows?.[0]?.source_system || "")).toBe("CATALOG");
   expect(String(savedData?.activity_rows?.[0]?.activity_title || "")).toBe(activityTitle);
   expect(Number(savedData?.activity_rows?.[0]?.personnel_count || 0)).toBe(12);
+  expect(Number(savedData?.activity_rows?.[0]?.cumulative_quantity || 0)).toBeCloseTo(4.8, 5);
   expect(String(savedData?.material_rows?.[0]?.title || "")).toBe(materialTitle);
+  expect(Number(savedData?.material_rows?.[0]?.cumulative_quantity || 0)).toBeCloseTo(4.8, 5);
   expect(String(savedData?.issue_rows?.[0]?.description || "")).toBe(issueDescription);
   expect(String(savedData?.issue_rows?.[0]?.issue_type || "")).toBe("MATERIAL");
   expect(String(savedData?.attachment_rows?.[0]?.title || "")).toBe(attachmentTitle);
@@ -1147,6 +1160,16 @@ test("e2e: consultant inspection verifies submitted site log detail rows", async
   await expect(
     page.locator('#sl-form-manpower-body-consultant-inspection [data-sl-field="role_label"]').first()
   ).toHaveValue(submitted.roleLabel);
+  await expect(page.locator("#sl-form-project-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-organization-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-contract-subject-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-log-type-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-log-date-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-work-status-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-shift-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-weather-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-current-work-consultant-inspection")).toBeDisabled();
+  await expect(page.locator("#sl-form-next-plan-consultant-inspection")).toBeDisabled();
 
   const manpowerRow = page.locator("#sl-form-manpower-body-consultant-inspection tr[data-sl-row-index]").first();
   await manpowerRow.locator('[data-sl-field="verified_count"]').fill("2");

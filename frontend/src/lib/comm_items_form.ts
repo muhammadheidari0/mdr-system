@@ -14,6 +14,7 @@ export interface CommItemsFormInput {
   responseDueDate?: unknown;
   organizationId?: unknown;
   recipientOrgId?: unknown;
+  audienceOrgId?: unknown;
   assigneeUserId?: unknown;
   contractClauseRef?: unknown;
   specClauseRef?: unknown;
@@ -102,7 +103,6 @@ function resolveDefaultTechSubtype(moduleKey: unknown, tabKey: unknown): string 
 }
 
 function defaultStatusForType(itemType: CommItemType): string {
-  if (itemType === "NCR") return "ISSUED";
   return "DRAFT";
 }
 
@@ -169,31 +169,23 @@ function validateForSubmit(input: CommItemsFormInput): string[] {
   if (trimString(input.title).length < 5) errors.push("Title must be at least 5 characters.");
 
   if (itemType === "RFI") {
+    if (!trimString(input.rfiQuestionText)) errors.push("RFI question is required.");
     if (statusCode === "SUBMITTED") {
       if (trimString(input.rfiQuestionText).length < 20) errors.push("RFI question must be at least 20 characters.");
       if (!toInt(input.recipientOrgId)) errors.push("Recipient org is required for RFI SUBMITTED.");
       if (!toIsoDate(input.responseDueDate)) errors.push("Response due date is required for RFI SUBMITTED.");
     }
-    if (statusCode === "ANSWERED") {
-      if (!trimString(input.rfiAnswerText)) errors.push("RFI answer_text is required for ANSWERED.");
-      if (!toIsoDate(input.rfiAnsweredAt)) errors.push("RFI answered_at is required for ANSWERED.");
-    }
   }
 
   if (itemType === "NCR") {
-    if (statusCode === "ISSUED") {
-      if (!upperString(input.ncrKind)) errors.push("NCR kind is required for ISSUED.");
-      if (!upperString(input.ncrSeverity)) errors.push("NCR severity is required for ISSUED.");
+    if (!trimString(input.ncrNonconformanceText)) errors.push("NCR nonconformance text is required.");
+    if (statusCode === "SUBMITTED") {
+      if (!toInt(input.recipientOrgId)) errors.push("Recipient org is required for NCR SUBMITTED.");
+      if (!upperString(input.ncrKind)) errors.push("NCR kind is required for SUBMITTED.");
+      if (!upperString(input.ncrSeverity)) errors.push("NCR severity is required for SUBMITTED.");
       if (trimString(input.ncrNonconformanceText).length < 20) {
         errors.push("NCR nonconformance text must be at least 20 characters.");
       }
-    }
-    if (statusCode === "CONTRACTOR_REPLY" && !trimString(input.ncrRectificationMethod)) {
-      errors.push("NCR rectification method is required for CONTRACTOR_REPLY.");
-    }
-    if (["VERIFIED", "CLOSED"].includes(statusCode)) {
-      if (!trimString(input.ncrVerificationNote)) errors.push("NCR verification note is required.");
-      if (!toIsoDate(input.ncrVerifiedAt)) errors.push("NCR verified_at is required.");
     }
   }
 
@@ -218,6 +210,7 @@ function basePayload(input: CommItemsFormInput): Record<string, unknown> {
     response_due_date: toIsoDate(input.responseDueDate),
     organization_id: toInt(input.organizationId),
     recipient_org_id: toInt(input.recipientOrgId),
+    audience_org_id: toInt(input.audienceOrgId),
     assignee_user_id: toInt(input.assigneeUserId),
     contract_clause_ref: trimString(input.contractClauseRef) || null,
     spec_clause_ref: trimString(input.specClauseRef) || null,
@@ -243,8 +236,6 @@ function buildCreatePayload(input: CommItemsFormInput): Record<string, unknown> 
     payload.rfi = {
       question_text: trimString(input.rfiQuestionText),
       proposed_solution: trimString(input.rfiProposedSolution) || null,
-      answer_text: trimString(input.rfiAnswerText) || null,
-      answered_at: toIsoDate(input.rfiAnsweredAt),
       drawing_refs: parseRefs(input.rfiDrawingRefs),
       spec_refs: parseRefs(input.rfiSpecRefs),
     };
@@ -256,9 +247,6 @@ function buildCreatePayload(input: CommItemsFormInput): Record<string, unknown> 
       severity: upperString(input.ncrSeverity) || "MINOR",
       nonconformance_text: trimString(input.ncrNonconformanceText),
       containment_action: trimString(input.ncrContainmentAction) || null,
-      rectification_method: trimString(input.ncrRectificationMethod) || null,
-      verification_note: trimString(input.ncrVerificationNote) || null,
-      verified_at: toIsoDate(input.ncrVerifiedAt),
     };
   }
 

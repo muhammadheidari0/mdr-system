@@ -87,9 +87,16 @@ def _parse_doc_code(doc_number: str) -> dict | None:
         if len(parts) < 3:
             return None
 
-        project_code = parts[0].strip()
-        middle = parts[1].strip()  # ECAR0101
-        suffix = parts[2].strip()  # TGEN
+        preparer_org_code = None
+        if len(parts) >= 4:
+            preparer_org_code = parts[0].strip() or None
+            project_code = parts[1].strip()
+            middle = parts[2].strip()  # ECAR0101
+            suffix = parts[3].strip()  # TGEN
+        else:
+            project_code = parts[0].strip()
+            middle = parts[1].strip()  # ECAR0101
+            suffix = parts[2].strip()  # TGEN
 
         if not project_code or len(middle) < 3 or len(suffix) < 2:
             return None
@@ -114,6 +121,7 @@ def _parse_doc_code(doc_number: str) -> dict | None:
         level_c = suffix[1:] or "GEN"
 
         return {
+            "preparer_org_code": preparer_org_code,
             "project_code": project_code,
             "mdr_code": mdr_c,
             "phase_code": phase_c,
@@ -145,6 +153,7 @@ def _archive_file_name_for_document(
     *,
     revision_code: str,
     extension: str,
+    name_suffix: str | None = None,
 ) -> str:
     raw_title = document.doc_title_e or document.subject or "Untitled"
     safe_title = folder_service.safe_name(raw_title)
@@ -153,7 +162,24 @@ def _archive_file_name_for_document(
     clean_extension = str(extension or "").strip()
     if clean_extension and not clean_extension.startswith("."):
         clean_extension = f".{clean_extension}"
-    return f"{document.doc_number}_{safe_title}_Rev{revision_code}{clean_extension}"
+    suffix = folder_service.safe_name(str(name_suffix or "").strip())
+    suffix_part = f"_{suffix}" if suffix else ""
+    return f"{document.doc_number}_{safe_title}_Rev{revision_code}{suffix_part}{clean_extension}"
+
+
+def _next_archive_file_name_suffix(db: Session, revision_id: int | None, file_kind: str) -> str | None:
+    if str(file_kind or "").strip().lower() != "native" or not revision_id:
+        return None
+    existing_count = (
+        db.query(func.count(ArchiveFile.id))
+        .filter(
+            ArchiveFile.revision_id == int(revision_id),
+            ArchiveFile.file_kind == "native",
+        )
+        .scalar()
+        or 0
+    )
+    return f"{int(existing_count) + 1:02d}"
 
 
 def _document_project_folder(document: MdrDocument) -> str:
@@ -183,6 +209,7 @@ def _archive_storage_target(
     revision_code: str,
     extension: str,
     file_kind: str,
+    name_suffix: str | None = None,
     prefer_webdav: bool | None = None,
 ) -> tuple[StorageManager, str, str]:
     storage = StorageManager(db)
@@ -191,6 +218,7 @@ def _archive_storage_target(
         document,
         revision_code=str(revision_code or "00").strip() or "00",
         extension=extension,
+        name_suffix=name_suffix,
     )
 
     proj_name = document.project.name_e if document.project else document.project_code
@@ -446,6 +474,13 @@ def _public_share_password_required(db: Session) -> bool:
     return bool((integrations.get("nextcloud") or {}).get("public_share_password_required", True))
 
 
+def _nextcloud_public_share_failure_detail(action: str, exc: Exception) -> str:
+    raw = re.sub(r"\s+", " ", str(exc or "")).strip()
+    if raw:
+        return f"Failed to {action} Nextcloud public share: {raw[:700]}"
+    return f"Failed to {action} Nextcloud public share."
+
+
 def get_archive_file_public_share(
     db: Session,
     file_id: int,
@@ -517,7 +552,10 @@ def create_archive_file_public_share(
             permissions=1,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Failed to create Nextcloud public share.") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=_nextcloud_public_share_failure_detail("create", exc),
+        ) from exc
 
     provider_share_id = str(created.get("provider_share_id") or "").strip()
     share_url = str(created.get("url") or "").strip()
@@ -695,20 +733,41 @@ def _subject_storage(subject_e: str | None, subject_p: str | None) -> str:
 def _find_subject_conflict(
     db: Session,
     *,
+    preparer_org_code: str | None,
     project_code: str | None,
+    mdr_code: str | None,
+    phase_code: str | None,
+    discipline_code: str | None,
+    package_code: str | None,
+    block: str | None,
+    level_code: str | None,
     subject: str | None,
     exclude_document_id: int,
 ) -> MdrDocument | None:
     target = mdr_service._normalize_subject_for_key(subject)
     if not target:
         return None
-    rows = (
+    package_candidates = mdr_service._package_code_candidates(discipline_code, package_code)
+    if not package_candidates:
+        package_candidates = [str(package_code or "").strip().upper() or "00"]
+    query = (
         db.query(MdrDocument)
         .filter(MdrDocument.project_code == str(project_code or "").strip().upper())
+        .filter(MdrDocument.mdr_code == str(mdr_code or "").strip().upper())
+        .filter(MdrDocument.phase_code == str(phase_code or "").strip().upper())
+        .filter(MdrDocument.discipline_code == str(discipline_code or "").strip().upper())
+        .filter(MdrDocument.package_code.in_(package_candidates))
+        .filter(MdrDocument.block == str(block or "").strip().upper())
+        .filter(MdrDocument.level_code == str(level_code or "").strip().upper())
         .filter(MdrDocument.id != int(exclude_document_id or 0))
         .filter(MdrDocument.deleted_at.is_(None))
-        .all()
     )
+    preparer_code = str(preparer_org_code or "").strip().upper()
+    if preparer_code:
+        query = query.filter(MdrDocument.preparer_org_code == preparer_code)
+    else:
+        query = query.filter(or_(MdrDocument.preparer_org_code.is_(None), MdrDocument.preparer_org_code == ""))
+    rows = query.all()
     for row in rows:
         if mdr_service._normalize_subject_for_key(row.subject) == target:
             return row
@@ -759,6 +818,30 @@ def _scope_subjectless_existing_from_meta(db: Session, meta_data: dict) -> MdrDo
         package_code=str(meta_data.get("package") or "").strip().upper(),
         block=str(meta_data.get("block") or "").strip().upper(),
         level_code=str(meta_data.get("level") or "GEN").strip().upper() or "GEN",
+        preparer_org_code=str(meta_data.get("preparer_org_code") or "").strip().upper(),
+    )
+
+
+def _scope_subject_existing_from_meta(
+    db: Session,
+    meta_data: dict,
+    subject_e: str | None,
+    subject_p: str | None,
+) -> MdrDocument | None:
+    subject_key = _subject_storage(subject_e, subject_p)
+    if not subject_key:
+        return None
+    return mdr_service.find_document_by_metadata_key(
+        db,
+        project_code=str(meta_data.get("project_code") or "").strip().upper(),
+        mdr_code=str(meta_data.get("mdr_code") or "X").strip().upper() or "X",
+        phase_code=str(meta_data.get("phase") or "X").strip().upper() or "X",
+        discipline_code=str(meta_data.get("discipline") or "XX").strip().upper() or "XX",
+        package_code=str(meta_data.get("package") or "").strip().upper(),
+        block=str(meta_data.get("block") or "").strip().upper(),
+        level_code=str(meta_data.get("level") or "GEN").strip().upper() or "GEN",
+        subject=subject_key,
+        preparer_org_code=str(meta_data.get("preparer_org_code") or "").strip().upper(),
     )
 
 
@@ -773,6 +856,7 @@ def _subjectless_expected_doc_number_from_meta(db: Session, meta_data: dict) -> 
         block=str(meta_data.get("block") or "").strip().upper(),
         level=str(meta_data.get("level") or "GEN").strip().upper() or "GEN",
         start_serial=1,
+        preparer_org_code=str(meta_data.get("preparer_org_code") or "").strip().upper(),
     )
     return str(doc_number or "").strip().upper()
 
@@ -832,6 +916,8 @@ def get_document_status_info(db: Session, doc_number: str, subject_e: str = "", 
         "is_new_document": False,
         "can_register": False,
         "parsed": {
+            "preparer_org_code": doc.preparer_org_code or (parsed_doc or {}).get("preparer_org_code", ""),
+            "preparer_org_id": int(doc.preparer_org_id or 0) or None,
             "project_code": doc.project_code,
             "mdr_code": doc.mdr_code,
             "phase_code": doc.phase_code,
@@ -1008,6 +1094,7 @@ def get_document_detail(db: Session, document_id: int, user: Any) -> dict[str, A
             joinedload(MdrDocument.discipline),
             joinedload(MdrDocument.package),
             joinedload(MdrDocument.level),
+            joinedload(MdrDocument.preparer_organization),
             joinedload(MdrDocument.updated_by),
             joinedload(MdrDocument.deleted_by),
             joinedload(MdrDocument.revisions).joinedload(DocumentRevision.archive_files),
@@ -1151,14 +1238,21 @@ def update_document_metadata(db: Session, document_id: int, updates: dict[str, A
         subject_value = str((updates or {}).get("subject") or "").strip()
         conflict = _find_subject_conflict(
             db,
+            preparer_org_code=document.preparer_org_code,
             project_code=document.project_code,
+            mdr_code=document.mdr_code,
+            phase_code=document.phase_code,
+            discipline_code=document.discipline_code,
+            package_code=document.package_code,
+            block=document.block,
+            level_code=document.level_code,
             subject=subject_value,
             exclude_document_id=int(document.id or 0),
         )
         if conflict:
             raise HTTPException(
                 status_code=409,
-                detail=f"Subject already exists for document {conflict.doc_number}.",
+                detail=f"این موضوع قبلاً برای مدرک {conflict.doc_number} در همین محدوده ثبت شده است.",
             )
         _set_subject_and_rebuild_titles(document, db, subject_value)
     if "notes" in (updates or {}):
@@ -1281,14 +1375,21 @@ def _preview_reclassification_for_document(
 
     conflict = _find_subject_conflict(
         db,
+        preparer_org_code=document.preparer_org_code,
         project_code=target["project_code"],
+        mdr_code=target["mdr_code"],
+        phase_code=target["phase_code"],
+        discipline_code=target["discipline_code"],
+        package_code=target["package_code"],
+        block=target["block"],
+        level_code=target["level_code"],
         subject=document.subject,
         exclude_document_id=int(document.id or 0),
     )
     if conflict:
         raise HTTPException(
             status_code=409,
-            detail=f"Subject already exists for document {conflict.doc_number}.",
+            detail=f"این موضوع قبلاً برای مدرک {conflict.doc_number} در همین محدوده ثبت شده است.",
         )
 
     prefix, suffix = docnum_service.build_doc_number_parts(
@@ -1299,6 +1400,7 @@ def _preview_reclassification_for_document(
         pkg_code=target["package_code"],
         block=target["block"],
         level=target["level_code"],
+        preparer_org_code=document.preparer_org_code,
     )
     serial = _extract_serial_from_scope(str(document.doc_number or ""), prefix, suffix)
     if serial is None:
@@ -2491,6 +2593,7 @@ def save_upload_file(
     log_revision: bool = True,
     touch_revision: bool = True,
     update_revision_pointer: bool = True,
+    file_name_suffix: str | None = None,
 ) -> ArchiveFile:
     del is_admin
     storage = StorageManager(db)
@@ -2518,6 +2621,9 @@ def save_upload_file(
         db.flush()
 
     normalized_kind = _normalize_archive_file_kind(file_kind)
+    resolved_name_suffix = file_name_suffix
+    if normalized_kind == "native" and not resolved_name_suffix:
+        resolved_name_suffix = _next_archive_file_name_suffix(db, int(rev.id or 0), normalized_kind)
 
     proj_name = doc.project.name_e if doc.project else doc.project_code
     mdr_folder = folder_service.get_mdr_folder_name(db, doc.mdr_code)
@@ -2543,6 +2649,7 @@ def save_upload_file(
         revision_code=revision_code,
         extension=file_extension,
         file_kind=normalized_kind,
+        name_suffix=resolved_name_suffix,
     )
 
     # Check if WebDAV mode
@@ -2671,12 +2778,18 @@ def add_revision_file(
     normalized_kind = _normalize_archive_file_kind(file_kind)
     live_files = [row for row in (revision.archive_files or []) if row.deleted_at is None]
     same_kind = [row for row in live_files if _normalize_archive_file_kind(row.file_kind) == normalized_kind]
-    if same_kind:
+    if same_kind and normalized_kind != "native":
         label = "Native" if normalized_kind == "native" else "PDF/خروجی"
         raise HTTPException(status_code=409, detail=f"برای این Revision فایل {label} از قبل ثبت شده است.")
 
     companion_kind = "pdf" if normalized_kind == "native" else "native"
     companion = next((row for row in live_files if _normalize_archive_file_kind(row.file_kind) == companion_kind), None)
+    has_pdf = any(_normalize_archive_file_kind(row.file_kind) == "pdf" for row in live_files)
+    has_primary_native = any(
+        _normalize_archive_file_kind(row.file_kind) == "native" and bool(row.is_primary)
+        for row in live_files
+    )
+    make_primary = normalized_kind == "pdf" or (normalized_kind == "native" and not has_pdf and not has_primary_native)
     new_file: ArchiveFile | None = None
     try:
         new_file = save_upload_file(
@@ -2686,16 +2799,21 @@ def add_revision_file(
             revision_code=str(revision.revision or "00").strip() or "00",
             status_code=str(status_code or revision.status or "IFA").strip() or "IFA",
             file_kind=normalized_kind,
-            is_primary=normalized_kind == "pdf",
+            is_primary=make_primary,
             companion_file_id=int(companion.id or 0) if companion else None,
             commit=False,
             actor=user,
             log_revision=False,
             touch_revision=False,
-            update_revision_pointer=normalized_kind == "pdf",
+            update_revision_pointer=make_primary,
         )
         if companion:
-            companion.companion_file_id = int(new_file.id or 0)
+            if normalized_kind == "pdf":
+                for row in live_files:
+                    if _normalize_archive_file_kind(row.file_kind) == "native":
+                        row.companion_file_id = int(new_file.id or 0)
+            elif not companion.companion_file_id:
+                companion.companion_file_id = int(new_file.id or 0)
         if normalized_kind == "pdf":
             revision.file_path = new_file.stored_path
             revision.file_name = new_file.original_name
@@ -2729,23 +2847,30 @@ def add_revision_file(
         raise
 
 
-def save_dual_upload_files(
+def save_dual_upload_files_multi(
     db: Session,
     *,
     pdf_file: UploadFile,
-    native_file: UploadFile,
+    native_files: list[UploadFile],
     document_id: int,
     revision_code: str,
     status_code: str = "Uploaded",
     openproject_work_package_id: int | None = None,
     is_admin: bool = False,
     actor: Any | None = None,
-) -> tuple[ArchiveFile, ArchiveFile]:
+) -> tuple[ArchiveFile, list[ArchiveFile]]:
     """
-    Save PDF + Native files on the same revision and cross-link them as companions.
+    Save one PDF + one or more Native files on the same revision.
+
+    The PDF remains the primary file for the revision. Each Native points to the
+    PDF as its companion; the PDF keeps the first Native as its legacy companion.
     """
+    native_uploads = [item for item in (native_files or []) if item is not None]
+    if not native_uploads:
+        raise HTTPException(status_code=400, detail="At least one Native file is required.")
+
     pdf_entry: ArchiveFile | None = None
-    native_entry: ArchiveFile | None = None
+    native_entries: list[ArchiveFile] = []
     saved_paths: list[str] = []
     try:
         pdf_entry = save_upload_file(
@@ -2764,24 +2889,28 @@ def save_dual_upload_files(
         )
         saved_paths.append(pdf_entry.stored_path)
 
-        native_entry = save_upload_file(
-            db=db,
-            file=native_file,
-            document_id=document_id,
-            revision_code=revision_code,
-            status_code=status_code,
-            file_kind="native",
-            is_primary=False,
-            openproject_work_package_id=openproject_work_package_id,
-            commit=False,
-            is_admin=is_admin,
-            actor=actor,
-            log_revision=False,
-        )
-        saved_paths.append(native_entry.stored_path)
+        for native_file in native_uploads:
+            native_entry = save_upload_file(
+                db=db,
+                file=native_file,
+                document_id=document_id,
+                revision_code=revision_code,
+                status_code=status_code,
+                file_kind="native",
+                is_primary=False,
+                companion_file_id=int(pdf_entry.id or 0),
+                openproject_work_package_id=openproject_work_package_id,
+                commit=False,
+                is_admin=is_admin,
+                actor=actor,
+                log_revision=False,
+                update_revision_pointer=False,
+            )
+            saved_paths.append(native_entry.stored_path)
+            native_entries.append(native_entry)
 
-        pdf_entry.companion_file_id = native_entry.id
-        native_entry.companion_file_id = pdf_entry.id
+        if native_entries:
+            pdf_entry.companion_file_id = native_entries[0].id
 
         # Keep revision file pointer on the primary (PDF) file.
         revision_row = db.query(DocumentRevision).filter(DocumentRevision.id == pdf_entry.revision_id).first()
@@ -2801,22 +2930,136 @@ def save_dual_upload_files(
             after_data={
                 "revision": revision_code,
                 "pdf_file_id": int(pdf_entry.id or 0),
-                "native_file_id": int(native_entry.id or 0),
+                "native_file_ids": [int(row.id or 0) for row in native_entries],
                 "status": status_code,
             },
         )
         db.commit()
         db.refresh(pdf_entry)
-        db.refresh(native_entry)
-        return pdf_entry, native_entry
+        for native_entry in native_entries:
+            db.refresh(native_entry)
+        return pdf_entry, native_entries
     except Exception:
         db.rollback()
         for path in saved_paths:
-            if path and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except Exception:
-                    pass
+            try:
+                _delete_physical_file(db, path)
+            except Exception:
+                pass
+        raise
+
+
+def save_dual_upload_files(
+    db: Session,
+    *,
+    pdf_file: UploadFile,
+    native_file: UploadFile,
+    document_id: int,
+    revision_code: str,
+    status_code: str = "Uploaded",
+    openproject_work_package_id: int | None = None,
+    is_admin: bool = False,
+    actor: Any | None = None,
+) -> tuple[ArchiveFile, ArchiveFile]:
+    """
+    Backward-compatible wrapper for callers that upload exactly one Native file.
+    """
+    pdf_entry, native_entries = save_dual_upload_files_multi(
+        db=db,
+        pdf_file=pdf_file,
+        native_files=[native_file],
+        document_id=document_id,
+        revision_code=revision_code,
+        status_code=status_code,
+        openproject_work_package_id=openproject_work_package_id,
+        is_admin=is_admin,
+        actor=actor,
+    )
+    return pdf_entry, native_entries[0]
+
+
+def save_native_upload_files(
+    db: Session,
+    *,
+    files: list[UploadFile],
+    document_id: int,
+    revision_code: str,
+    status_code: str = "Uploaded",
+    openproject_work_package_id: int | None = None,
+    is_admin: bool = False,
+    actor: Any | None = None,
+) -> list[ArchiveFile]:
+    """
+    Save one or more Native files on a revision without creating duplicate revisions.
+    """
+    native_uploads = [item for item in (files or []) if item is not None]
+    if not native_uploads:
+        raise HTTPException(status_code=400, detail="At least one Native file is required.")
+
+    revision_label = str(revision_code or "00").strip() or "00"
+    revision = (
+        db.query(DocumentRevision)
+        .options(joinedload(DocumentRevision.archive_files))
+        .filter(
+            DocumentRevision.document_id == int(document_id),
+            DocumentRevision.revision == revision_label,
+        )
+        .first()
+    )
+    live_files = [row for row in (revision.archive_files or []) if row.deleted_at is None] if revision else []
+    has_pdf = any(_normalize_archive_file_kind(row.file_kind) == "pdf" for row in live_files)
+    has_primary_native = any(
+        _normalize_archive_file_kind(row.file_kind) == "native" and bool(row.is_primary)
+        for row in live_files
+    )
+
+    entries: list[ArchiveFile] = []
+    saved_paths: list[str] = []
+    try:
+        for native_file in native_uploads:
+            make_primary = not has_pdf and not has_primary_native
+            entry = save_upload_file(
+                db=db,
+                file=native_file,
+                document_id=document_id,
+                revision_code=revision_label,
+                status_code=status_code,
+                file_kind="native",
+                is_primary=make_primary,
+                openproject_work_package_id=openproject_work_package_id,
+                commit=False,
+                is_admin=is_admin,
+                actor=actor,
+                log_revision=False,
+                update_revision_pointer=make_primary,
+            )
+            entries.append(entry)
+            saved_paths.append(entry.stored_path)
+            has_primary_native = has_primary_native or make_primary
+
+        log_document_activity(
+            db,
+            int(document_id),
+            "revision_uploaded",
+            actor,
+            detail=f"revision:{revision_code}",
+            after_data={
+                "revision": revision_label,
+                "native_file_ids": [int(row.id or 0) for row in entries],
+                "status": status_code,
+            },
+        )
+        db.commit()
+        for entry in entries:
+            db.refresh(entry)
+        return entries
+    except Exception:
+        db.rollback()
+        for path in saved_paths:
+            try:
+                _delete_physical_file(db, path)
+            except Exception:
+                pass
         raise
 # ---------------------------------------------------------
 # 5. Full Register & Upload (New Feature)
@@ -2844,6 +3087,8 @@ def register_and_upload_document(
     # 1. ابتدا سند را در جدول MDR ثبت می‌کنیم
     existing = db.query(MdrDocument).filter(MdrDocument.doc_number == meta_data['doc_number']).first()
     created_new_document = False
+    if not existing and (subject_e or subject_p):
+        existing = _scope_subject_existing_from_meta(db, meta_data, subject_e, subject_p)
     if not existing and not (subject_e or subject_p):
         subjectless_existing = _scope_subjectless_existing_from_meta(db, meta_data)
         if subjectless_existing:
@@ -2895,7 +3140,9 @@ def register_and_upload_document(
             level_code=meta_data['level'],
             title_e=subject_e,
             title_p=subject_p,
-            subject=_subject_storage(subject_e, subject_p)
+            subject=_subject_storage(subject_e, subject_p),
+            preparer_org_id=int(meta_data.get("preparer_org_id") or 0) or None,
+            preparer_org_code=str(meta_data.get("preparer_org_code") or "").strip().upper() or None,
         )
         created_new_document = True
     
@@ -2947,6 +3194,10 @@ def register_document_metadata(
         meta_data.get("subject_e"),
         meta_data.get("subject_p"),
     )
+    if subject_e or subject_p:
+        existing_subject_doc = _scope_subject_existing_from_meta(db, meta_data, subject_e, subject_p)
+        if existing_subject_doc:
+            return existing_subject_doc, False
     if not (subject_e or subject_p):
         subjectless_existing = _scope_subjectless_existing_from_meta(db, meta_data)
         if subjectless_existing:
@@ -2972,6 +3223,8 @@ def register_document_metadata(
         title_e=subject_e,
         title_p=subject_p,
         subject=_subject_storage(subject_e, subject_p),
+        preparer_org_id=int(meta_data.get("preparer_org_id") or 0) or None,
+        preparer_org_code=str(meta_data.get("preparer_org_code") or "").strip().upper() or None,
     )
     db.commit()
     db.refresh(doc)
@@ -2987,18 +3240,18 @@ def register_document_metadata(
     return doc, True
 
 
-def register_and_upload_dual_document(
+def register_and_upload_dual_document_multi(
     db: Session,
     *,
     pdf_file: UploadFile,
-    native_file: UploadFile,
+    native_files: list[UploadFile],
     meta_data: dict,
     revision_code: str,
     status_code: str,
     openproject_work_package_id: int | None = None,
     is_admin: bool = False,
     actor: Any | None = None,
-) -> tuple[ArchiveFile, ArchiveFile]:
+) -> tuple[ArchiveFile, list[ArchiveFile]]:
     """
     Register document metadata (if needed) and upload PDF + Native together.
     """
@@ -3009,15 +3262,17 @@ def register_and_upload_dual_document(
 
     existing = db.query(MdrDocument).filter(MdrDocument.doc_number == meta_data["doc_number"]).first()
     created_new_document = False
+    if not existing and (subject_e or subject_p):
+        existing = _scope_subject_existing_from_meta(db, meta_data, subject_e, subject_p)
     if not existing and not (subject_e or subject_p):
         subjectless_existing = _scope_subjectless_existing_from_meta(db, meta_data)
         if subjectless_existing:
             doc = subjectless_existing
             db.flush()
-            return save_dual_upload_files(
+            return save_dual_upload_files_multi(
                 db=db,
                 pdf_file=pdf_file,
-                native_file=native_file,
+                native_files=native_files,
                 document_id=doc.id,
                 revision_code=revision_code,
                 status_code=status_code,
@@ -3056,6 +3311,8 @@ def register_and_upload_dual_document(
             title_e=subject_e,
             title_p=subject_p,
             subject=_subject_storage(subject_e, subject_p),
+            preparer_org_id=int(meta_data.get("preparer_org_id") or 0) or None,
+            preparer_org_code=str(meta_data.get("preparer_org_code") or "").strip().upper() or None,
         )
         created_new_document = True
 
@@ -3069,10 +3326,10 @@ def register_and_upload_dual_document(
             after_data=serialize_document_snapshot(doc),
         )
 
-    return save_dual_upload_files(
+    return save_dual_upload_files_multi(
         db=db,
         pdf_file=pdf_file,
-        native_file=native_file,
+        native_files=native_files,
         document_id=doc.id,
         revision_code=revision_code,
         status_code=status_code,
@@ -3080,3 +3337,32 @@ def register_and_upload_dual_document(
         is_admin=is_admin,
         actor=actor,
     )
+
+
+def register_and_upload_dual_document(
+    db: Session,
+    *,
+    pdf_file: UploadFile,
+    native_file: UploadFile,
+    meta_data: dict,
+    revision_code: str,
+    status_code: str,
+    openproject_work_package_id: int | None = None,
+    is_admin: bool = False,
+    actor: Any | None = None,
+) -> tuple[ArchiveFile, ArchiveFile]:
+    """
+    Backward-compatible wrapper for registering with exactly one Native file.
+    """
+    pdf_entry, native_entries = register_and_upload_dual_document_multi(
+        db=db,
+        pdf_file=pdf_file,
+        native_files=[native_file],
+        meta_data=meta_data,
+        revision_code=revision_code,
+        status_code=status_code,
+        openproject_work_package_id=openproject_work_package_id,
+        is_admin=is_admin,
+        actor=actor,
+    )
+    return pdf_entry, native_entries[0]

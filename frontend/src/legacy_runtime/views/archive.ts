@@ -12,6 +12,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
         let archiveDocSuggestTimer = null;
         let archiveFullPreviewTimer = null;
         let archiveSuspendAutoPreview = false;
+        let archiveNativeSelectedFiles = [];
 
         const ARCHIVE_OUTPUT_ALLOWED_EXTENSIONS = new Set([
             'pdf', 'dwf', 'dwfx', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'
@@ -136,11 +137,27 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             }
         }
 
+        function archiveExtractErrorDetail(payload, fallback = '') {
+            const detail = payload?.detail ?? payload?.message ?? fallback;
+            if (detail == null) return String(fallback || '').trim();
+            if (typeof detail === 'string') return detail.trim();
+            if (typeof detail === 'object') {
+                const nested = detail.detail || detail.message || detail.error;
+                if (nested) return String(nested).trim();
+                try {
+                    return JSON.stringify(detail);
+                } catch (_) {
+                    return String(fallback || '').trim();
+                }
+            }
+            return String(detail).trim();
+        }
+
         async function archiveRequestJson(url, init = null) {
             const response = await window.fetchWithAuth(url, init || undefined);
             const payload = await archiveReadJsonSafe(response);
             if (!response.ok || !payload?.ok) {
-                const detail = String(payload?.detail || payload?.message || `Request failed (${response.status})`).trim();
+                const detail = archiveExtractErrorDetail(payload, `Request failed (${response.status})`);
                 const error = new Error(detail || `Request failed (${response.status})`);
                 error.statusCode = Number(response.status || 0);
                 error.detail = detail;
@@ -222,6 +239,21 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                 friendly = 'Ù¾Ø³ÙˆÙ†Ø¯ ÙØ§ÛŒÙ„ Ù…Ø¬Ø§Ø² Ù†ÛŒØ³Øª.';
             } else if (lower.includes('validation') || lower.includes('invalid')) {
                 friendly = 'ÙØ§ÛŒÙ„ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª ÛŒØ§ Ø¨Ø§ Ø³ÛŒØ§Ø³Øª Ø§Ù…Ù†ÛŒØªÛŒ Ø³Ø§Ø²Ú¯Ø§Ø± Ù†ÛŒØ³Øª.';
+            } else if (lower.includes('nextcloud') || lower.includes('webdav')) {
+                friendly = 'ذخیره فایل روی Nextcloud انجام نشد.';
+                if (lower.includes('outside') || lower.includes('root path') || lower.includes('not under root') || lower.includes('relativize')) {
+                    friendly = 'مسیر ذخیره‌سازی با Root Path نکست‌کلاد هماهنگ نیست.';
+                } else if (lower.includes('app password') || lower.includes('permission') || lower.includes('http 401') || lower.includes('http 403')) {
+                    friendly = 'نکست‌کلاد اجازه ذخیره فایل را نداد؛ App Password یا دسترسی نوشتن مسیر را بررسی کنید.';
+                } else if (lower.includes('ssl') || lower.includes('tls') || lower.includes('certificate')) {
+                    friendly = 'اتصال SSL/TLS نکست‌کلاد مشکل دارد؛ تنظیم Ignore SSL errors یا گواهی را بررسی کنید.';
+                } else if (lower.includes('connection') || lower.includes('timeout') || lower.includes('network') || lower.includes('firewall')) {
+                    friendly = 'ارتباط با نکست‌کلاد برقرار نشد؛ آدرس، شبکه یا فایروال را بررسی کنید.';
+                } else if (lower.includes('quota') || lower.includes('storage is full') || lower.includes('http 507')) {
+                    friendly = 'فضای نکست‌کلاد پر شده یا quota اجازه ذخیره نمی‌دهد.';
+                } else if (lower.includes('create the target folder') || lower.includes('path ensure')) {
+                    friendly = 'نکست‌کلاد نتوانست پوشه مقصد را بسازد؛ مسیر Root و دسترسی نوشتن را بررسی کنید.';
+                }
             } else if (lower.includes('document') || lower.includes('revision')) {
                 friendly = 'Ø«Ø¨Øª ÙØ§ÛŒÙ„ Ø±ÙˆÛŒ Ù…Ø¯Ø±Ú© Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯.';
             }
@@ -375,28 +407,102 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             return { ok: true, message: 'ÙØ±Ù…Øª Native Ù…Ø¹ØªØ¨Ø± ØªØ´Ø®ÛŒØµ Ø¯Ø§Ø¯Ù‡ Ø´Ø¯.' };
         }
 
-        function archiveAssignFileToInput(file, kind = 'pdf') {
+        function archiveFileKey(file) {
+            return [
+                String(file?.name || ''),
+                String(file?.size || 0),
+                String(file?.lastModified || 0),
+            ].join('|');
+        }
+
+        function archiveMergeFiles(existingFiles, incomingFiles) {
+            const merged = [];
+            const seen = new Set();
+            [...Array.from(existingFiles || []), ...Array.from(incomingFiles || [])].filter(Boolean).forEach((file) => {
+                const key = archiveFileKey(file);
+                if (seen.has(key)) return;
+                seen.add(key);
+                merged.push(file);
+            });
+            return merged;
+        }
+
+        function archiveAssignFilesToInput(files, kind = 'pdf', options = {}) {
             const input = document.getElementById(kind === 'native' ? 'archiveNativeFileInput' : 'archivePdfFileInput');
-            if (!input || !file) return false;
+            let list = Array.from(files || []).filter(Boolean);
+            if (kind === 'native' && options.merge) {
+                list = archiveMergeFiles(archiveNativeSelectedFiles, list);
+            }
+            if (!input || !list.length) return false;
+            if (kind !== 'native') list = list.slice(0, 1);
             try {
                 const dt = new DataTransfer();
-                dt.items.add(file);
+                list.forEach((file) => dt.items.add(file));
                 input.files = dt.files;
+                if (kind === 'native') {
+                    archiveNativeSelectedFiles = list;
+                }
                 return true;
             } catch (_) {
                 return false;
             }
         }
 
-        function archiveValidateSelectedFilesBeforeSubmit(pdfFile, nativeFile) {
-            if (!pdfFile && !nativeFile) {
+        function archiveAssignFileToInput(file, kind = 'pdf') {
+            return archiveAssignFilesToInput([file], kind);
+        }
+
+        function archiveRenderNativeFileRows(files) {
+            const el = document.getElementById('archiveNativeFileName');
+            if (!el) return;
+            const list = Array.from(files || []).filter(Boolean);
+            if (!list.length) {
+                el.innerHTML = '';
+                return;
+            }
+            el.innerHTML = `
+                <div style="display:flex; flex-direction:column; gap:5px; margin-top:8px; text-align:left; direction:ltr;">
+                    ${list.map((file, index) => `
+                        <div style="display:grid; grid-template-columns:32px minmax(0,1fr) 76px 34px; gap:6px; align-items:center; padding:5px 6px; border:1px solid #dbeafe; border-radius:6px; background:#f8fbff;">
+                            <span style="font-weight:700; color:#2563eb;">${index + 1}</span>
+                            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${archiveEsc(file.name)}">${archiveEsc(file.name)}</span>
+                            <span style="font-size:0.72rem; color:#64748b;">${archiveEsc(archiveFormatFileSize(file.size))}</span>
+                            <button type="button" class="btn-archive-icon" style="width:28px; height:28px;" title="Remove" data-archive-action="remove-native-file" data-index="${index}">
+                                <span class="material-icons-round" style="font-size:16px;">close</span>
+                            </button>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        }
+
+        function archiveRemoveNativeFileAt(index) {
+            const input = document.getElementById('archiveNativeFileInput');
+            const current = archiveNativeSelectedFiles.length
+                ? archiveNativeSelectedFiles
+                : Array.from(input?.files || []).filter(Boolean);
+            const targetIndex = Number(index);
+            if (!input || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= current.length) return;
+            const nextFiles = current.filter((_file, fileIndex) => fileIndex !== targetIndex);
+            if (nextFiles.length) {
+                archiveAssignFilesToInput(nextFiles, 'native');
+            } else {
+                archiveNativeSelectedFiles = [];
+                input.value = '';
+            }
+            archiveOnFileSelect(input, 'native');
+        }
+
+        function archiveValidateSelectedFilesBeforeSubmit(pdfFile, nativeFiles) {
+            const nativeList = Array.from(nativeFiles || []).filter(Boolean);
+            if (!pdfFile && !nativeList.length) {
                 return { ok: false, kind: 'pdf', message: 'حداقل یک فایل خروجی یا Native انتخاب کنید.' };
             }
             if (pdfFile) {
                 const pdfValidation = archiveValidateFileByKind(pdfFile, 'pdf');
                 if (!pdfValidation.ok) return { ...pdfValidation, kind: 'pdf' };
             }
-            if (nativeFile) {
+            for (const nativeFile of nativeList) {
                 const nativeValidation = archiveValidateFileByKind(nativeFile, 'native');
                 if (!nativeValidation.ok) return { ...nativeValidation, kind: 'native' };
             }
@@ -428,15 +534,18 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                 zone.addEventListener('drop', (event) => {
                     stop(event);
                     archiveSetDropzoneState(kind, 'idle');
-                    const file = event.dataTransfer?.files?.[0];
-                    if (!file) return;
-                    const check = archiveValidateFileByKind(file, kind);
-                    if (!check.ok) {
+                    const droppedFiles = Array.from(event.dataTransfer?.files || []).filter(Boolean);
+                    const files = kind === 'native' ? droppedFiles : droppedFiles.slice(0, 1);
+                    if (!files.length) return;
+                    const failed = files
+                        .map((file) => ({ file, check: archiveValidateFileByKind(file, kind) }))
+                        .find((item) => !item.check.ok);
+                    if (failed) {
                         archiveSetDropzoneState(kind, 'invalid');
-                        archiveSetValidationMessage(kind, check.message, 'error');
+                        archiveSetValidationMessage(kind, failed.check.message, 'error');
                         return;
                     }
-                    if (!archiveAssignFileToInput(file, kind)) {
+                    if (!archiveAssignFilesToInput(files, kind, { merge: kind === 'native' })) {
                         archiveSetDropzoneState(kind, 'invalid');
                         archiveSetValidationMessage(kind, 'Ù…Ø±ÙˆØ±Ú¯Ø± Ø§Ù…Ú©Ø§Ù† Ø«Ø¨Øª ÙØ§ÛŒÙ„ Ú©Ø´ÛŒØ¯Ù‡â€ŒØ´Ø¯Ù‡ Ø±Ø§ Ù†Ø¯Ø§Ø¯. Ù„Ø·ÙØ§Ù‹ ÙØ§ÛŒÙ„ Ø±Ø§ Ø¯Ø³ØªÛŒ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.', 'error');
                         return;
@@ -490,6 +599,19 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                     el.innerHTML = '';
                     arr.forEach(item => { const op = document.createElement('option'); op.value = item.code; op.innerText = item.name ? `${item.code} - ${item.name}` : item.code; el.appendChild(op); });
                 };
+                const fillOrganizations = (id, arr) => {
+                    const el = document.getElementById(id);
+                    if(!el) return;
+                    el.innerHTML = '';
+                    (arr || []).forEach(item => {
+                        const op = document.createElement('option');
+                        op.value = String(item.id || '');
+                        op.dataset.code = String(item.code || '').trim().toUpperCase();
+                        op.innerText = item.name ? `${item.code} - ${item.name}` : item.code;
+                        el.appendChild(op);
+                    });
+                };
+                fillOrganizations('regPreparerOrg', data.organizations);
                 fillObject('regProject', data.projects);
                 fillObject('regDisc', data.disciplines);
                 fillObject('regMdr', data.mdr_categories);
@@ -608,6 +730,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
 
         async function updateSerialAndPreview() {
             if (archiveSuspendAutoPreview) return;
+            const preparerOrgId = String(document.getElementById('regPreparerOrg')?.value || '').trim();
             const project = document.getElementById('regProject').value;
             const mdr = document.getElementById('regMdr').value;
             const phase = document.getElementById('regPhase').value;
@@ -619,7 +742,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             const subjE = subjectValue;
             const subjP = subjectValue;
             archiveUpdateTitlePreview();
-            if(!project || !mdr || !phase) {
+            if(!preparerOrgId || !project || !mdr || !phase) {
                 document.getElementById('fullDocNumber').value = '';
                 document.getElementById('realDocId').value = '';
                 archiveRefreshSubmitButtonState();
@@ -627,7 +750,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             }
             document.getElementById('fullDocNumber').value = "Calculating...";
             try {
-                const params = new URLSearchParams({ project_code: project, mdr_code: mdr, phase: phase, pkg: pkg, discipline: disc, block: block, level: level, subject_e: subjE, subject_p: subjP });
+                const params = new URLSearchParams({ preparer_org_id: preparerOrgId, project_code: project, mdr_code: mdr, phase: phase, pkg: pkg, discipline: disc, block: block, level: level, subject_e: subjE, subject_p: subjP });
                 const res = await window.fetchWithAuth(`/api/v1/archive/next-serial?${params}`);
                 const data = await res.json();
                 const msgEl = document.getElementById('fullDocCheckMsg');
@@ -670,6 +793,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             document.getElementById('realDocId').value = '';
             if(isFullMode) {
                 quick.style.display = 'none'; full.style.display = 'block';
+                archiveSetFullModeControlsEnabled(true);
                 btn.innerHTML = '<span class="material-icons-round">speed</span> Ø¨Ø§Ø²Ú¯Ø´Øª Ø¨Ù‡ Ø­Ø§Ù„Øª Ø³Ø±ÛŒØ¹'; btn.classList.add('active'); prevInfo.style.display = 'none';
                 await loadFormData(true);
                 if (fullMsg) fullMsg.innerHTML = '';
@@ -683,6 +807,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                 }
             } else {
                 full.style.display = 'none'; quick.style.display = 'block';
+                archiveSetFullModeControlsEnabled(false);
                 btn.innerHTML = '<span class="material-icons-round">tune</span> ØªØºÛŒÛŒØ± Ø¨Ù‡ Ø­Ø§Ù„Øª Ø«Ø¨Øª Ú©Ø§Ù…Ù„'; btn.classList.remove('active'); prevInfo.style.display = 'flex';
                 if (fullMsg) fullMsg.innerHTML = '';
                 if (fullRegisterBtn) fullRegisterBtn.style.display = 'none';
@@ -690,17 +815,37 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             archiveRefreshSubmitButtonState();
         }
 
+        function archiveSetFullModeControlsEnabled(enabled) {
+            const full = document.getElementById('fullModeContainer');
+            if (!full) return;
+            full.querySelectorAll('input, select, textarea').forEach((el) => {
+                el.disabled = !enabled;
+            });
+            const preparerOrg = document.getElementById('regPreparerOrg');
+            if (preparerOrg) {
+                if (enabled) {
+                    preparerOrg.setAttribute('required', 'required');
+                } else {
+                    preparerOrg.removeAttribute('required');
+                }
+            }
+        }
+
         function archiveRefreshSubmitButtonState() {
             const submitBtn = document.getElementById('btnArchiveSubmit');
             if (!submitBtn) return;
             const docId = Number(document.getElementById('realDocId')?.value || 0);
             const hasPdf = Boolean(document.getElementById('archivePdfFileInput')?.files?.[0]);
-            const hasNative = Boolean(document.getElementById('archiveNativeFileInput')?.files?.[0]);
+            const hasNative = archiveNativeSelectedFiles.length > 0
+                || Boolean(document.getElementById('archiveNativeFileInput')?.files?.[0]);
+            const hasFile = hasPdf || hasNative;
             if (isFullMode) {
-                submitBtn.disabled = docId <= 0 || (!hasPdf && !hasNative);
+                const fullDocCode = archiveNormalizeDocCode(document.getElementById('fullDocNumber')?.value || '');
+                submitBtn.disabled = !hasFile || (docId <= 0 && !fullDocCode);
                 return;
             }
-            submitBtn.disabled = docId <= 0 || (!hasPdf && !hasNative);
+            const quickDocCode = archiveNormalizeDocCode(document.getElementById('smartDocCode')?.value || '');
+            submitBtn.disabled = !hasFile || (docId <= 0 && quickDocCode.length < 5);
         }
 
         function archiveNormalizeDocCode(value) {
@@ -724,6 +869,16 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             return true;
         }
 
+        function archiveSetOrganizationSelectValue(selectId, targetCode) {
+            const select = document.getElementById(selectId);
+            const normalizedTarget = archiveNormalizeDocCode(targetCode);
+            if (!select || !normalizedTarget) return false;
+            const option = Array.from(select.options || []).find((item) => archiveNormalizeDocCode(item.dataset?.code || item.value) === normalizedTarget);
+            if (!option) return false;
+            select.value = option.value;
+            return true;
+        }
+
         async function archiveTryPrefillFullModeFromQuickCode() {
             const quickCode = archiveNormalizeDocCode(document.getElementById('smartDocCode')?.value || '');
             if (quickCode.length < 5) return false;
@@ -736,6 +891,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
 
                 archiveSuspendAutoPreview = true;
 
+                archiveSetOrganizationSelectValue('regPreparerOrg', parsed.preparer_org_code);
                 archiveSetSelectValue('regProject', parsed.project_code);
                 onProjectChange();
 
@@ -747,6 +903,10 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                 archiveSetSelectValue('regPkg', parsed.package_code, true);
                 archiveSetSelectValue('regBlock', parsed.block, true);
                 archiveSetSelectValue('regLevel', parsed.level_code, true);
+
+                if (!parsed.preparer_org_code) {
+                    return false;
+                }
 
                 if (parsed.serial) {
                     document.getElementById('regSerial').value = archiveNormalizeDocCode(parsed.serial);
@@ -918,8 +1078,16 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                         const sizeText = archiveFormatFileSize(f.size);
                         const uploadedAt = formatShamsiDate(f.uploaded_at);
                         const pdfId = Number(f.pdf_file_id || 0);
-                        const nativeId = Number(f.native_file_id || 0);
-                        const hasNative = !isMdrOnly && nativeId > 0;
+                        const nativeFiles = Array.isArray(f.native_files) && f.native_files.length
+                            ? f.native_files
+                            : (Number(f.native_file_id || 0) > 0 ? [{
+                                id: Number(f.native_file_id || 0),
+                                name: f.native_file_name || '',
+                                relative_path: f.native_relative_path || '',
+                            }] : []);
+                        const firstNative = nativeFiles[0] || {};
+                        const nativeId = Number(firstNative.id || 0);
+                        const hasNative = !isMdrOnly && nativeFiles.length > 0;
                         const hasPdf = !isMdrOnly && pdfId > 0;
                         const isPinned = archivePinnedSet.has(fileId);
                         const pinLabel = isMdrOnly
@@ -942,9 +1110,13 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                                 ? (f.row_message || 'This document exists in MDR but has no uploaded file yet.')
                                 : (f.pdf_file_name || f.name || '-')
                         );
-                        const nativeTooltip = archiveEsc(f.native_file_name || '-');
+                        const nativeTooltip = archiveEsc(
+                            nativeFiles.length > 1
+                                ? `${nativeFiles.length} Native files`
+                                : (firstNative.name || f.native_file_name || '-')
+                        );
                         const pdfRelativePath = String(f.pdf_relative_path || f.site_relative_path || '').trim();
-                        const nativeRelativePath = String(f.native_relative_path || '').trim();
+                        const nativeRelativePath = String(firstNative.relative_path || f.native_relative_path || '').trim();
                         const hasLocalContext = Boolean(archiveSiteContext?.active && archiveSiteContext?.localRootPath);
                         const localMenuItem = !isMdrOnly && hasLocalContext && pdfRelativePath
                             ? `
@@ -960,6 +1132,22 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                         const statusMarkup = isMdrOnly
                             ? `<span class="file-badge" style="background:#dbeafe;color:#1d4ed8;">ثبت‌شده در MDR</span>`
                             : `<span class="file-badge" style="background:#fef3c7;color:#92400e;">${archiveEsc(f.status)}</span>`;
+                        const nativeButtonsMarkup = nativeFiles.length
+                            ? nativeFiles.map((nativeFile, nativeIndex) => {
+                                const rowNativeId = Number(nativeFile?.id || 0);
+                                const rowNativeName = String(nativeFile?.name || f.native_file_name || '');
+                                const rowNativeRel = String(nativeFile?.relative_path || '').trim();
+                                return `
+                                        <button class="btn-archive-icon archive-download-btn is-native" title="${archiveEsc(rowNativeName || `Native ${nativeIndex + 1}`)}" data-archive-action="download-kind" data-kind="native" data-pdf-id="${pdfId}" data-native-id="${rowNativeId}" data-site-relative-path="${archiveEsc(encodeURIComponent(rowNativeRel))}" data-file-name="${archiveEsc(rowNativeName)}">
+                                            <span class="material-icons-round" style="font-size:18px;">description</span>
+                                        </button>
+                                `;
+                            }).join('')
+                            : `
+                                        <button class="btn-archive-icon archive-download-btn is-native" title="${nativeTooltip}" disabled data-archive-action="download-kind" data-kind="native" data-pdf-id="${pdfId}" data-native-id="0" data-site-relative-path="" data-file-name="">
+                                            <span class="material-icons-round" style="font-size:18px;">description</span>
+                                        </button>
+                            `;
                         const filesMarkup = isMdrOnly
                             ? `
                                     <div class="archive-files-group archive-files-group--empty">
@@ -975,9 +1163,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                                         <button class="btn-archive-icon archive-download-btn is-pdf" title="${pdfTooltip}" ${hasPdf ? '' : 'disabled'} data-archive-action="download-kind" data-kind="pdf" data-pdf-id="${pdfId}" data-native-id="${nativeId}" data-site-relative-path="${archiveEsc(encodeURIComponent(pdfRelativePath))}" data-file-name="${archiveEsc(f.pdf_file_name || f.name || '')}">
                                             <span class="material-icons-round" style="font-size:18px;">picture_as_pdf</span>
                                         </button>
-                                        <button class="btn-archive-icon archive-download-btn is-native" title="${nativeTooltip}" ${hasNative ? '' : 'disabled'} data-archive-action="download-kind" data-kind="native" data-pdf-id="${pdfId}" data-native-id="${nativeId}" data-site-relative-path="${archiveEsc(encodeURIComponent(nativeRelativePath))}" data-file-name="${archiveEsc(f.native_file_name || '')}">
-                                            <span class="material-icons-round" style="font-size:18px;">description</span>
-                                        </button>
+                                        ${nativeButtonsMarkup}
                                     </div>
                             `;
                         const downloadLatestMenuItem = !isMdrOnly
@@ -1195,6 +1381,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
 
             const payload = new FormData();
             payload.set('doc_number', doc_number);
+            payload.set('preparer_org_id', document.getElementById('regPreparerOrg')?.value || '');
             payload.set('project_code', document.getElementById('regProject')?.value || '');
             payload.set('mdr_code', document.getElementById('regMdr')?.value || '');
             payload.set('phase', document.getElementById('regPhase')?.value || '');
@@ -1241,20 +1428,22 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             e.preventDefault();
             const form = e.target;
             const btn = document.getElementById('btnArchiveSubmit');
-            const docId = Number(document.getElementById('realDocId').value || 0);
+            let docId = Number(document.getElementById('realDocId').value || 0);
             const pdfFile = document.getElementById('archivePdfFileInput')?.files?.[0];
-            const nativeFile = document.getElementById('archiveNativeFileInput')?.files?.[0];
+            const nativeFiles = archiveNativeSelectedFiles.length
+                ? archiveNativeSelectedFiles
+                : Array.from(document.getElementById('archiveNativeFileInput')?.files || []).filter(Boolean);
             const revision = String(document.getElementById('newRevInput')?.value || '00').trim() || '00';
             const status = String(form.querySelector('select[name="status"]')?.value || 'IFA').trim() || 'IFA';
             const submitText = "ØªØ§ÛŒÛŒØ¯ Ùˆ Ø¢Ù¾Ù„ÙˆØ¯ Ù†Ù‡Ø§ÛŒÛŒ";
 
-            if (!pdfFile && !nativeFile) {
+            if (!pdfFile && !nativeFiles.length) {
                 archiveSetDropzoneState('pdf', 'invalid');
                 archiveSetValidationMessage('pdf', 'حداقل یک فایل خروجی یا Native انتخاب کنید.', 'error');
                 return;
             }
 
-            const validation = archiveValidateSelectedFilesBeforeSubmit(pdfFile, nativeFile);
+            const validation = archiveValidateSelectedFilesBeforeSubmit(pdfFile, nativeFiles);
             if (!validation.ok) {
                 const targetKind = validation.kind || 'pdf';
                 archiveSetDropzoneState(targetKind, 'invalid');
@@ -1268,29 +1457,43 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             try {
                 if (!docId) {
                     if (isFullMode) {
+                        await archiveCheckFullModeDocStatus();
+                    } else {
+                        await checkDocStatus();
+                    }
+                    docId = Number(document.getElementById('realDocId')?.value || 0);
+                }
+                if (!docId) {
+                    if (isFullMode) {
                         alert("Ù…Ø¯Ø±Ú© Ù‡Ù†ÙˆØ² Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª. Ø§Ø¨ØªØ¯Ø§ Ø¯Ú©Ù…Ù‡ Â«Ø«Ø¨Øª Ù…Ø¯Ø±Ú©Â» Ø±Ø§ Ø¨Ø²Ù†ÛŒØ¯.");
                     } else {
                         alert("Ø´Ù…Ø§Ø±Ù‡ Ø³Ù†Ø¯ Ù…Ø¹ØªØ¨Ø± Ø§Ø² Ù„ÛŒØ³Øª Ù…Ø¯Ø§Ø±Ú© Ù…ÙˆØ¬ÙˆØ¯ Ø§Ù†ØªØ®Ø§Ø¨ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.");
                     }
                     return;
                 }
+                btn.disabled = true;
+                btn.innerHTML = "Ø¯Ø±Ø­Ø§Ù„ Ø§Ø±Ø³Ø§Ù„...";
 
-                if (pdfFile && nativeFile) {
+                if (pdfFile && nativeFiles.length) {
                     const dualData = new FormData();
                     dualData.set('document_id', String(docId));
                     dualData.set('revision', revision);
                     dualData.set('status', status);
                     dualData.set('pdf_file', pdfFile);
-                    dualData.set('native_file', nativeFile);
+                    nativeFiles.forEach((nativeFile) => dualData.append('native_files', nativeFile));
                     await archiveRequestJson('/api/v1/archive/upload-dual', { method: 'POST', body: dualData });
                 } else {
-                    const uploadFile = pdfFile || nativeFile;
+                    const uploadFile = pdfFile || nativeFiles[0];
                     const fileKind = pdfFile ? 'pdf' : 'native';
                     const singleData = new FormData();
                     singleData.set('document_id', String(docId));
                     singleData.set('revision', revision);
                     singleData.set('status', status);
-                    singleData.set('file', uploadFile);
+                    if (fileKind === 'native') {
+                        nativeFiles.forEach((nativeFile) => singleData.append('files', nativeFile));
+                    } else {
+                        singleData.set('file', uploadFile);
+                    }
                     singleData.set('file_kind', fileKind);
                     await archiveRequestJson('/api/v1/archive/upload', { method: 'POST', body: singleData });
                 }
@@ -1302,8 +1505,8 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                 console.error(err);
                 alert(archiveFriendlyUploadMessage(err));
             } finally {
-                btn.disabled = false;
                 btn.innerHTML = submitText;
+                archiveRefreshSubmitButtonState();
             }
         }
 
@@ -1317,7 +1520,9 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             try {
                 const response = await window.fetchWithAuth(`/api/v1/archive/download/${fileId}`);
                 if (!response || !response.ok) {
-                    alert('Ø®Ø·Ø§ Ø¯Ø± Ø¯Ø±ÛŒØ§ÙØª ÙØ§ÛŒÙ„');
+                    const payload = response ? await archiveReadJsonSafe(response) : null;
+                    const detail = archiveExtractErrorDetail(payload, response ? `HTTP ${response.status}` : '');
+                    alert(`خطا در دریافت فایل.${detail ? `\nجزئیات: ${detail}` : ''}`);
                     return;
                 }
                 const blob = await response.blob();
@@ -1514,6 +1719,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
         function archiveCloseModal() { document.getElementById('archiveUploadModal').style.display='none'; }
         function archiveResetForm() {
             document.getElementById('archiveUploadForm').reset();
+            archiveNativeSelectedFiles = [];
             document.getElementById('archivePdfFileName').innerText = '';
             document.getElementById('archiveNativeFileName').innerText = '';
             archiveSetDropzoneState('pdf', 'idle');
@@ -1550,22 +1756,40 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             }
         }
 
-        function archiveOnFileSelect(input, kind = 'pdf') {
-            const file = input?.files?.[0];
-            if (!file) {
+        function archiveOnFileSelect(input, kind = 'pdf', options = {}) {
+            let files = Array.from(input?.files || []).filter(Boolean);
+            if (kind === 'native' && options.merge) {
+                files = archiveMergeFiles(archiveNativeSelectedFiles, files);
+            }
+            if (!files.length) {
                 archiveSetDropzoneState(kind, 'idle');
                 archiveSetValidationMessage(kind, '');
+                if (kind === 'native') {
+                    archiveNativeSelectedFiles = [];
+                    archiveRenderNativeFileRows([]);
+                } else {
+                    document.getElementById('archivePdfFileName').innerText = '';
+                }
                 archiveRefreshSubmitButtonState();
                 return;
             }
 
-            const check = archiveValidateFileByKind(file, kind);
-            if (!check.ok) {
+            const activeFiles = kind === 'native' ? files : files.slice(0, 1);
+            const failed = activeFiles
+                .map((file) => ({ file, check: archiveValidateFileByKind(file, kind) }))
+                .find((item) => !item.check.ok);
+            if (failed) {
                 if (input) input.value = '';
                 archiveSetDropzoneState(kind, 'invalid');
-                archiveSetValidationMessage(kind, check.message, 'error');
+                archiveSetValidationMessage(kind, failed.check.message, 'error');
                 if (kind === 'native') {
-                    document.getElementById('archiveNativeFileName').innerText = '';
+                    if (archiveNativeSelectedFiles.length && options.merge) {
+                        archiveAssignFilesToInput(archiveNativeSelectedFiles, 'native');
+                        archiveRenderNativeFileRows(archiveNativeSelectedFiles);
+                    } else {
+                        archiveNativeSelectedFiles = [];
+                        archiveRenderNativeFileRows([]);
+                    }
                 } else {
                     document.getElementById('archivePdfFileName').innerText = '';
                 }
@@ -1574,22 +1798,20 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             }
 
             archiveSetDropzoneState(kind, 'valid');
-            archiveSetValidationMessage(kind, check.message, 'success');
+            const successMessage = kind === 'native' && activeFiles.length > 1
+                ? `${activeFiles.length} Native files selected.`
+                : archiveValidateFileByKind(activeFiles[0], kind).message;
+            archiveSetValidationMessage(kind, successMessage, 'success');
 
             if (kind === 'native') {
-                document.getElementById('archiveNativeFileName').innerText = `${file.name} - ${archiveFormatFileSize(file.size)}`;
+                archiveAssignFilesToInput(activeFiles, 'native');
+                archiveRenderNativeFileRows(activeFiles);
                 archiveRefreshSubmitButtonState();
                 return;
             }
 
+            const file = activeFiles[0];
             document.getElementById('archivePdfFileName').innerText = `${file.name} - ${archiveFormatFileSize(file.size)}`;
-            if (!isFullMode) {
-                const m = file.name.match(/[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+/);
-                if (m) {
-                    document.getElementById('smartDocCode').value = m[0];
-                    checkDocStatus();
-                }
-            }
             archiveRefreshSubmitButtonState();
         }
 
@@ -1626,10 +1848,17 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             const nativeDropzone = document.getElementById('archiveNativeDropzone');
 
             pdfInput?.addEventListener('change', () => archiveOnFileSelect(pdfInput, 'pdf'));
-            nativeInput?.addEventListener('change', () => archiveOnFileSelect(nativeInput, 'native'));
-            pdfDropzone?.addEventListener('click', () => pdfInput?.click());
-            nativeDropzone?.addEventListener('click', () => nativeInput?.click());
+            nativeInput?.addEventListener('change', () => archiveOnFileSelect(nativeInput, 'native', { merge: true }));
+            pdfDropzone?.addEventListener('click', (event) => {
+                if (event.target?.closest?.('[data-archive-action]')) return;
+                pdfInput?.click();
+            });
+            nativeDropzone?.addEventListener('click', (event) => {
+                if (event.target?.closest?.('[data-archive-action]')) return;
+                nativeInput?.click();
+            });
 
+            const regPreparerOrg = document.getElementById('regPreparerOrg');
             const regProject = document.getElementById('regProject');
             const regDisc = document.getElementById('regDisc');
             const regMdr = document.getElementById('regMdr');
@@ -1641,6 +1870,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             const regSubjectE = document.getElementById('regSubjectE');
             const regSubjectP = document.getElementById('regSubjectP');
 
+            regPreparerOrg?.addEventListener('change', updateSerialAndPreview);
             regProject?.addEventListener('change', onProjectChange);
             regDisc?.addEventListener('change', onDisciplineChange);
             [regMdr, regPhase, regPkg, regBlock, regLevel].forEach((el) => {
@@ -1690,6 +1920,11 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                         break;
                     case 'reset-filters':
                         archiveResetFilters();
+                        break;
+                    case 'remove-native-file':
+                        event.preventDefault();
+                        event.stopPropagation();
+                        archiveRemoveNativeFileAt(actionEl.getAttribute('data-index'));
                         break;
                     case 'refresh-list':
                         archiveLoadFiles();

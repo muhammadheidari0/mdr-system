@@ -13,6 +13,7 @@ from app.api.v1.routers.edms_sync_admin import router as edms_sync_admin_router
 from app.api.v1.routers.lookup import router as lookup_router
 from app.api.v1.routers.meeting_minutes import router as meeting_minutes_router
 from app.api.v1.routers.mdr import router as mdr_router
+from app.api.v1.routers.material_requests import router as material_requests_router
 from app.api.v1.routers.permit_qc import router as permit_qc_router
 from app.api.v1.routers.project_control import router as project_control_router
 from app.api.v1.routers.site_logs import router as site_logs_router
@@ -43,6 +44,7 @@ api_router.include_router(meeting_minutes_router)
 api_router.include_router(workboard_router)
 api_router.include_router(communication_items_router)
 api_router.include_router(work_instructions_router)
+api_router.include_router(material_requests_router)
 api_router.include_router(permit_qc_router)
 api_router.include_router(project_control_router)
 api_router.include_router(site_logs_router)

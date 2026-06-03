@@ -22,6 +22,17 @@ def _normalize_subject_for_key(value: str | None) -> str:
     return re.sub(r"[^a-zA-Z0-9\u0600-\u06FF]", "", str(value or "")).lower()
 
 
+def _normalize_preparer_org_code(value: str | None) -> str:
+    return str(value or "").strip().upper()
+
+
+def _filter_preparer_scope(query, preparer_org_code: str | None):
+    code = _normalize_preparer_org_code(preparer_org_code)
+    if code:
+        return query.filter(MdrDocument.preparer_org_code == code)
+    return query.filter(or_(MdrDocument.preparer_org_code.is_(None), MdrDocument.preparer_org_code == ""))
+
+
 def _package_code_candidates(discipline_code: str | None, package_code: str | None) -> list[str]:
     disc = str(discipline_code or "").strip().upper()
     raw_pkg = str(package_code or "").strip().upper()
@@ -86,6 +97,7 @@ def find_document_by_metadata_key(
     block: str,
     level_code: str,
     subject: str | None,
+    preparer_org_code: str | None = None,
 ) -> Optional[MdrDocument]:
     target_subject = _normalize_subject_for_key(subject)
     if not target_subject:
@@ -96,7 +108,7 @@ def find_document_by_metadata_key(
     if not package_candidates:
         package_candidates = [str(package_code or "").strip().upper() or "00"]
 
-    candidates = (
+    query = (
         db.query(MdrDocument)
         .filter(MdrDocument.project_code == str(project_code or "").strip().upper())
         .filter(MdrDocument.mdr_code == str(mdr_code or "").strip().upper())
@@ -105,8 +117,8 @@ def find_document_by_metadata_key(
         .filter(MdrDocument.package_code.in_(package_candidates))
         .filter(MdrDocument.block == str(block or "").strip().upper())
         .filter(MdrDocument.level_code == str(level_code or "").strip().upper())
-        .all()
     )
+    candidates = _filter_preparer_scope(query, preparer_org_code).all()
     for doc in candidates:
         if _normalize_subject_for_key(doc.subject) == target_subject:
             return doc
@@ -123,12 +135,13 @@ def find_subjectless_document_by_scope(
     package_code: str,
     block: str,
     level_code: str,
+    preparer_org_code: str | None = None,
 ) -> Optional[MdrDocument]:
     package_candidates = _package_code_candidates(discipline_code, package_code)
     if not package_candidates:
         package_candidates = [str(package_code or "").strip().upper() or "00"]
 
-    rows = (
+    query = (
         db.query(MdrDocument)
         .filter(MdrDocument.project_code == str(project_code or "").strip().upper())
         .filter(MdrDocument.mdr_code == str(mdr_code or "").strip().upper())
@@ -139,8 +152,8 @@ def find_subjectless_document_by_scope(
         .filter(MdrDocument.level_code == str(level_code or "").strip().upper())
         .filter(or_(MdrDocument.subject.is_(None), MdrDocument.subject == ""))
         .order_by(MdrDocument.id.asc())
-        .all()
     )
+    rows = _filter_preparer_scope(query, preparer_org_code).all()
     for doc in rows:
         if not _normalize_subject_for_key(doc.subject):
             return doc
@@ -241,6 +254,8 @@ def create_mdr_document(
     subject: str | None = None,
     estimated_price: float = 0,
     weight: float = 0,
+    preparer_org_id: int | None = None,
+    preparer_org_code: str | None = None,
 ) -> MdrDocument:
     doc_number = str(doc_number or "").strip().upper()
     if not doc_number:
@@ -273,6 +288,8 @@ def create_mdr_document(
         doc_title_e=full_title_e,
         doc_title_p=full_title_p,
         subject=str(subject or "").strip(),
+        preparer_org_id=int(preparer_org_id or 0) or None,
+        preparer_org_code=_normalize_preparer_org_code(preparer_org_code) or None,
         estimated_price=estimated_price,
         weight=weight,
     )

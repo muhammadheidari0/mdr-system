@@ -106,6 +106,8 @@
             organizations: [],
             pmsTemplates: [],
             pmsSummary: { total: 0, mapped: 0, none: 0, stale: 0 },
+            duplicateActivityCodes: [],
+            lastImportErrors: [],
             selectedIds: new Set(),
             activeSubTab: "activities",
             searchText: "",
@@ -130,6 +132,7 @@
             statusFilter: "all",
             editingItem: null,
             bulkCatalog: null,
+            bulkMode: "bulk",
         },
         workflow: {
             items: [],
@@ -149,19 +152,14 @@
     const REQUIRED_WORKFLOW_STATUSES = [
         { item_type: "RFI", code: "DRAFT", label: "Draft", is_terminal: false, sort_order: 10, is_active: true },
         { item_type: "RFI", code: "SUBMITTED", label: "Submitted", is_terminal: false, sort_order: 20, is_active: true },
-        { item_type: "RFI", code: "IN_REVIEW", label: "In Review", is_terminal: false, sort_order: 30, is_active: true },
-        { item_type: "RFI", code: "RETURNED", label: "Returned", is_terminal: false, sort_order: 40, is_active: true },
-        { item_type: "RFI", code: "ANSWERED", label: "Answered", is_terminal: false, sort_order: 50, is_active: true },
-        { item_type: "RFI", code: "CLOSED", label: "Closed", is_terminal: true, sort_order: 60, is_active: true },
-        { item_type: "RFI", code: "SUPERSEDED", label: "Superseded", is_terminal: true, sort_order: 70, is_active: true },
-        { item_type: "NCR", code: "ISSUED", label: "Issued", is_terminal: false, sort_order: 10, is_active: true },
-        { item_type: "NCR", code: "CONTRACTOR_REPLY", label: "Contractor Reply", is_terminal: false, sort_order: 20, is_active: true },
-        { item_type: "NCR", code: "ACCEPTED", label: "Accepted", is_terminal: false, sort_order: 30, is_active: true },
-        { item_type: "NCR", code: "REJECTED", label: "Rejected", is_terminal: false, sort_order: 40, is_active: true },
-        { item_type: "NCR", code: "RECTIFIED", label: "Rectified", is_terminal: false, sort_order: 50, is_active: true },
-        { item_type: "NCR", code: "VERIFIED", label: "Verified", is_terminal: false, sort_order: 60, is_active: true },
-        { item_type: "NCR", code: "CLOSED", label: "Closed", is_terminal: true, sort_order: 70, is_active: true },
-        { item_type: "NCR", code: "REOPENED", label: "Reopened", is_terminal: false, sort_order: 80, is_active: true },
+        { item_type: "RFI", code: "RETURNED", label: "Returned", is_terminal: false, sort_order: 30, is_active: true },
+        { item_type: "RFI", code: "RESPONDED", label: "Responded", is_terminal: false, sort_order: 40, is_active: true },
+        { item_type: "RFI", code: "CLOSED", label: "Closed", is_terminal: true, sort_order: 50, is_active: true },
+        { item_type: "NCR", code: "DRAFT", label: "Draft", is_terminal: false, sort_order: 10, is_active: true },
+        { item_type: "NCR", code: "SUBMITTED", label: "Submitted", is_terminal: false, sort_order: 20, is_active: true },
+        { item_type: "NCR", code: "RETURNED", label: "Returned", is_terminal: false, sort_order: 30, is_active: true },
+        { item_type: "NCR", code: "RESPONDED", label: "Responded", is_terminal: false, sort_order: 40, is_active: true },
+        { item_type: "NCR", code: "CLOSED", label: "Closed", is_terminal: true, sort_order: 50, is_active: true },
         { item_type: "WORK_INSTRUCTION", code: "DRAFT", label: "Draft", is_terminal: false, sort_order: 10, is_active: true },
         { item_type: "WORK_INSTRUCTION", code: "SUBMITTED", label: "Submitted", is_terminal: false, sort_order: 20, is_active: true },
         { item_type: "WORK_INSTRUCTION", code: "IN_REVIEW", label: "In Review", is_terminal: false, sort_order: 30, is_active: true },
@@ -228,6 +226,57 @@
         return ["equipment", "material"].includes(String(catalogType || "").trim());
     }
 
+    function isMaterialCatalog(catalogType) {
+        return String(catalogType || "").trim() === "material";
+    }
+
+    function materialExcelColumns() {
+        return [
+            { key: "sort_order", label: "ردیف" },
+            { key: "code", label: "کد" },
+            { key: "category", label: "رسته" },
+            { key: "main_group", label: "گروه اصلی" },
+            { key: "subgroup", label: "زیرگروه" },
+            { key: "label", label: "شرح مصالح" },
+            { key: "unit", label: "واحد" },
+        ];
+    }
+
+    function contractorBulkMode() {
+        const value = String(state.contractor.bulkMode || "").trim();
+        return value === "single" ? "single" : "bulk";
+    }
+
+    function materialCatalogValues(field, filters = {}) {
+        const values = new Set();
+        rowsFor("material").forEach((row) => {
+            const matches = Object.entries(filters).every(([key, expected]) => {
+                const needle = norm(expected);
+                return !needle || norm(row?.[key]) === needle;
+            });
+            const value = norm(row?.[field] || "");
+            if (matches && value) values.add(value);
+        });
+        return Array.from(values).sort((a, b) => String(a).localeCompare(String(b), "fa"));
+    }
+
+    function materialDatalistHtml(id, values) {
+        return `<datalist id="${esc(id)}">${asArray(values).map((value) => `<option value="${esc(value)}"></option>`).join("")}</datalist>`;
+    }
+
+    function materialSingleFieldValue(scope, fieldName) {
+        const input = scope?.querySelector?.(`[data-material-single-field="${fieldName}"]`);
+        if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement || input instanceof HTMLSelectElement) {
+            return input.value;
+        }
+        return "";
+    }
+
+    function materialSingleActiveValue(scope) {
+        const input = scope?.querySelector?.('[data-material-single-field="is_active"]');
+        return input instanceof HTMLInputElement ? Boolean(input.checked) : true;
+    }
+
     function statusFilterValue() {
         const value = String(state.contractor.statusFilter || "all").trim().toLowerCase();
         return ["all", "active", "inactive"].includes(value) ? value : "all";
@@ -273,7 +322,8 @@
             let message = `Request failed (${response.status})`;
             try {
                 const payload = await response.clone().json();
-                message = payload.detail || payload.message || message;
+                const detail = payload.detail;
+                message = typeof detail === "string" ? detail : detail?.message || payload.message || message;
             } catch (_) {}
             throw new Error(message);
         }
@@ -308,7 +358,7 @@
             if (status === "active" && !isActive) return false;
             if (status === "inactive" && isActive) return false;
             if (!query) return true;
-            const haystack = [row.code, row.label, row.title, row.name]
+            const haystack = [row.code, row.label, row.title, row.name, row.category, row.main_group, row.subgroup, row.unit]
                 .map((value) => norm(value).toLowerCase())
                 .join(" ");
             return haystack.includes(query);
@@ -412,6 +462,20 @@
         return pmsTemplates().find((row) => Number(row.id || 0) === target) || null;
     }
 
+    function generatedPmsTemplateCode(title = "") {
+        const titlePart = upper(title)
+            .replace(/[^A-Z0-9]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .slice(0, 18);
+        const prefix = titlePart ? `PMS_${titlePart}` : "PMS_TPL";
+        const existing = new Set(pmsTemplates().map((row) => upper(row.code || "")));
+        let code = `${prefix}_${Date.now().toString(36).toUpperCase().slice(-6)}`;
+        while (existing.has(code)) {
+            code = `${prefix}_${Date.now().toString(36).toUpperCase().slice(-5)}${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
+        }
+        return code;
+    }
+
     function pmsSummaryFromRows(rows) {
         const fallback = { total: rows.length, mapped: 0, none: 0, stale: 0 };
         rows.forEach((row) => {
@@ -464,6 +528,7 @@
                 row.activity_type_code,
                 row.floor,
                 row.wbs_code,
+                row.work_package,
                 row.default_quantity,
                 row.organization_name,
                 row.contract_subject,
@@ -477,6 +542,47 @@
                 .join(" ");
             return haystack.includes(query);
         });
+    }
+
+    function activityRowIds(rows) {
+        return asArray(rows)
+            .map((row) => Number(row?.id || 0))
+            .filter((id) => id > 0);
+    }
+
+    function activityFilteredSelectionSummary(rows = filteredActivityRows()) {
+        const ids = activityRowIds(rows);
+        const selectedCount = ids.filter((id) => state.activity.selectedIds.has(id)).length;
+        return {
+            ids,
+            total: ids.length,
+            selectedCount,
+            allSelected: ids.length > 0 && selectedCount === ids.length,
+            partiallySelected: selectedCount > 0 && selectedCount < ids.length,
+        };
+    }
+
+    function toggleFilteredActivitySelection(checked) {
+        const summary = activityFilteredSelectionSummary();
+        if (!summary.total) return false;
+        summary.ids.forEach((id) => {
+            if (checked) {
+                state.activity.selectedIds.add(id);
+            } else {
+                state.activity.selectedIds.delete(id);
+            }
+        });
+        return true;
+    }
+
+    function syncActivitySelectAllControl(root = getActivityRoot()) {
+        if (!(root instanceof HTMLElement)) return;
+        const checkbox = root.querySelector("[data-activity-select-filtered]");
+        if (!(checkbox instanceof HTMLInputElement)) return;
+        const summary = activityFilteredSelectionSummary();
+        checkbox.checked = summary.allSelected;
+        checkbox.indeterminate = summary.partiallySelected;
+        checkbox.disabled = !canUpdateSettings() || summary.total <= 0;
     }
 
     function activityStatusButton(status, label) {
@@ -597,7 +703,7 @@
 
     function renderTableRows(catalogType, rows, emptyMessage) {
         if (!rows.length) {
-            return `<tr><td colspan="5" class="center-text muted" style="padding: 18px;">${esc(emptyMessage)}</td></tr>`;
+            return `<tr><td colspan="${isMaterialCatalog(catalogType) ? 9 : 5}" class="center-text muted" style="padding: 18px;">${esc(emptyMessage)}</td></tr>`;
         }
         const canUpdate = canUpdateSettings();
         return rows
@@ -605,13 +711,33 @@
                 const id = Number(row.id || 0);
                 const code = upper(row.code || "");
                 const label = norm(row.label || "");
+                const category = norm(row.category || "");
+                const mainGroup = norm(row.main_group || "");
+                const subgroup = norm(row.subgroup || "");
+                const unit = norm(row.unit || "");
                 const sortOrder = Number(row.sort_order || 0);
                 const isActive = Boolean(row.is_active);
+                const dataAttrs = `
+                    data-item-category="${esc(category)}"
+                    data-item-main-group="${esc(mainGroup)}"
+                    data-item-subgroup="${esc(subgroup)}"
+                    data-item-unit="${esc(unit)}"
+                `;
                 return `
                     <tr>
-                        <td style="font-family: monospace;">${esc(code)}</td>
-                        <td>${esc(label)}</td>
-                        <td>${sortOrder}</td>
+                        ${isMaterialCatalog(catalogType) ? `
+                            <td>${sortOrder}</td>
+                            <td style="font-family: monospace;">${esc(code)}</td>
+                            <td>${esc(category || "-")}</td>
+                            <td>${esc(mainGroup || "-")}</td>
+                            <td>${esc(subgroup || "-")}</td>
+                            <td>${esc(label)}</td>
+                            <td>${esc(unit || "-")}</td>
+                        ` : `
+                            <td style="font-family: monospace;">${esc(code)}</td>
+                            <td>${esc(label)}</td>
+                            <td>${sortOrder}</td>
+                        `}
                         <td>${renderStatus(isActive)}</td>
                         <td>
                             ${canUpdate ? `
@@ -626,6 +752,7 @@
                                         data-item-label="${esc(label)}"
                                         data-item-sort-order="${sortOrder}"
                                         data-item-is-active="${isActive ? "1" : "0"}"
+                                        ${dataAttrs}
                                         title="ویرایش"
                                     >
                                         <span class="material-icons-round">edit</span>
@@ -640,6 +767,7 @@
                                         data-item-label="${esc(label)}"
                                         data-item-sort-order="${sortOrder}"
                                         data-item-is-active="${isActive ? "1" : "0"}"
+                                        ${dataAttrs}
                                         title="${isActive ? "غیرفعال‌سازی" : "فعال‌سازی"}"
                                     >
                                         <span class="material-icons-round">${isActive ? "visibility_off" : "restart_alt"}</span>
@@ -1627,7 +1755,7 @@
                 <div class="module-crud-form-wrap contractor-settings-inline-form">
                     <input type="hidden" data-pms-template-field="id" value="">
                     <div class="module-crud-form-grid">
-                        <div class="module-crud-form-field"><label>کد Template</label><input class="module-crud-input" data-pms-template-field="code" type="text"></div>
+                        <input type="hidden" data-pms-template-field="code" value="">
                         <div class="module-crud-form-field"><label>عنوان Template</label><input class="module-crud-input" data-pms-template-field="title" type="text"></div>
                         <div class="module-crud-form-field"><label>ترتیب</label><input class="module-crud-input" data-pms-template-field="sort_order" type="number" min="0" step="1" value="10"></div>
                         <div class="module-crud-form-field contractor-settings-checkbox-field"><label class="contractor-settings-checkbox-wrap"><input data-pms-template-field="is_active" type="checkbox" checked><span>فعال باشد</span></label></div>
@@ -1686,7 +1814,7 @@
 
     function renderActivityRows(rows) {
         if (!rows.length) {
-            return `<tr><td colspan="16" class="center-text muted" style="padding: 18px;">فعالیتی با فیلترهای فعلی پیدا نشد.</td></tr>`;
+            return `<tr><td colspan="17" class="center-text muted" style="padding: 18px;">فعالیتی با فیلترهای فعلی پیدا نشد.</td></tr>`;
         }
         const canUpdate = canUpdateSettings();
         return rows
@@ -1709,6 +1837,7 @@
                         <td style="font-family: monospace;">${esc(row.activity_type_code || "-")}</td>
                         <td>${esc(row.floor || "-")}</td>
                         <td style="font-family: monospace;">${esc(row.wbs_code || "-")}</td>
+                        <td style="font-family: monospace;">${esc(row.work_package || "-")}</td>
                         <td>${esc(row.default_quantity ?? "-")}</td>
                         <td>${esc(row.scope_label || "-")}</td>
                         <td>${esc(reference || "-")}</td>
@@ -1747,6 +1876,7 @@
                                         data-activity-type-code="${esc(row.activity_type_code || "")}"
                                         data-floor="${esc(row.floor || "")}"
                                         data-wbs-code="${esc(row.wbs_code || "")}"
+                                        data-work-package="${esc(row.work_package || "")}"
                                         data-default-quantity="${esc(row.default_quantity ?? "")}"
                                         data-default-location="${esc(row.default_location || "")}"
                                         data-default-unit="${esc(row.default_unit || "")}"
@@ -1770,6 +1900,7 @@
                                         data-activity-type-code="${esc(row.activity_type_code || "")}"
                                         data-floor="${esc(row.floor || "")}"
                                         data-wbs-code="${esc(row.wbs_code || "")}"
+                                        data-work-package="${esc(row.work_package || "")}"
                                         data-default-quantity="${esc(row.default_quantity ?? "")}"
                                         data-default-location="${esc(row.default_location || "")}"
                                         data-default-unit="${esc(row.default_unit || "")}"
@@ -1802,6 +1933,64 @@
         `;
     }
 
+    function renderActivityDuplicateBanner() {
+        const duplicates = asArray(state.activity.duplicateActivityCodes);
+        if (!duplicates.length) return "";
+        const visible = duplicates.slice(0, 6);
+        const hiddenCount = Math.max(duplicates.length - visible.length, 0);
+        const rows = visible.map((group) => {
+            const ids = asArray(group.ids).filter(Boolean).join(", ") || "-";
+            return `
+                <li>
+                    <strong>${esc(group.activity_code || "-")}</strong>
+                    <span>Project: ${esc(group.project_code || "-")}</span>
+                    <span>Count: ${Number(group.count || 0)}</span>
+                    <span>IDs: ${esc(ids)}</span>
+                </li>
+            `;
+        }).join("");
+        return `
+            <div class="consultant-activity-warning" data-activity-duplicate-banner>
+                <div class="consultant-activity-warning-title">
+                    <span class="material-icons-round">warning</span>
+                    <strong>کد فعالیت تکراری در پروژه پیدا شد</strong>
+                </div>
+                <p>برای هر پروژه، کد فعالیت باید یکتا باشد. قبل از اجرای migration نهایی، این رکوردها را اصلاح کنید.</p>
+                <ul class="consultant-activity-warning-list">${rows}</ul>
+                ${hiddenCount > 0 ? `<p class="muted">+ ${hiddenCount} مورد دیگر</p>` : ""}
+            </div>
+        `;
+    }
+
+    function renderActivityImportErrors() {
+        const errors = asArray(state.activity.lastImportErrors);
+        if (!errors.length) return "";
+        const visible = errors.slice(0, 8);
+        const hiddenCount = Math.max(errors.length - visible.length, 0);
+        return `
+            <div class="consultant-activity-import-errors" data-activity-import-errors>
+                <div class="consultant-activity-warning-title">
+                    <span class="material-icons-round">error_outline</span>
+                    <strong>ردیف‌های رد شده در Import</strong>
+                </div>
+                <ul class="consultant-activity-warning-list">
+                    ${visible.map((error) => {
+                        const duplicateIds = asArray(error.duplicate_ids).filter(Boolean).join(", ");
+                        return `
+                            <li>
+                                <strong>Row ${Number(error.row_no || 0) || "-"}</strong>
+                                <span>${esc(error.activity_code || "-")}</span>
+                                <span>${esc(error.message || "")}</span>
+                                ${duplicateIds ? `<span>IDs: ${esc(duplicateIds)}</span>` : ""}
+                            </li>
+                        `;
+                    }).join("")}
+                </ul>
+                ${hiddenCount > 0 ? `<p class="muted">+ ${hiddenCount} خطای دیگر</p>` : ""}
+            </div>
+        `;
+    }
+
     function renderActivityCard() {
         const rows = asArray(state.activity.items);
         const filteredRows = filteredActivityRows();
@@ -1813,6 +2002,7 @@
         const filterPmsStatus = String(state.activity.filters.pms_status || "");
         const filterPmsTemplate = String(state.activity.filters.pms_template_id || "");
         const selectedCount = state.activity.selectedIds.size;
+        const selectionSummary = activityFilteredSelectionSummary(filteredRows);
         const pmsSummary = pmsSummaryFromRows(rows);
         const canUpdate = canUpdateSettings();
         return `
@@ -1861,7 +2051,7 @@
                     </div>
                     <div class="module-crud-form-field consultant-activity-search">
                         <label>جستجو</label>
-                        <input class="module-crud-input" data-activity-search type="search" value="${esc(state.activity.searchText)}" placeholder="کد، عنوان، تیپ، WBS، واحد یا محل...">
+                        <input class="module-crud-input" data-activity-search type="search" value="${esc(state.activity.searchText)}" placeholder="کد، عنوان، تیپ، پکیج کاری، WBS، واحد یا محل...">
                     </div>
                     <div class="contractor-catalog-filter-group" role="group" aria-label="فیلتر وضعیت فعالیت">
                         ${activityStatusButton("all", "همه")}
@@ -1876,19 +2066,35 @@
                     ` : ""}
                 </div>
 
+                ${renderActivityDuplicateBanner()}
+                ${renderActivityImportErrors()}
                 ${renderActivityBulkBar(selectedCount)}
 
                 <div class="module-crud-table-wrap contractor-catalog-table-wrap">
                     <table class="module-crud-table">
                         <thead>
                             <tr>
-                                <th>انتخاب</th>
+                                <th class="consultant-activity-select-column">
+                                    ${canUpdate ? `
+                                        <label class="consultant-activity-select-all" title="انتخاب همه موارد فیلتر شده">
+                                            <input
+                                                type="checkbox"
+                                                data-activity-select-filtered
+                                                aria-label="انتخاب همه موارد فیلتر شده"
+                                                ${selectionSummary.allSelected ? "checked" : ""}
+                                                ${selectionSummary.total > 0 ? "" : "disabled"}
+                                            >
+                                            <span>انتخاب</span>
+                                        </label>
+                                    ` : "انتخاب"}
+                                </th>
                                 <th>کد</th>
                                 <th>عنوان</th>
                                 <th>تیپ</th>
                                 <th>کد تیپ</th>
                                 <th>طبقه</th>
                                 <th>WBS</th>
+                                <th>پکیج کاری</th>
                                 <th>مقدار</th>
                                 <th>دامنه</th>
                                 <th>مرجع</th>
@@ -2090,6 +2296,7 @@
                             <div class="module-crud-form-field"><label>کد تیپ</label><input class="module-crud-input" data-activity-form-field="activity_type_code" type="text" value="${esc(editing.activity_type_code || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>طبقه</label><input class="module-crud-input" data-activity-form-field="floor" type="text" value="${esc(editing.floor || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>WBS</label><input class="module-crud-input" data-activity-form-field="wbs_code" type="text" value="${esc(editing.wbs_code || "")}" ${canUpdate ? "" : "disabled"}></div>
+                            <div class="module-crud-form-field"><label>پکیج کاری</label><input class="module-crud-input" data-activity-form-field="work_package" type="text" value="${esc(editing.work_package || "")}" placeholder="T202-PKG0001" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>مقدار</label><input class="module-crud-input" data-activity-form-field="default_quantity" type="number" min="0" step="0.01" value="${esc(editing.default_quantity ?? "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>محل پیش‌فرض</label><input class="module-crud-input" data-activity-form-field="default_location" type="text" value="${esc(editing.default_location || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>واحد پیش‌فرض</label><input class="module-crud-input" data-activity-form-field="default_unit" type="text" value="${esc(editing.default_unit || "")}" ${canUpdate ? "" : "disabled"}></div>
@@ -2144,7 +2351,7 @@
                     <div class="contractor-settings-drawer-body">
                         <input type="hidden" data-pms-template-field="id" value="${esc(editing.id || "")}">
                         <div class="module-crud-form-grid">
-                            <div class="module-crud-form-field"><label>کد Template</label><input class="module-crud-input" data-pms-template-field="code" type="text" value="${esc(editing.code || "")}" ${canUpdate ? "" : "disabled"}></div>
+                            <input type="hidden" data-pms-template-field="code" value="${esc(editing.code || "")}">
                             <div class="module-crud-form-field"><label>عنوان Template</label><input class="module-crud-input" data-pms-template-field="title" type="text" value="${esc(editing.title || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>ترتیب</label><input class="module-crud-input" data-pms-template-field="sort_order" type="number" min="0" step="1" value="${esc(editing.sort_order ?? 10)}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field contractor-settings-checkbox-field"><label class="contractor-settings-checkbox-wrap"><input data-pms-template-field="is_active" type="checkbox" ${editing.is_active === false ? "" : "checked"} ${canUpdate ? "" : "disabled"}><span>فعال باشد</span></label></div>
@@ -2189,6 +2396,7 @@
             </div>
         `;
         syncPmsStepWeightSummary(root);
+        syncActivitySelectAllControl(root);
     }
 
     function setFormValues(card, values = {}) {
@@ -2216,6 +2424,10 @@
         const idInput = card.querySelector('[data-catalog-form-field="id"]');
         const codeInput = card.querySelector('[data-catalog-form-field="code"]');
         const labelInput = card.querySelector('[data-catalog-form-field="label"]');
+        const categoryInput = card.querySelector('[data-catalog-form-field="category"]');
+        const mainGroupInput = card.querySelector('[data-catalog-form-field="main_group"]');
+        const subgroupInput = card.querySelector('[data-catalog-form-field="subgroup"]');
+        const unitInput = card.querySelector('[data-catalog-form-field="unit"]');
         const sortOrderInput = card.querySelector('[data-catalog-form-field="sort_order"]');
         const activeInput = card.querySelector('[data-catalog-form-field="is_active"]');
         const id = Number(idInput && "value" in idInput ? idInput.value || 0 : 0);
@@ -2225,6 +2437,10 @@
             id: id > 0 ? id : null,
             code: upper(codeInput && "value" in codeInput ? codeInput.value : ""),
             label: norm(labelInput && "value" in labelInput ? labelInput.value : ""),
+            category: norm(categoryInput && "value" in categoryInput ? categoryInput.value : ""),
+            main_group: norm(mainGroupInput && "value" in mainGroupInput ? mainGroupInput.value : ""),
+            subgroup: norm(subgroupInput && "value" in subgroupInput ? subgroupInput.value : ""),
+            unit: norm(unitInput && "value" in unitInput ? unitInput.value : ""),
             sort_order: Number.isFinite(sortOrder) ? sortOrder : 0,
             is_active: Boolean(activeInput && "checked" in activeInput ? activeInput.checked : true),
         };
@@ -2246,13 +2462,39 @@
         return raw.split(delimiter).map((part) => norm(part));
     }
 
-    function parseBulkCatalogItems(value) {
+    function parseCatalogActiveFlag(value, fallback = true) {
+        const text = norm(value).toLowerCase().replace(/\s+/g, "");
+        if (!text) return fallback;
+        if (["0", "false", "no", "inactive", "disabled", "غیرفعال", "نه", "خیر"].includes(text)) return false;
+        if (["1", "true", "yes", "active", "enabled", "فعال", "بله"].includes(text)) return true;
+        return fallback;
+    }
+
+    function parseBulkCatalogItems(value, catalogType = activeReportCatalog()) {
         return String(value || "")
             .split(/\r?\n/)
             .map((line, index) => {
                 const parts = splitBulkCatalogLine(line);
                 if (!parts.length) return null;
                 const hasDelimiter = parts.length > 1;
+                if (isMaterialCatalog(catalogType) && hasDelimiter && parts.length >= 7) {
+                    const looksLikeRowNumber = /^\d+$/.test(parts[0] || "") && upper(parts[1] || "");
+                    const offset = looksLikeRowNumber ? 1 : 0;
+                    const sortOrderRaw = looksLikeRowNumber ? parts[0] : parts[6] || "";
+                    const sortOrder = Number(sortOrderRaw || 0);
+                    const label = norm(parts[offset + 4] || "");
+                    if (!label) return null;
+                    return {
+                        code: upper(parts[offset] || "") || null,
+                        category: norm(parts[offset + 1] || ""),
+                        main_group: norm(parts[offset + 2] || ""),
+                        subgroup: norm(parts[offset + 3] || ""),
+                        label,
+                        unit: norm(parts[offset + 5] || ""),
+                        sort_order: Number.isFinite(sortOrder) && sortOrder > 0 ? sortOrder : (index + 1) * 10,
+                        is_active: parseCatalogActiveFlag(parts[offset + 6], true),
+                    };
+                }
                 const code = hasDelimiter ? upper(parts[0] || "") : "";
                 const label = hasDelimiter ? norm(parts[1] || parts[0] || "") : norm(parts[1] || "");
                 const sortOrderRaw = hasDelimiter ? parts[2] : "";
@@ -2274,6 +2516,10 @@
             id: "",
             code: "",
             label: "",
+            category: "",
+            main_group: "",
+            subgroup: "",
+            unit: "",
             sort_order: nextSortOrder(card.dataset.catalogType || ""),
             is_active: true,
         });
@@ -2336,6 +2582,10 @@
             id: values.id || "",
             code: values.code || "",
             label: values.label || "",
+            category: values.category || "",
+            main_group: values.main_group || "",
+            subgroup: values.subgroup || "",
+            unit: values.unit || "",
             sort_order: values.sort_order ?? nextSortOrder(spec.key),
             is_active: values.is_active !== false && values.is_active !== "0",
         };
@@ -2357,13 +2607,17 @@
         const key = normalizeReportCatalog(catalogType);
         if (!canBulkAddCatalog(key)) return;
         state.contractor.bulkCatalog = key;
+        state.contractor.bulkMode = isMaterialCatalog(key) ? "single" : "bulk";
         renderLegacyCatalogs();
-        const textarea = getContractorRoot()?.querySelector?.("[data-bulk-catalog-field='items']");
-        if (textarea && typeof textarea.focus === "function") textarea.focus();
+        const focusTarget = isMaterialCatalog(key)
+            ? getContractorRoot()?.querySelector?.('[data-material-single-field="code"]')
+            : getContractorRoot()?.querySelector?.("[data-bulk-catalog-field='items']");
+        if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
     }
 
     function closeContractorBulkDrawer() {
         state.contractor.bulkCatalog = null;
+        state.contractor.bulkMode = "bulk";
         renderLegacyCatalogs();
     }
 
@@ -2379,6 +2633,7 @@
             activity_type_code: norm(values.activity_type_code || ""),
             floor: norm(values.floor || ""),
             wbs_code: norm(values.wbs_code || ""),
+            work_package: norm(values.work_package || ""),
             default_quantity: values.default_quantity ?? "",
             default_location: norm(values.default_location || ""),
             default_unit: norm(values.default_unit || ""),
@@ -2435,17 +2690,17 @@
         const steps = asArray(values.steps).length ? values.steps : parsePmsStepsText(values.steps || "");
         state.activity.editingPmsTemplate = {
             id: values.id || "",
-            code: upper(values.code || ""),
+            code: upper(values.code || "") || generatedPmsTemplateCode(values.title || ""),
             title: norm(values.title || ""),
             sort_order: values.sort_order ?? 10,
             is_active: values.is_active !== false && values.is_active !== "0",
             steps: steps.length ? steps : [{ step_code: "", step_title: "", weight_pct: 100, sort_order: 10, is_active: true }],
         };
         renderActivityCatalog();
-        const codeInput = getActivityRoot()?.querySelector?.('[data-pms-template-field="code"]');
-        if (codeInput && typeof codeInput.focus === "function") {
-            codeInput.focus();
-            if (typeof codeInput.select === "function") codeInput.select();
+        const titleInput = getActivityRoot()?.querySelector?.('[data-pms-template-field="title"]');
+        if (titleInput && typeof titleInput.focus === "function") {
+            titleInput.focus();
+            if (typeof titleInput.select === "function") titleInput.select();
         }
     }
 
@@ -2499,6 +2754,7 @@
             activity_type_code: "",
             floor: "",
             wbs_code: "",
+            work_package: "",
             default_quantity: "",
             default_location: "",
             default_unit: "",
@@ -2526,6 +2782,7 @@
             activity_type_code: norm(readValue("activity_type_code")),
             floor: norm(readValue("floor")),
             wbs_code: norm(readValue("wbs_code")),
+            work_package: norm(readValue("work_package")),
             default_quantity: readValue("default_quantity") === "" ? null : Number(readValue("default_quantity")),
             default_location: norm(readValue("default_location")),
             default_unit: norm(readValue("default_unit")),
@@ -2605,6 +2862,24 @@
                                 <label>عنوان</label>
                                 <input class="module-crud-input" data-catalog-form-field="label" type="text" value="${esc(editing.label || "")}" ${canUpdate ? "" : "disabled"}>
                             </div>
+                            ${isMaterialCatalog(spec.key) ? `
+                                <div class="module-crud-form-field">
+                                    <label>رسته</label>
+                                    <input class="module-crud-input" data-catalog-form-field="category" type="text" value="${esc(editing.category || "")}" ${canUpdate ? "" : "disabled"}>
+                                </div>
+                                <div class="module-crud-form-field">
+                                    <label>گروه اصلی</label>
+                                    <input class="module-crud-input" data-catalog-form-field="main_group" type="text" value="${esc(editing.main_group || "")}" ${canUpdate ? "" : "disabled"}>
+                                </div>
+                                <div class="module-crud-form-field">
+                                    <label>زیرگروه</label>
+                                    <input class="module-crud-input" data-catalog-form-field="subgroup" type="text" value="${esc(editing.subgroup || "")}" ${canUpdate ? "" : "disabled"}>
+                                </div>
+                                <div class="module-crud-form-field">
+                                    <label>واحد</label>
+                                    <input class="module-crud-input" data-catalog-form-field="unit" type="text" value="${esc(editing.unit || "")}" ${canUpdate ? "" : "disabled"}>
+                                </div>
+                            ` : ""}
                             <div class="module-crud-form-field">
                                 <label>ترتیب</label>
                                 <input class="module-crud-input" data-catalog-form-field="sort_order" type="number" min="0" step="1" value="${esc(editing.sort_order ?? nextSortOrder(spec.key))}" ${canUpdate ? "" : "disabled"}>
@@ -2626,18 +2901,80 @@
         `;
     }
 
+    function renderMaterialSingleAddForm(canUpdate) {
+        const categoryValues = materialCatalogValues("category");
+        const mainGroupValues = materialCatalogValues("main_group");
+        const subgroupValues = materialCatalogValues("subgroup");
+        const unitValues = materialCatalogValues("unit");
+        return `
+            <div class="contractor-material-single-card" data-material-single-form>
+                <div class="contractor-material-single-head">
+                    <div>
+                        <strong>افزودن تکی مصالح</strong>
+                        <span>برای ثبت یک ردیف، پارامترها را جداگانه وارد کنید. رسته و گروه اصلی در درخواست مصالح برای فیلتر وابسته استفاده می‌شوند.</span>
+                    </div>
+                    <span class="contractor-material-single-badge">حالت ساده</span>
+                </div>
+                <div class="contractor-material-single-grid">
+                    <label class="module-crud-form-field">
+                        <span>کد مصالح *</span>
+                        <input class="module-crud-input" data-material-single-field="code" type="text" placeholder="مثلاً ABN-01-001" ${canUpdate ? "" : "disabled"}>
+                    </label>
+                    <label class="module-crud-form-field">
+                        <span>رسته *</span>
+                        <input class="module-crud-input" data-material-single-field="category" list="contractor-material-single-category-list" type="text" placeholder="مثلاً ابنیه، مکانیک، برق" ${canUpdate ? "" : "disabled"}>
+                    </label>
+                    <label class="module-crud-form-field">
+                        <span>گروه اصلی *</span>
+                        <input class="module-crud-input" data-material-single-field="main_group" list="contractor-material-single-main-group-list" type="text" placeholder="گروه اصلی مصالح" ${canUpdate ? "" : "disabled"}>
+                    </label>
+                    <label class="module-crud-form-field">
+                        <span>زیرگروه</span>
+                        <input class="module-crud-input" data-material-single-field="subgroup" list="contractor-material-single-subgroup-list" type="text" placeholder="اختیاری" ${canUpdate ? "" : "disabled"}>
+                    </label>
+                    <label class="module-crud-form-field contractor-material-single-wide">
+                        <span>شرح مصالح *</span>
+                        <textarea class="module-crud-textarea contractor-material-single-label" data-material-single-field="label" rows="3" placeholder="نام کامل مصالح که در فرم درخواست نمایش داده می‌شود" ${canUpdate ? "" : "disabled"}></textarea>
+                    </label>
+                    <label class="module-crud-form-field">
+                        <span>واحد</span>
+                        <input class="module-crud-input" data-material-single-field="unit" list="contractor-material-single-unit-list" type="text" placeholder="تن، عدد، مترطول..." ${canUpdate ? "" : "disabled"}>
+                    </label>
+                    <label class="module-crud-form-field">
+                        <span>ترتیب</span>
+                        <input class="module-crud-input" data-material-single-field="sort_order" type="number" min="0" step="1" value="${esc(nextSortOrder("material"))}" ${canUpdate ? "" : "disabled"}>
+                    </label>
+                    <label class="contractor-settings-checkbox-wrap contractor-material-single-active">
+                        <input data-material-single-field="is_active" type="checkbox" checked ${canUpdate ? "" : "disabled"}>
+                        <span>فعال باشد</span>
+                    </label>
+                </div>
+                ${materialDatalistHtml("contractor-material-single-category-list", categoryValues)}
+                ${materialDatalistHtml("contractor-material-single-main-group-list", mainGroupValues)}
+                ${materialDatalistHtml("contractor-material-single-subgroup-list", subgroupValues)}
+                ${materialDatalistHtml("contractor-material-single-unit-list", unitValues)}
+                <div class="contractor-material-single-actions">
+                    <button type="button" class="btn btn-secondary" data-contractor-catalog-action="save-single-material-next" ${canUpdate ? "" : "disabled"}>ثبت و مورد بعدی</button>
+                    <button type="button" class="btn btn-primary" data-contractor-catalog-action="save-single-material" ${canUpdate ? "" : "disabled"}>ثبت مصالح</button>
+                </div>
+            </div>
+        `;
+    }
+
     function renderContractorBulkDrawer() {
         const catalogType = state.contractor.bulkCatalog;
         const spec = specFor(catalogType);
         const isOpen = Boolean(catalogType && spec && canBulkAddCatalog(catalogType));
         const canUpdate = canUpdateSettings();
+        const isMaterial = isMaterialCatalog(catalogType);
+        const mode = isMaterial ? contractorBulkMode() : "bulk";
         return `
             <div class="contractor-settings-drawer" data-contractor-bulk-catalog-drawer ${isOpen ? "" : "hidden"}>
                 <div class="contractor-settings-drawer-backdrop" data-contractor-catalog-action="close-bulk-drawer"></div>
-                <section class="contractor-settings-drawer-panel contractor-settings-bulk-panel" data-bulk-catalog-type="${esc(catalogType || "")}" role="dialog" aria-modal="true" aria-label="${esc("افزودن گروهی")}">
+                <section class="contractor-settings-drawer-panel contractor-settings-bulk-panel" data-bulk-catalog-type="${esc(catalogType || "")}" role="dialog" aria-modal="true" aria-label="${esc(isMaterial ? "افزودن مصالح" : "افزودن گروهی")}">
                     <div class="contractor-settings-drawer-header">
                         <div>
-                            <h3>افزودن گروهی</h3>
+                            <h3>${isMaterial ? "افزودن مصالح" : "افزودن گروهی"}</h3>
                             <p>${esc(spec?.navTitle || spec?.title || "")}</p>
                         </div>
                         <button type="button" class="btn-archive-icon" data-contractor-catalog-action="close-bulk-drawer" title="بستن">
@@ -2645,25 +2982,59 @@
                         </button>
                     </div>
                     <div class="contractor-settings-drawer-body">
+                        ${isMaterial ? `
+                            <div class="contractor-settings-bulk-mode-tabs" role="tablist" aria-label="حالت افزودن مصالح">
+                                <button type="button" class="${mode === "single" ? "active" : ""}" data-contractor-catalog-action="set-bulk-mode" data-bulk-mode="single" role="tab" aria-selected="${mode === "single" ? "true" : "false"}">
+                                    <span class="material-icons-round">edit_note</span>
+                                    تکی
+                                </button>
+                                <button type="button" class="${mode === "bulk" ? "active" : ""}" data-contractor-catalog-action="set-bulk-mode" data-bulk-mode="bulk" role="tab" aria-selected="${mode === "bulk" ? "true" : "false"}">
+                                    <span class="material-icons-round">playlist_add</span>
+                                    گروهی / Excel
+                                </button>
+                            </div>
+                            ${mode === "single" ? renderMaterialSingleAddForm(canUpdate) : ""}
+                        ` : ""}
+                        <div class="${isMaterial && mode !== "bulk" ? "contractor-settings-bulk-area is-hidden" : "contractor-settings-bulk-area"}">
                         <div class="contractor-settings-bulk-hint">
                             <strong>هر آیتم در یک خط</strong>
-                            <span>فرمت پیشنهادی: <code>CODE | عنوان | ترتیب</code>. اگر کد ننویسید، سیستم کد خودکار می‌سازد.</span>
+                            <span>${isMaterial
+                                ? `فرمت مصالح مثل Excel: <code>ردیف | کد | رسته | گروه اصلی | زیرگروه | شرح مصالح | واحد | وضعیت</code>.`
+                                : `فرمت پیشنهادی: <code>CODE | عنوان | ترتیب</code>. اگر کد ننویسید، سیستم کد خودکار می‌سازد.`
+                            }</span>
                         </div>
+                        ${isMaterial ? `
+                            <div class="contractor-settings-activity-import">
+                                <div>
+                                    <strong>Import Excel مصالح</strong>
+                                    <span>قالب اکسل با ستون‌های ردیف، کد، رسته، گروه اصلی، زیرگروه، شرح مصالح، واحد و وضعیت ساخته می‌شود.</span>
+                                </div>
+                                <div class="contractor-settings-activity-import-actions">
+                                    <button type="button" class="btn btn-secondary" data-contractor-catalog-action="download-material-template">Template مصالح</button>
+                                    <input class="module-crud-input" data-material-import-file type="file" accept=".xlsx" ${canUpdate ? "" : "disabled"}>
+                                    <button type="button" class="btn btn-primary" data-contractor-catalog-action="import-material-excel" ${canUpdate ? "" : "disabled"}>Import مصالح</button>
+                                </div>
+                            </div>
+                        ` : ""}
                         <textarea
                             class="module-crud-textarea contractor-settings-bulk-textarea"
                             data-bulk-catalog-field="items"
                             rows="12"
-                            placeholder="MAT-001 | سیمان تیپ ۲ | 10&#10;MAT-002 | میلگرد A3 | 20&#10;شن و ماسه"
+                            placeholder="${isMaterialCatalog(catalogType)
+                                ? `1 | ABN-01-001 | ابنیه | سیمان، آهک، گچ و پودرها | سیمان | سیمان پرتلند تیپ 1 | تن | فعال&#10;2 | ABN-01-002 | ابنیه | سیمان، آهک، گچ و پودرها | سیمان | سیمان پرتلند تیپ 2 | تن | فعال`
+                                : `MAT-001 | سیمان تیپ ۲ | 10&#10;MAT-002 | میلگرد A3 | 20&#10;شن و ماسه`
+                            }"
                             ${canUpdate ? "" : "disabled"}
                         ></textarea>
                         <label class="contractor-settings-checkbox-wrap contractor-settings-bulk-overwrite">
                             <input type="checkbox" data-bulk-catalog-field="overwrite_existing" ${canUpdate ? "" : "disabled"}>
                             <span>کدهای تکراری به‌روزرسانی شوند</span>
                         </label>
+                        </div>
                     </div>
                     <div class="contractor-settings-drawer-footer">
                         <button type="button" class="btn btn-secondary" data-contractor-catalog-action="close-bulk-drawer">لغو</button>
-                        ${canUpdate ? `<button type="button" class="btn btn-primary" data-contractor-catalog-action="save-bulk-items">ثبت گروهی</button>` : ""}
+                        ${canUpdate && mode === "bulk" ? `<button type="button" class="btn btn-primary" data-contractor-catalog-action="save-bulk-items">ثبت گروهی</button>` : ""}
                     </div>
                 </section>
             </div>
@@ -2715,7 +3086,7 @@
                         ${canBulkAddCatalog(spec.key) ? `
                             <button type="button" class="btn btn-secondary contractor-catalog-add-btn" data-contractor-catalog-action="open-bulk-drawer">
                                 <span class="material-icons-round">playlist_add</span>
-                                افزودن گروهی
+                                ${isMaterialCatalog(spec.key) ? "افزودن تکی / گروهی" : "افزودن گروهی"}
                             </button>
                         ` : ""}
                         <button type="button" class="btn btn-primary contractor-catalog-add-btn" data-contractor-catalog-action="open-drawer">
@@ -2728,13 +3099,21 @@
                 <div class="module-crud-table-wrap contractor-catalog-table-wrap">
                     <table class="module-crud-table">
                         <thead>
-                            <tr>
-                                <th>کد</th>
-                                <th>عنوان</th>
-                                <th>ترتیب</th>
-                                <th>وضعیت</th>
-                                <th>عملیات</th>
-                            </tr>
+                            ${isMaterialCatalog(spec.key) ? `
+                                <tr>
+                                    ${materialExcelColumns().map((column) => `<th>${esc(column.label)}</th>`).join("")}
+                                    <th>وضعیت</th>
+                                    <th>عملیات</th>
+                                </tr>
+                            ` : `
+                                <tr>
+                                    <th>کد</th>
+                                    <th>عنوان</th>
+                                    <th>ترتیب</th>
+                                    <th>وضعیت</th>
+                                    <th>عملیات</th>
+                                </tr>
+                            `}
                         </thead>
                         <tbody>${renderTableRows(spec.key, filteredRows, spec.empty)}</tbody>
                     </table>
@@ -2806,6 +3185,7 @@
             state.activity.organizations = asArray(activityPayload.organizations);
             state.activity.pmsTemplates = asArray(activityPayload.pms_templates);
             state.activity.pmsSummary = activityPayload.pms_summary || { total: state.activity.items.length, mapped: 0, none: 0, stale: 0 };
+            state.activity.duplicateActivityCodes = asArray(activityPayload.duplicate_activity_codes);
             const visibleIds = new Set(state.activity.items.map((row) => Number(row.id || 0)).filter((id) => id > 0));
             state.activity.selectedIds.forEach((id) => {
                 if (!visibleIds.has(id)) state.activity.selectedIds.delete(id);
@@ -2962,6 +3342,94 @@
         }
     }
 
+    function updateMaterialSingleDatalists(scope = null) {
+        const form = scope || getContractorRoot()?.querySelector?.("[data-material-single-form]");
+        if (!(form instanceof HTMLElement)) return;
+        const category = norm(materialSingleFieldValue(form, "category"));
+        const mainGroup = norm(materialSingleFieldValue(form, "main_group"));
+        const setList = (id, values) => {
+            const list = form.querySelector(`#${id}`);
+            if (list instanceof HTMLDataListElement) {
+                list.innerHTML = asArray(values).map((value) => `<option value="${esc(value)}"></option>`).join("");
+            }
+        };
+        setList("contractor-material-single-main-group-list", materialCatalogValues("main_group", category ? { category } : {}));
+        setList(
+            "contractor-material-single-subgroup-list",
+            materialCatalogValues("subgroup", {
+                ...(category ? { category } : {}),
+                ...(mainGroup ? { main_group: mainGroup } : {}),
+            })
+        );
+    }
+
+    function readMaterialSinglePayload(scope) {
+        const sortOrder = Number(materialSingleFieldValue(scope, "sort_order") || 0);
+        return {
+            catalog_type: "material",
+            id: null,
+            code: upper(materialSingleFieldValue(scope, "code")),
+            category: norm(materialSingleFieldValue(scope, "category")),
+            main_group: norm(materialSingleFieldValue(scope, "main_group")),
+            subgroup: norm(materialSingleFieldValue(scope, "subgroup")),
+            label: norm(materialSingleFieldValue(scope, "label")),
+            unit: norm(materialSingleFieldValue(scope, "unit")),
+            sort_order: Number.isFinite(sortOrder) ? sortOrder : 0,
+            is_active: materialSingleActiveValue(scope),
+        };
+    }
+
+    async function saveSingleMaterial(actionEl, keepOpen = false) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const scope = getContractorRoot()?.querySelector?.("[data-material-single-form]");
+        if (!(scope instanceof HTMLElement)) return false;
+        const payload = readMaterialSinglePayload(scope);
+        if (!payload.code) {
+            notify("error", "کد مصالح الزامی است.");
+            return false;
+        }
+        if (!payload.category) {
+            notify("error", "رسته مصالح الزامی است.");
+            return false;
+        }
+        if (!payload.main_group) {
+            notify("error", "گروه اصلی مصالح الزامی است.");
+            return false;
+        }
+        if (!payload.label) {
+            notify("error", "شرح مصالح الزامی است.");
+            return false;
+        }
+        actionEl?.setAttribute?.("disabled", "disabled");
+        try {
+            const response = await request(`${LEGACY_ENDPOINT}/upsert`, {
+                method: "POST",
+                body: JSON.stringify(payload),
+            });
+            if (response.catalogs) {
+                state.catalogs = response.catalogs;
+            }
+            window.dispatchEvent(new CustomEvent("site-log-catalogs:updated"));
+            notify("success", "مصالح با موفقیت ثبت شد.");
+            state.contractor.bulkCatalog = keepOpen ? "material" : null;
+            state.contractor.bulkMode = keepOpen ? "single" : "bulk";
+            renderLegacyCatalogs();
+            if (keepOpen) {
+                const codeInput = getContractorRoot()?.querySelector?.('[data-material-single-field="code"]');
+                if (codeInput && typeof codeInput.focus === "function") codeInput.focus();
+            }
+            return true;
+        } catch (error) {
+            notify("error", error.message || "ثبت مصالح ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
     async function saveBulkItems(actionEl) {
         if (!canUpdateSettings()) {
             notify("error", "Ø´Ù…Ø§ Ø¯Ø³ØªØ±Ø³ÛŒ ØªØºÛŒÛŒØ± ØªÙ†Ø¸ÛŒÙ…Ø§Øª Ø±Ø§ Ù†Ø¯Ø§Ø±ÛŒØ¯.");
@@ -2975,7 +3443,7 @@
         const drawer = getContractorRoot()?.querySelector?.("[data-contractor-bulk-catalog-drawer]");
         const textarea = drawer?.querySelector?.("[data-bulk-catalog-field='items']");
         const overwriteEl = drawer?.querySelector?.("[data-bulk-catalog-field='overwrite_existing']");
-        const items = parseBulkCatalogItems(textarea && "value" in textarea ? textarea.value : "");
+        const items = parseBulkCatalogItems(textarea && "value" in textarea ? textarea.value : "", catalogType);
         if (!items.length) {
             notify("error", "حداقل یک آیتم معتبر وارد کنید.");
             return false;
@@ -3003,6 +3471,85 @@
             return true;
         } catch (error) {
             notify("error", error.message || "ثبت گروهی ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
+    async function downloadMaterialTemplate(actionEl) {
+        actionEl?.setAttribute?.("disabled", "disabled");
+        const fetcher = typeof window.fetchWithAuth === "function" ? window.fetchWithAuth : window.fetch.bind(window);
+        try {
+            const response = await fetcher(`${LEGACY_ENDPOINT}/material/template`);
+            if (!response.ok) {
+                let message = `دانلود تمپلت مصالح ناموفق بود (${response.status})`;
+                try {
+                    const payload = await response.clone().json();
+                    message = payload.detail || payload.message || message;
+                } catch (_) {}
+                throw new Error(message);
+            }
+            const blob = await response.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = objectUrl;
+            anchor.download = "site_log_material_catalog_template.xlsx";
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            URL.revokeObjectURL(objectUrl);
+            notify("success", "تمپلت Excel مصالح دانلود شد.");
+            return true;
+        } catch (error) {
+            notify("error", error.message || "دانلود تمپلت مصالح ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
+    async function importMaterialExcel(actionEl) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const drawer = getContractorRoot()?.querySelector?.("[data-contractor-bulk-catalog-drawer]");
+        const input = drawer?.querySelector?.("[data-material-import-file]");
+        const overwriteEl = drawer?.querySelector?.("[data-bulk-catalog-field='overwrite_existing']");
+        const file = input instanceof HTMLInputElement && input.files && input.files.length ? input.files[0] : null;
+        if (!file) {
+            notify("error", "ابتدا فایل Excel مصالح را انتخاب کنید.");
+            return false;
+        }
+        if (!String(file.name || "").toLowerCase().endsWith(".xlsx")) {
+            notify("error", "فرمت فایل باید .xlsx باشد.");
+            return false;
+        }
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("overwrite_existing", Boolean(overwriteEl && "checked" in overwriteEl ? overwriteEl.checked : false) ? "true" : "false");
+        actionEl?.setAttribute?.("disabled", "disabled");
+        try {
+            const payload = await request(`${LEGACY_ENDPOINT}/material/import`, {
+                method: "POST",
+                body: formData,
+            });
+            const created = Number(payload.created || 0);
+            const updated = Number(payload.updated || 0);
+            const skipped = Number(payload.skipped || 0);
+            if (input instanceof HTMLInputElement) input.value = "";
+            window.dispatchEvent(new CustomEvent("site-log-catalogs:updated"));
+            notify(skipped > 0 ? "warning" : "success", `Import مصالح انجام شد: ${created} جدید، ${updated} به‌روزرسانی، ${skipped} رد شده.`);
+            if (skipped > 0 && Array.isArray(payload.errors)) {
+                console.warn("site log material import skipped rows:", payload.errors);
+            }
+            await loadLegacyCatalogs(true);
+            state.contractor.bulkCatalog = "material";
+            renderLegacyCatalogs();
+            return true;
+        } catch (error) {
+            notify("error", error.message || "Import مصالح ناموفق بود.");
             return false;
         } finally {
             actionEl?.removeAttribute?.("disabled");
@@ -3062,6 +3609,10 @@
                     id: itemId,
                     code,
                     label,
+                    category: norm(actionEl.dataset.itemCategory || ""),
+                    main_group: norm(actionEl.dataset.itemMainGroup || ""),
+                    subgroup: norm(actionEl.dataset.itemSubgroup || ""),
+                    unit: norm(actionEl.dataset.itemUnit || ""),
                     sort_order: Number.isFinite(sortOrder) ? sortOrder : 0,
                     is_active: true,
                 }),
@@ -3156,6 +3707,7 @@
             activity_type_code: norm(actionEl.dataset.activityTypeCode || ""),
             floor: norm(actionEl.dataset.floor || ""),
             wbs_code: norm(actionEl.dataset.wbsCode || ""),
+            work_package: norm(actionEl.dataset.workPackage || ""),
             default_quantity: actionEl.dataset.defaultQuantity ? Number(actionEl.dataset.defaultQuantity) : null,
             default_location: norm(actionEl.dataset.defaultLocation || ""),
             default_unit: norm(actionEl.dataset.defaultUnit || ""),
@@ -3217,6 +3769,7 @@
             const created = Number(payload.created || 0);
             const updated = Number(payload.updated || 0);
             const skipped = Number(payload.skipped || 0);
+            state.activity.lastImportErrors = skipped > 0 ? asArray(payload.errors) : [];
             if (input instanceof HTMLInputElement) input.value = "";
             window.dispatchEvent(new CustomEvent("site-log-catalogs:updated"));
             const message = `ایمپورت انجام شد: ${created} ردیف جدید، ${updated} ردیف بروزرسانی، ${skipped} ردیف رد شده.`;
@@ -3317,8 +3870,11 @@
             return false;
         }
         const payload = readPmsTemplateFormValues();
-        if (!payload.code || !payload.title) {
-            notify("error", "کد و عنوان PMS Template الزامی است.");
+        if (!payload.code) {
+            payload.code = generatedPmsTemplateCode(payload.title || "");
+        }
+        if (!payload.title) {
+            notify("error", "عنوان PMS Template الزامی است.");
             return false;
         }
         if (!payload.steps.length) {
@@ -3706,8 +4262,32 @@
                 closeContractorBulkDrawer();
                 return;
             }
+            if (insideContractor && action === "set-bulk-mode") {
+                state.contractor.bulkMode = String(actionEl.dataset.bulkMode || "") === "single" ? "single" : "bulk";
+                renderLegacyCatalogs();
+                const focusSelector = state.contractor.bulkMode === "single" ? '[data-material-single-field="code"]' : "[data-bulk-catalog-field='items']";
+                const focusTarget = getContractorRoot()?.querySelector?.(focusSelector);
+                if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+                return;
+            }
+            if (insideContractor && action === "save-single-material") {
+                void saveSingleMaterial(actionEl, false);
+                return;
+            }
+            if (insideContractor && action === "save-single-material-next") {
+                void saveSingleMaterial(actionEl, true);
+                return;
+            }
             if (insideContractor && action === "save-bulk-items") {
                 void saveBulkItems(actionEl);
+                return;
+            }
+            if (insideContractor && action === "download-material-template") {
+                void downloadMaterialTemplate(actionEl);
+                return;
+            }
+            if (insideContractor && action === "import-material-excel") {
+                void importMaterialExcel(actionEl);
                 return;
             }
             if (action === "delete-activity") {
@@ -3818,6 +4398,10 @@
                     id: Number(actionEl.dataset.itemId || 0),
                     code: actionEl.dataset.itemCode || "",
                     label: actionEl.dataset.itemLabel || "",
+                    category: actionEl.dataset.itemCategory || "",
+                    main_group: actionEl.dataset.itemMainGroup || "",
+                    subgroup: actionEl.dataset.itemSubgroup || "",
+                    unit: actionEl.dataset.itemUnit || "",
                     sort_order: Number(actionEl.dataset.itemSortOrder || 0),
                     is_active: String(actionEl.dataset.itemIsActive || "") === "1",
                 });
@@ -3852,6 +4436,7 @@
                     activity_type_code: actionEl.dataset.activityTypeCode || "",
                     floor: actionEl.dataset.floor || "",
                     wbs_code: actionEl.dataset.wbsCode || "",
+                    work_package: actionEl.dataset.workPackage || "",
                     default_quantity: actionEl.dataset.defaultQuantity || "",
                     default_location: actionEl.dataset.defaultLocation || "",
                     default_unit: actionEl.dataset.defaultUnit || "",
@@ -3902,6 +4487,11 @@
             }
             const contractorRoot = getContractorRoot();
             if (!(contractorRoot instanceof HTMLElement) || !contractorRoot.contains(target)) return;
+            if (target.matches("[data-material-single-field='category'], [data-material-single-field='main_group']")) {
+                const scope = target.closest("[data-material-single-form]");
+                updateMaterialSingleDatalists(scope instanceof HTMLElement ? scope : null);
+                return;
+            }
             if (!target.matches("[data-contractor-catalog-search]")) return;
 
             const nextValue = target instanceof HTMLInputElement ? target.value : "";
@@ -3935,6 +4525,13 @@
             }
             const root = getActivityRoot();
             if (!(root instanceof HTMLElement) || !root.contains(target)) return;
+
+            if (target.matches("[data-activity-select-filtered]")) {
+                if (target instanceof HTMLInputElement && toggleFilteredActivitySelection(target.checked)) {
+                    renderActivityCatalog();
+                }
+                return;
+            }
 
             const rowSelect = target.dataset?.activityRowSelect;
             if (rowSelect) {

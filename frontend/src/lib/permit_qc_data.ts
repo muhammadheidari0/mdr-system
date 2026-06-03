@@ -9,14 +9,18 @@ export interface PermitQcListQuery {
   status_code?: string;
   project_code?: string;
   discipline_code?: string;
+  topic_code?: string;
+  work_package?: string;
+  organization_contract_id?: string | number;
   permit_no?: string;
+  q?: string;
   date_from?: string;
   date_to?: string;
 }
 
 export interface PermitQcDataBridge {
   requestJson(url: string, init: RequestInit | undefined, deps: PermitQcHttpDeps): Promise<unknown>;
-  catalog(moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  catalog(moduleKey: string, query: Record<string, unknown> | undefined, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   list(query: PermitQcListQuery, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   create(payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   get(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
@@ -25,6 +29,7 @@ export interface PermitQcDataBridge {
   resubmit(permitId: number, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   cancel(permitId: number, note: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   review(permitId: number, payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  previewPrint(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<{ html: string; fileName: string }>;
   listAttachments(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   uploadAttachment(
     permitId: number,
@@ -39,6 +44,9 @@ export interface PermitQcDataBridge {
     deps: PermitQcHttpDeps
   ): Promise<Record<string, unknown>>;
   timeline(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  assignmentPreview(query: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  topics(deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  upsertTopic(payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   templates(deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   upsertTemplate(payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   upsertTemplateStation(
@@ -51,6 +59,10 @@ export interface PermitQcDataBridge {
     payload: Record<string, unknown>,
     deps: PermitQcHttpDeps
   ): Promise<Record<string, unknown>>;
+  controlItems(deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  upsertControlItem(payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  templateAssignments(deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  upsertTemplateAssignment(payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   activateTemplate(
     templateId: number,
     payload: Record<string, unknown>,
@@ -109,9 +121,23 @@ async function requestJson(
   return parseJsonSafe(response);
 }
 
-async function catalog(moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>> {
+async function requestText(url: string, init: RequestInit | undefined, deps: PermitQcHttpDeps): Promise<string> {
+  const response = await deps.fetch(url, init);
+  if (!response.ok) {
+    const body = asRecord(await parseJsonSafe(response.clone()));
+    const detail = String(body.detail || body.message || "").trim();
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
+  return response.text();
+}
+
+async function catalog(
+  moduleKey: string,
+  query: Record<string, unknown> | undefined,
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
   return asRecord(
-    await requestJson(`/api/v1/permit-qc/catalog${toQuery({ module_key: moduleKey })}`, undefined, deps)
+    await requestJson(`/api/v1/permit-qc/catalog${toQuery({ module_key: moduleKey, ...(query || {}) })}`, undefined, deps)
   );
 }
 
@@ -204,6 +230,23 @@ async function review(
   );
 }
 
+async function previewPrint(
+  permitId: number,
+  moduleKey: string,
+  deps: PermitQcHttpDeps
+): Promise<{ html: string; fileName: string }> {
+  const id = Math.max(0, Number(permitId) || 0);
+  const module = String(moduleKey || "contractor").trim() || "contractor";
+  return {
+    html: await requestText(
+      `/api/v1/permit-qc/${id}/print-preview${toQuery({ module_key: module })}`,
+      undefined,
+      deps
+    ),
+    fileName: `Permit_QC_${id}.html`,
+  };
+}
+
 async function listAttachments(
   permitId: number,
   moduleKey: string,
@@ -270,8 +313,36 @@ async function timeline(
   );
 }
 
+async function assignmentPreview(
+  query: Record<string, unknown>,
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson(`/api/v1/permit-qc/assignment-preview${toQuery(query)}`, undefined, deps));
+}
+
 async function templates(deps: PermitQcHttpDeps): Promise<Record<string, unknown>> {
   return asRecord(await requestJson("/api/v1/permit-qc/templates", undefined, deps));
+}
+
+async function topics(deps: PermitQcHttpDeps): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson("/api/v1/permit-qc/topics", undefined, deps));
+}
+
+async function upsertTopic(
+  payload: Record<string, unknown>,
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(
+    await requestJson(
+      "/api/v1/permit-qc/topics/upsert",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
 }
 
 async function upsertTemplate(
@@ -329,6 +400,48 @@ async function upsertTemplateCheck(
   );
 }
 
+async function controlItems(deps: PermitQcHttpDeps): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson("/api/v1/permit-qc/control-items", undefined, deps));
+}
+
+async function upsertControlItem(
+  payload: Record<string, unknown>,
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(
+    await requestJson(
+      "/api/v1/permit-qc/control-items/upsert",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
+}
+
+async function templateAssignments(deps: PermitQcHttpDeps): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson("/api/v1/permit-qc/template-assignments", undefined, deps));
+}
+
+async function upsertTemplateAssignment(
+  payload: Record<string, unknown>,
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(
+    await requestJson(
+      "/api/v1/permit-qc/template-assignments/upsert",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
+}
+
 async function activateTemplate(
   templateId: number,
   payload: Record<string, unknown>,
@@ -360,14 +473,22 @@ export function createPermitQcDataBridge(): PermitQcDataBridge {
     resubmit,
     cancel,
     review,
+    previewPrint,
     listAttachments,
     uploadAttachment,
     deleteAttachment,
     timeline,
+    assignmentPreview,
+    topics,
+    upsertTopic,
     templates,
     upsertTemplate,
     upsertTemplateStation,
     upsertTemplateCheck,
+    controlItems,
+    upsertControlItem,
+    templateAssignments,
+    upsertTemplateAssignment,
     activateTemplate,
   };
 }

@@ -1,7 +1,68 @@
-// @ts-nocheck
+﻿// @ts-nocheck
 import { createPermitQcDataBridge } from "./permit_qc_data";
+import { renderPermitAttachments } from "./permit_qc_attachments_ui";
+import {
+  applyPermitScopeOption as applyPermitScopeOptionFlow,
+  moduleCatalogScope as moduleCatalogScopeFlow,
+  selectedPermitScopeOption as selectedPermitScopeOptionFlow,
+  type ApplyPermitScopeOptions,
+} from "./permit_qc_create_flow";
+import {
+  resolveProjectSelection,
+  resolveScopeAssignmentSelection,
+  resolveTemplateSelection,
+  resolveWorkPackageSelection,
+} from "./permit_qc_create_controls";
+import { savePermitFormAction } from "./permit_qc_create_actions";
+import { previewAssignmentAction } from "./permit_qc_create_preview";
+import { buildPermitFormPayload } from "./permit_qc_create_payload";
 import { createPermitQcFormBridge } from "./permit_qc_form";
+import {
+  renderCheckDrawerCatalogList,
+  renderCheckDrawerSelection,
+  renderCheckDrawerSubtitle,
+  renderCheckDrawerTitle,
+} from "./permit_qc_check_drawer";
+import { ensureModuleState } from "./permit_qc_module_state";
+import { collectStationReviewChecks } from "./permit_qc_review_checks";
 import { createPermitQcStateBridge } from "./permit_qc_state";
+import { TEMPLATE_STATE } from "./permit_qc_template_state";
+import {
+  buildPermitListQuery,
+  populatePermitCatalogFilters,
+  updatePermitListMeta,
+  updatePermitQuickStats,
+} from "./permit_qc_shell_list";
+import { permitModuleShellText, renderPermitModuleShellHtml } from "./permit_qc_shell_render";
+import { renderCheckDrawerShellHtml, renderTemplateEditorDrawerHtml, renderTopicDrawerHtml } from "./permit_qc_settings_drawers";
+import {
+  handleActivateTemplateSettings,
+  handleSaveAssignmentSettings,
+  handleSaveCheckSettings,
+  handleSaveControlItemSettings,
+  handleSaveStationSettings,
+  handleSaveTemplateSettings,
+  handleSaveTopicCategorySettings,
+  handleSaveTopicSettings,
+} from "./permit_qc_settings_form_actions";
+import {
+  handleAddDrawerControlItemSettings,
+  handleQuickCreateDrawerControlItemSettings,
+} from "./permit_qc_settings_check_actions";
+import {
+  handleDeactivateCheckSettings,
+  handleDeactivateControlItemSettings,
+  handleDeactivateStationSettings,
+  handleToggleTemplateRowActiveSettings,
+} from "./permit_qc_settings_mutation_actions";
+import { handlePreviewTemplateAssignmentSettings } from "./permit_qc_settings_preview_actions";
+import { renderPermitControlItemTable, renderPermitStationTable, renderPermitTemplateTable } from "./permit_qc_settings_table";
+import {
+  renderStationManagerCheckTable,
+  renderStationManagerStationTable,
+  stationManagerCheckSummary,
+  stationManagerTemplateSummary,
+} from "./permit_qc_station_manager";
 
 export interface PermitQcUiDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -20,18 +81,9 @@ const dataBridge = createPermitQcDataBridge();
 const formBridge = createPermitQcFormBridge();
 const stateBridge = createPermitQcStateBridge();
 
-const MODULE_STATE: Record<string, Record<string, unknown>> = {};
-const TEMPLATE_STATE: {
-  rows: Record<string, unknown>[];
-  selectedTemplateId: number;
-  selectedStationId: number;
-} = {
-  rows: [],
-  selectedTemplateId: 0,
-  selectedStationId: 0,
-};
 let actionsBound = false;
 let templateSettingsBound = false;
+const permitFilterTimers: Record<string, number> = {};
 
 function normalize(value: unknown): string {
   return String(value ?? "").trim().toLowerCase();
@@ -43,6 +95,14 @@ function upper(value: unknown): string {
 
 function keyOf(moduleKey: string): string {
   return normalize(moduleKey);
+}
+
+function isContractorModule(moduleKey: string): boolean {
+  return keyOf(moduleKey) === "contractor";
+}
+
+function isConsultantModule(moduleKey: string): boolean {
+  return keyOf(moduleKey) === "consultant";
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -94,17 +154,1459 @@ function setInputValue(id: string, value: unknown): void {
   }
 }
 
-function ensureState(moduleKey: string): Record<string, unknown> {
+function renderTemplateSettingsPreviewHost(
+  host: HTMLElement | null,
+  result: { valid: boolean; hasResult: boolean; html: string }
+): void {
+  if (!(host instanceof HTMLElement)) return;
+  host.className = result.hasResult ? "permit-qc-rule-preview" : "permit-qc-empty";
+  if (!result.valid) host.classList.remove("permit-qc-rule-preview");
+  host.innerHTML = result.html;
+}
+
+function createTemplateSettingsActionDeps(runtimeFetch: typeof fetch) {
+  return { dataBridge, http: { fetch: runtimeFetch } };
+}
+
+function resetTemplateSettingsFilters(): void {
+  [
+    "pqc-template-search",
+    "pqc-template-filter-topic-category",
+    "pqc-template-filter-topic",
+    "pqc-template-filter-project",
+    "pqc-template-filter-discipline",
+    "pqc-template-filter-contractor-org-id",
+    "pqc-template-filter-contract-id",
+    "pqc-template-filter-work-package",
+    "pqc-template-filter-status",
+    "pqc-template-filter-priority",
+  ].forEach((id) => setInputValue(id, ""));
+  TEMPLATE_STATE.templateSearch = "";
+  TEMPLATE_STATE.templateCategoryFilter = "";
+  TEMPLATE_STATE.templateTopicFilter = "";
+  TEMPLATE_STATE.templateProjectFilter = "";
+  TEMPLATE_STATE.templateDisciplineFilter = "";
+  TEMPLATE_STATE.templateContractorFilter = "";
+  TEMPLATE_STATE.templateContractFilter = "";
+  TEMPLATE_STATE.templateWorkPackageFilter = "";
+  TEMPLATE_STATE.templateStatusFilter = "";
+  TEMPLATE_STATE.templatePriorityFilter = "";
+}
+
+function handleTemplateSettingsSelectionClick(event: Event): boolean {
+  const selectTopicEl = event?.target?.closest?.("[data-pqc-topic-select]");
+  if (selectTopicEl) {
+    event.preventDefault();
+    fillTopicForm(Number(selectTopicEl.getAttribute("data-pqc-topic-select") || 0));
+    TEMPLATE_STATE.topicDrawerMode = "topic";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+
+  const selectTopicCategoryEl = event?.target?.closest?.("[data-pqc-topic-category-pick]");
+  if (selectTopicCategoryEl) {
+    event.preventDefault();
+    const categoryCode = String(selectTopicCategoryEl.getAttribute("data-pqc-topic-category-pick") || "").trim();
+    clearTopicForm();
+    setInputValue("pqc-topic-category-select", categoryCode);
+    setInputValue("pqc-topic-category-code", categoryCode);
+    setInputValue("pqc-topic-category-label", categoryLabelByCode(TEMPLATE_STATE.topics, categoryCode));
+    TEMPLATE_STATE.topicDrawerMode = "topic";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+
+  const selectControlItemEl = event?.target?.closest?.("[data-pqc-control-item-select]");
+  if (selectControlItemEl) {
+    event.preventDefault();
+    fillControlItemForm(Number(selectControlItemEl.getAttribute("data-pqc-control-item-select") || 0));
+    setControlItemEditorOpen(true);
+    return true;
+  }
+
+  const selectAssignmentEl = event?.target?.closest?.("[data-pqc-assignment-select]");
+  if (selectAssignmentEl) {
+    event.preventDefault();
+    fillAssignmentForm(Number(selectAssignmentEl.getAttribute("data-pqc-assignment-select") || 0));
+    return true;
+  }
+
+  const selectTemplateAssignmentEl = event?.target?.closest?.("[data-pqc-template-assignment-select]");
+  if (selectTemplateAssignmentEl) {
+    event.preventDefault();
+    fillTemplateDrawerAssignmentForm(Number(selectTemplateAssignmentEl.getAttribute("data-pqc-template-assignment-select") || 0));
+    return true;
+  }
+
+  const selectTemplateEl = event?.target?.closest?.("[data-pqc-template-select]");
+  if (selectTemplateEl) {
+    event.preventDefault();
+    const templateId = Number(selectTemplateEl.getAttribute("data-pqc-template-select") || 0);
+    if (templateId > 0) {
+      fillTemplateForm(templateId);
+      renderTemplateSettingsViews();
+      syncWizardUi();
+    }
+    return true;
+  }
+
+  const selectStationEl = event?.target?.closest?.("[data-pqc-template-station-select]");
+  if (selectStationEl) {
+    event.preventDefault();
+    const stationId = Number(selectStationEl.getAttribute("data-pqc-template-station-select") || 0);
+    const templateId = Number(selectStationEl.getAttribute("data-pqc-template-id") || 0);
+    if (templateId > 0 && stationId > 0) {
+      fillTemplateForm(templateId);
+      fillStationForm(templateId, stationId);
+      setStationEditorOpen(true);
+      renderTemplateSettingsViews();
+    }
+    return true;
+  }
+
+  return false;
+}
+
+async function handleTemplateSettingsNavigationAction(
+  action: string,
+  actionEl: HTMLElement,
+  settingsActionDeps: ReturnType<typeof createTemplateSettingsActionDeps>
+): Promise<boolean> {
+  if (action === "clear-template-filters") {
+    resetTemplateSettingsFilters();
+    populateTemplateSettingsControls();
+    renderTemplateMaster();
+    return true;
+  }
+  if (action === "view-template" || action === "edit-template-row") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || 0);
+    if (templateId > 0) {
+      fillTemplateForm(templateId);
+      renderTemplateSettingsViews();
+      setTemplateDrawerOpen(true);
+    }
+    return true;
+  }
+  if (action === "copy-template") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || 0);
+    const template = findTemplateRow(templateId);
+    if (!template) return true;
+    fillTemplateForm(templateId);
+    setInputValue("pqc-template-id", "");
+    setInputValue("pqc-template-code", "");
+    setInputValue("pqc-template-name", `${String(template.name || template.code || "Template")} - Ú©Ù¾ÛŒ`);
+    setBoolChecked("pqc-template-default", false);
+    clearTemplateAssignmentForm();
+    setTemplateDrawerOpen(true);
+    return true;
+  }
+  if (action === "open-template-assignment-row") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || 0);
+    if (templateId > 0) {
+      fillTemplateForm(templateId);
+      clearTemplateAssignmentForm();
+      renderTemplateSettingsViews();
+      setTemplateDrawerOpen(true);
+    }
+    return true;
+  }
+  if (action === "open-template-stations") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || 0);
+    if (templateId > 0) {
+      fillTemplateForm(templateId);
+      TEMPLATE_STATE.stationTemplateFilter = String(templateId);
+      setInputValue("pqc-station-template-filter", templateId);
+      TEMPLATE_STATE.wizardStep = "stations";
+      renderTemplateSettingsViews();
+      clearStationForm();
+      const template = findTemplateRow(templateId);
+      TEMPLATE_STATE.selectedStationId = Number(asRows(template?.stations)[0]?.id || 0);
+      clearStationCheckForm(selectedStationForChecks());
+      setStationEditorOpen(true);
+      syncWizardUi();
+      getElement("pqc-station-list")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    return true;
+  }
+  if (action === "toggle-template-active-row") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || 0);
+    const template = findTemplateRow(templateId);
+    if (templateId > 0 && template) {
+      await handleToggleTemplateRowActiveSettings({
+        actionDeps: settingsActionDeps,
+        templateId,
+        isActive: template.is_active === false,
+        isDefault: Boolean(template.is_default),
+      });
+      await loadTemplates();
+    }
+    return true;
+  }
+  if (action === "open-permit-settings") {
+    TEMPLATE_STATE.stationTemplateFilter = "";
+    setInputValue("pqc-station-template-filter", "");
+    TEMPLATE_STATE.wizardStep = "stations";
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    return true;
+  }
+  if (action === "open-check-drawer") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || 0);
+    if (templateId > 0 && stationId > 0) {
+      fillTemplateForm(templateId);
+      fillStationForm(templateId, stationId);
+      renderTemplateSettingsViews();
+      setStationEditorOpen(true);
+    }
+    return true;
+  }
+  if (action === "close-check-drawer") {
+    closeCheckDrawer();
+    return true;
+  }
+  if (action === "open-template-drawer") {
+    if (TEMPLATE_STATE.selectedTemplateId) fillTemplateForm(TEMPLATE_STATE.selectedTemplateId);
+    setTemplateDrawerOpen(true);
+    return true;
+  }
+  if (action === "close-template-drawer") {
+    setTemplateDrawerOpen(false);
+    return true;
+  }
+  if (action === "open-topic-drawer") {
+    TEMPLATE_STATE.topicDrawerMode = "category";
+    clearTopicCategoryForm();
+    renderTopicCategoryList();
+    renderTopicList();
+    setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "close-topic-drawer") {
+    setTopicDrawerOpen(false);
+    return true;
+  }
+  if (action === "new-topic") {
+    clearTopicForm();
+    TEMPLATE_STATE.topicDrawerMode = "topic";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "new-topic-category") {
+    clearTopicCategoryForm();
+    TEMPLATE_STATE.topicDrawerMode = "category";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "switch-topic-drawer-mode") {
+    TEMPLATE_STATE.topicDrawerMode = normalize(actionEl.getAttribute("data-pqc-topic-mode")) || "category";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "switch-check-drawer-mode") {
+    TEMPLATE_STATE.checkDrawerMode = normalize(actionEl.getAttribute("data-pqc-check-drawer-mode")) || "catalog";
+    renderCheckDrawer();
+    return true;
+  }
+  if (action === "select-drawer-control-item") {
+    const itemId = Number(actionEl.getAttribute("data-pqc-control-item-id") || 0);
+    const item = findControlItemRow(itemId);
+    if (!item) return true;
+    TEMPLATE_STATE.checkDrawerControlItemId = itemId;
+    setInputValue("pqc-check-control-item-id", itemId || "");
+    setInputValue("pqc-check-code", item.code || "");
+    setInputValue("pqc-check-label", item.label || "");
+    setInputValue("pqc-check-type", item.check_type || "BOOLEAN");
+    setInputValue("pqc-check-sort", nextStationCheckSort(selectedCheckDrawerStation()));
+    setBoolChecked("pqc-check-required", Boolean(item.is_required));
+    setBoolChecked("pqc-check-active", true);
+    renderCheckDrawerCatalog();
+    return true;
+  }
+  if (action === "refresh") {
+    await loadTemplates();
+    return true;
+  }
+  if (action === "switch-wizard-step") {
+    TEMPLATE_STATE.wizardStep = normalize(actionEl.getAttribute("data-pqc-template-step")) || "template";
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    return true;
+  }
+  if (action === "toggle-advanced") {
+    TEMPLATE_STATE.advanced = !TEMPLATE_STATE.advanced;
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    return true;
+  }
+  if (action === "new-template") {
+    clearTemplateForm();
+    renderTemplateSettingsViews();
+    TEMPLATE_STATE.wizardStep = "template";
+    setTemplateDrawerOpen(true);
+    syncWizardUi();
+    return true;
+  }
+  if (action === "new-template-assignment") {
+    if (!TEMPLATE_STATE.selectedTemplateId && !inputValue("pqc-template-id")) {
+      notifyTemplateSettings("Ø§Ø¨ØªØ¯Ø§ Template Ø±Ø§ Ø°Ø®ÛŒØ±Ù‡ Ú©Ù†ÛŒØ¯ØŒ Ø¨Ø¹Ø¯ Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯ Ø¢Ù† Ø±Ø§ ØªØ¹Ø±ÛŒÙ Ú©Ù†ÛŒØ¯.", "warning");
+      return true;
+    }
+    clearTemplateAssignmentForm();
+    return true;
+  }
+  if (action === "reset-template-form") {
+    if (TEMPLATE_STATE.selectedTemplateId) fillTemplateForm(TEMPLATE_STATE.selectedTemplateId);
+    else clearTemplateForm();
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    return true;
+  }
+  if (action === "new-station") {
+    if (!TEMPLATE_STATE.selectedTemplateId) {
+      notifyTemplateSettings("Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Template Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.", "warning");
+      return true;
+    }
+    clearStationForm();
+    setStationEditorOpen(true);
+    return true;
+  }
+  if (action === "select-station-checks") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || 0);
+    if (templateId > 0 && stationId > 0) {
+      fillTemplateForm(templateId);
+      fillStationForm(templateId, stationId);
+      renderStationManagerDrawer();
+      syncWizardUi();
+    }
+    return true;
+  }
+  if (action === "edit-station") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || 0);
+    if (templateId > 0 && stationId > 0) {
+      fillTemplateForm(templateId);
+      fillStationForm(templateId, stationId);
+      renderTemplateSettingsViews();
+      setStationEditorOpen(true);
+    }
+    return true;
+  }
+  if (action === "new-station-check") {
+    const station = selectedStationForChecks();
+    if (!station) {
+      notifyTemplateSettings("Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.", "warning");
+      return true;
+    }
+    clearStationCheckForm(station);
+    renderStationManagerDrawer();
+    return true;
+  }
+  if (action === "edit-station-check") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || TEMPLATE_STATE.selectedStationId || 0);
+    const checkId = Number(actionEl.getAttribute("data-pqc-template-check-id") || 0);
+    fillStationCheckForm(templateId, stationId, checkId);
+    renderStationManagerDrawer();
+    return true;
+  }
+  if (action === "cancel-station-edit") {
+    setStationEditorOpen(false);
+    return true;
+  }
+  if (action === "new-control-item") {
+    clearControlItemForm();
+    setControlItemEditorOpen(true);
+    return true;
+  }
+  if (action === "cancel-control-item-edit") {
+    setControlItemEditorOpen(false);
+    return true;
+  }
+  return false;
+}
+
+async function handleTemplateSettingsPersistenceAction(
+  action: string,
+  actionEl: HTMLElement,
+  settingsActionDeps: ReturnType<typeof createTemplateSettingsActionDeps>
+): Promise<boolean> {
+  if (action === "add-drawer-control-item") {
+    const station = selectedCheckDrawerStation();
+    const item = findControlItemRow(Number(TEMPLATE_STATE.checkDrawerControlItemId || 0));
+    const templateId = Number(TEMPLATE_STATE.checkDrawerTemplateId || 0);
+    const stationId = Number(TEMPLATE_STATE.checkDrawerStationId || 0);
+    if (!station || !item || templateId <= 0 || stationId <= 0) return true;
+    const savedCheckCode = await handleAddDrawerControlItemSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      stationId,
+      controlItemId: Number(item.id || 0),
+      checkCode: String(item.code || ""),
+      checkLabel: String(item.label || ""),
+      checkType: String(item.check_type || "BOOLEAN"),
+      isRequired: Boolean(item.is_required),
+      sortOrder: nextStationCheckSort(station),
+      duplicateExists: stationHasControlItem(station, item),
+      notify: notifyTemplateSettings,
+    });
+    if (!savedCheckCode) {
+      renderCheckDrawerCatalog();
+      return true;
+    }
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    TEMPLATE_STATE.lastAddedCheckKey = `${stationId}:${String(savedCheckCode)}`;
+    await loadTemplates();
+    return true;
+  }
+  if (action === "quick-create-control-item") {
+    const station = selectedCheckDrawerStation();
+    const templateId = Number(TEMPLATE_STATE.checkDrawerTemplateId || 0);
+    const stationId = Number(TEMPLATE_STATE.checkDrawerStationId || 0);
+    const label = inputValue("pqc-check-drawer-quick-label");
+    if (!station || templateId <= 0 || stationId <= 0) return true;
+    if (!label) {
+      notifyTemplateSettings("Ø¹Ù†ÙˆØ§Ù† Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ Ø§Ù„Ø²Ø§Ù…ÛŒ Ø§Ø³Øª.", "error");
+      return true;
+    }
+    const checkType = inputValue("pqc-check-drawer-quick-type") || "BOOLEAN";
+    const code = inputValue("pqc-check-drawer-quick-code") || generatedControlItemCode(station, label);
+    const createdCheck = await handleQuickCreateDrawerControlItemSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      stationId,
+      code,
+      label,
+      description: "",
+      topicCode: inputValue("pqc-check-drawer-quick-topic") || String(station.topic_code || ""),
+      checkType,
+      isRequired: boolChecked("pqc-check-drawer-quick-required"),
+      catalogSortOrder: TEMPLATE_STATE.controlItems.length + 1,
+      checkSortOrder: nextStationCheckSort(station),
+      duplicateExists: stationHasCheckDuplicate(station, label, code, 0),
+      notify: notifyTemplateSettings,
+    });
+    if (!createdCheck) return true;
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    TEMPLATE_STATE.checkDrawerControlItemId = createdCheck.controlItemId;
+    TEMPLATE_STATE.lastAddedCheckKey = `${stationId}:${String(createdCheck.checkCode)}`;
+    setInputValue("pqc-check-drawer-quick-label", "");
+    setInputValue("pqc-check-drawer-quick-code", "");
+    await loadTemplates();
+    return true;
+  }
+  if (action === "deactivate-check") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || 0);
+    const checkId = Number(actionEl.getAttribute("data-pqc-template-check-id") || 0);
+    const check = findCheckRow(templateId, stationId, checkId);
+    if (!check) return true;
+    if (!window.confirm("Ø§ÛŒÙ† Ø¢ÛŒØªÙ… Ø§Ø² Ú†Ú©â€ŒÙ„ÛŒØ³Øª Ø§ÛŒÙ† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ ØºÛŒØ±ÙØ¹Ø§Ù„ Ù…ÛŒâ€ŒØ´ÙˆØ¯ØŒ Ø§Ù…Ø§ Ø³Ø§Ø¨Ù‚Ù‡ Ø¢Ù† Ø­ÙØ¸ Ø®ÙˆØ§Ù‡Ø¯ Ø´Ø¯. Ø§Ø¯Ø§Ù…Ù‡ Ù…ÛŒâ€ŒØ¯Ù‡ÛŒØ¯ØŸ")) return true;
+    await handleDeactivateCheckSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      stationId,
+      checkId,
+      check,
+    });
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    await loadTemplates();
+    renderStationManagerDrawer();
+    notifyTemplateSettings("Ø¢ÛŒØªÙ… Ø§Ø² Template ØºÛŒØ±ÙØ¹Ø§Ù„ Ø´Ø¯.", "success");
+    return true;
+  }
+  if (action === "save-template") {
+    const templateId = await handleSaveTemplateSettings({
+      actionDeps: settingsActionDeps,
+      idValue: Number(inputValue("pqc-template-id") || 0),
+      code: inputValue("pqc-template-code"),
+      name: inputValue("pqc-template-name"),
+      description: inputValue("pqc-template-description"),
+      topicCategory: inputValue("pqc-template-topic-category"),
+      topicCode: inputValue("pqc-template-topic"),
+      isActive: boolChecked("pqc-template-active"),
+      isDefault: boolChecked("pqc-template-default"),
+      selectedTemplateId: TEMPLATE_STATE.selectedTemplateId,
+      notify: notifyTemplateSettings,
+    });
+    if (!templateId) return true;
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    await loadTemplates();
+    setTemplateDrawerOpen(true);
+    return true;
+  }
+  if (action === "save-topic-category") {
+    const categoryLabel = inputValue("pqc-topic-category-title");
+    const existingCategory = topicCategories(TEMPLATE_STATE.topics).find((row) => {
+      const rowLabel = normalize(row.label || row.category_label);
+      return Boolean(rowLabel && rowLabel === normalize(categoryLabel));
+    });
+    const categoryCode = inputValue("pqc-topic-category-code-only") || generatedTopicCategoryCode(categoryLabel);
+    const categoryResult = await handleSaveTopicCategorySettings({
+      actionDeps: settingsActionDeps,
+      categoryLabel,
+      existingCategoryCode: existingCategory?.code ? String(existingCategory.code) : "",
+      existingCategoryLabel: topicCategoryLabel(existingCategory),
+      categoryCode,
+      generatedCode: generatedTopicCode(categoryLabel, categoryCode),
+      isActive: boolChecked("pqc-topic-category-active"),
+      notify: notifyTemplateSettings,
+    });
+    if (categoryResult.mode === "invalid") return true;
+    if (categoryResult.mode === "created") await loadTemplates();
+    clearTopicCategoryForm();
+    setInputValue("pqc-topic-category-select", categoryResult.categoryCode);
+    setInputValue("pqc-topic-category-code", categoryResult.categoryCode);
+    setInputValue("pqc-topic-category-label", categoryResult.categoryLabel);
+    TEMPLATE_STATE.topicDrawerMode = "topic";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "save-topic") {
+    const selectedCategoryCode = inputValue("pqc-topic-category-select");
+    const categoryCode = inputValue("pqc-topic-category-code") || selectedCategoryCode;
+    const categoryLabel = categoryLabelByCode(TEMPLATE_STATE.topics, categoryCode) || inputValue("pqc-topic-category-label");
+    const topicLabelValue = inputValue("pqc-topic-label");
+    const topicSaved = await handleSaveTopicSettings({
+      actionDeps: settingsActionDeps,
+      idValue: Number(inputValue("pqc-topic-id") || 0),
+      categoryCode,
+      categoryLabel,
+      code: inputValue("pqc-topic-code") || generatedTopicCode(topicLabelValue, categoryCode),
+      label: topicLabelValue,
+      description: inputValue("pqc-topic-description"),
+      sortOrder: Number(inputValue("pqc-topic-sort") || 0),
+      isActive: boolChecked("pqc-topic-active"),
+      notify: notifyTemplateSettings,
+    });
+    if (!topicSaved) return true;
+    await loadTemplates();
+    renderTopicCategoryList();
+    clearTopicForm();
+    TEMPLATE_STATE.topicDrawerMode = "topic";
+    setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "save-control-item") {
+    const controlSaved = await handleSaveControlItemSettings({
+      actionDeps: settingsActionDeps,
+      idValue: Number(inputValue("pqc-control-item-id") || 0),
+      code: inputValue("pqc-control-item-code") || generatedCatalogControlItemCode(inputValue("pqc-control-item-label")),
+      label: inputValue("pqc-control-item-label"),
+      description: inputValue("pqc-control-item-description"),
+      topicCode: inputValue("pqc-control-item-topic"),
+      checkType: inputValue("pqc-control-item-type"),
+      isRequired: boolChecked("pqc-control-item-required"),
+      isActive: boolChecked("pqc-control-item-active"),
+      sortOrder: Number(inputValue("pqc-control-item-sort") || 0),
+      notify: notifyTemplateSettings,
+    });
+    if (!controlSaved) return true;
+    setControlItemEditorOpen(false);
+    await loadTemplates();
+    return true;
+  }
+  if (action === "deactivate-control-item") {
+    const itemId = Number(actionEl.getAttribute("data-pqc-control-item-id") || 0);
+    const item = findControlItemRow(itemId);
+    if (!item) return true;
+    if (!window.confirm("Ø§ÛŒÙ† Ø¢ÛŒØªÙ… Ø¯Ø± Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ ØºÛŒØ±ÙØ¹Ø§Ù„ Ù…ÛŒâ€ŒØ´ÙˆØ¯ØŒ Ø§Ù…Ø§ Ø³Ø§Ø¨Ù‚Ù‡ Ø¢Ù† Ø­ÙØ¸ Ø®ÙˆØ§Ù‡Ø¯ Ø´Ø¯. Ø§Ø¯Ø§Ù…Ù‡ Ù…ÛŒâ€ŒØ¯Ù‡ÛŒØ¯ØŸ")) return true;
+    await handleDeactivateControlItemSettings({
+      actionDeps: settingsActionDeps,
+      itemId,
+      item,
+    });
+    await loadTemplates();
+    notifyTemplateSettings("Ø¢ÛŒØªÙ… Ú©Ø§ØªØ§Ù„ÙˆÚ¯ ØºÛŒØ±ÙØ¹Ø§Ù„ Ø´Ø¯.", "success");
+    return true;
+  }
+  if (action === "save-assignment" || action === "save-template-assignment") {
+    const isTemplateAssignment = action === "save-template-assignment";
+    const templateId = Number(
+      inputValue(isTemplateAssignment ? "pqc-template-id" : "pqc-assignment-template-id") ||
+      inputValue("pqc-template-id") ||
+      TEMPLATE_STATE.selectedTemplateId ||
+      0
+    );
+    if (isTemplateAssignment && templateId <= 0) {
+      notifyTemplateSettings("Ø§Ø¨ØªØ¯Ø§ Template Ø±Ø§ Ø°Ø®ÛŒØ±Ù‡ ÛŒØ§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.", "warning");
+      return true;
+    }
+    const prefix = isTemplateAssignment ? "pqc-template-assignment" : "pqc-assignment";
+    await handleSaveAssignmentSettings({
+      actionDeps: settingsActionDeps,
+      idValue: Number(inputValue(`${prefix}-id`) || 0),
+      templateId,
+      projectCode: inputValue(`${prefix}-project`),
+      disciplineCode: inputValue(`${prefix}-discipline`),
+      workPackage: inputValue(`${prefix}-work-package`),
+      contractorOrgId: inputValue(`${prefix}-contractor-org-id`),
+      organizationContractId: inputValue(`${prefix}-contract-id`),
+      priority: Number(inputValue(`${prefix}-priority`) || 100),
+      isActive: boolChecked(`${prefix}-active`),
+    });
+    await loadTemplates();
+    if (isTemplateAssignment) {
+      setTemplateDrawerOpen(true);
+      notifyTemplateSettings("Ø§Ù†ØªØ³Ø§Ø¨ Template Ø¨Ø§ Ù…ÙˆÙÙ‚ÛŒØª Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯.", "success");
+    }
+    return true;
+  }
+  if (action === "preview-rule" || action === "preview-template-assignment") {
+    const isTemplateAssignment = action === "preview-template-assignment";
+    const host = getElement(isTemplateAssignment ? "pqc-template-assignment-preview" : "pqc-rule-preview");
+    const prefix = isTemplateAssignment ? "pqc-template-assignment" : "pqc-assignment";
+    const templateId = Number(
+      inputValue(isTemplateAssignment ? "pqc-template-id" : "pqc-assignment-template-id") ||
+      inputValue("pqc-template-id") ||
+      TEMPLATE_STATE.selectedTemplateId ||
+      0
+    );
+    const projectCode = inputValue(`${prefix}-project`);
+    const disciplineCode = inputValue(`${prefix}-discipline`);
+    const ruleTemplate = findTemplateRow(templateId);
+    const result = await handlePreviewTemplateAssignmentSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      projectCode,
+      disciplineCode,
+      topicCode: String(ruleTemplate?.topic_code || ""),
+      topicCategoryLabel: topicCategoryLabel(topicRowByCode(TEMPLATE_STATE.topics, ruleTemplate?.topic_code)),
+      topicLabel: String(ruleTemplate?.topic_label || ruleTemplate?.topic_code || "Ù‡Ù…Ù‡"),
+      workPackage: inputValue(`${prefix}-work-package`),
+      contractId: inputValue(`${prefix}-contract-id`),
+      contractorOrgId: inputValue(`${prefix}-contractor-org-id`),
+      esc: stateBridge.esc,
+    });
+    renderTemplateSettingsPreviewHost(host, result);
+    return true;
+  }
+  if (action === "activate-template") {
+    await handleActivateTemplateSettings({
+      actionDeps: settingsActionDeps,
+      templateId: Number(inputValue("pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0),
+      isActive: boolChecked("pqc-template-active"),
+      isDefault: boolChecked("pqc-template-default"),
+    });
+    await loadTemplates();
+    return true;
+  }
+  if (action === "save-station") {
+    const templateId = Number(
+      inputValue("pqc-station-template-id") ||
+      inputValue("pqc-template-id") ||
+      TEMPLATE_STATE.selectedTemplateId ||
+      0
+    );
+    const stationLabel = inputValue("pqc-station-label");
+    const stationKey = inputValue("pqc-station-key") || generatedStationKey(stationLabel);
+    const stationId = Number(inputValue("pqc-station-id") || 0);
+    const savedStationKey = await handleSaveStationSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      stationId,
+      stationKey,
+      stationLabel,
+      isRequired: boolChecked("pqc-station-required"),
+      isActive: boolChecked("pqc-station-active"),
+      sortOrder: Number(inputValue("pqc-station-sort") || 0),
+      notify: notifyTemplateSettings,
+    });
+    if (!savedStationKey) return true;
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    await loadTemplates();
+    const refreshedTemplate = findTemplateRow(templateId);
+    const savedStation = asRows(refreshedTemplate?.stations).find((station) => upper(station.station_key) === upper(savedStationKey));
+    if (savedStation) TEMPLATE_STATE.selectedStationId = Number(savedStation.id || 0);
+    renderStationManagerDrawer();
+    return true;
+  }
+  if (action === "deactivate-station") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || 0);
+    const station = findStationRow(templateId, stationId);
+    if (!station) return true;
+    if (!window.confirm("Ø§ÛŒÙ† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø§Ø² Template ØºÛŒØ±ÙØ¹Ø§Ù„ Ù…ÛŒâ€ŒØ´ÙˆØ¯ØŒ Ø§Ù…Ø§ Ø³Ø§Ø¨Ù‚Ù‡ Ø¢Ù† Ø­ÙØ¸ Ø®ÙˆØ§Ù‡Ø¯ Ø´Ø¯. Ø§Ø¯Ø§Ù…Ù‡ Ù…ÛŒâ€ŒØ¯Ù‡ÛŒØ¯ØŸ")) return true;
+    await handleDeactivateStationSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      stationId,
+      station,
+    });
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    await loadTemplates();
+    renderStationManagerDrawer();
+    notifyTemplateSettings("Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ ØºÛŒØ±ÙØ¹Ø§Ù„ Ø´Ø¯.", "success");
+    return true;
+  }
+  if (action === "save-check") {
+    const templateId = Number(
+      inputValue("pqc-check-template-id") ||
+      inputValue("pqc-template-id") ||
+      TEMPLATE_STATE.selectedTemplateId ||
+      0
+    );
+    const stationId = Number(inputValue("pqc-check-station-id") || TEMPLATE_STATE.selectedStationId || 0);
+    const station = findStationRow(templateId, stationId);
+    const checkLabel = inputValue("pqc-check-label");
+    const checkId = Number(inputValue("pqc-check-id") || 0);
+    const checkCode = inputValue("pqc-check-code") || generatedStationCheckCode(station, checkLabel);
+    const savedCheckCode = await handleSaveCheckSettings({
+      actionDeps: settingsActionDeps,
+      templateId,
+      stationId,
+      checkId,
+      checkCode,
+      checkLabel,
+      checkType: inputValue("pqc-check-type"),
+      isRequired: boolChecked("pqc-check-required"),
+      isActive: boolChecked("pqc-check-active"),
+      sortOrder: Number(inputValue("pqc-check-sort") || 0),
+      duplicateExists: stationHasCheckDuplicate(station, checkLabel, checkCode, checkId),
+      stationExists: Boolean(station),
+      notify: notifyTemplateSettings,
+    });
+    if (!savedCheckCode) return true;
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    TEMPLATE_STATE.lastAddedCheckKey = `${stationId}:${String(savedCheckCode)}`;
+    await loadTemplates();
+    clearStationCheckForm(findStationRow(templateId, stationId));
+    renderStationManagerDrawer();
+    return true;
+  }
+  return false;
+}
+
+function optionHtml(value: unknown, label: unknown, selectedValue: unknown = ""): string {
+  const rawValue = String(value ?? "").trim();
+  const selected = rawValue && rawValue === String(selectedValue ?? "").trim() ? " selected" : "";
+  return `<option value="${stateBridge.esc(rawValue)}"${selected}>${stateBridge.esc(label || rawValue || "-")}</option>`;
+}
+
+function templateLabel(row: Record<string, unknown>): string {
+  const code = String(row.code ?? "").trim();
+  const name = String(row.name ?? "").trim();
+  return [code, name].filter(Boolean).join(" - ") || String(row.id || "-");
+}
+
+function orgLabel(row: Record<string, unknown>): string {
+  const code = String(row.code ?? "").trim();
+  const name = String(row.name ?? "").trim();
+  return [code, name].filter(Boolean).join(" - ") || String(row.id || "-");
+}
+
+function contractLabel(row: Record<string, unknown>): string {
+  const org = String(row.organization_name ?? "").trim();
+  const number = String(row.contract_number ?? "").trim();
+  const subject = String(row.subject ?? "").trim();
+  const contract = [number, subject].filter(Boolean).join(" - ") || String(row.id || "-");
+  return org ? `${org} | ${contract}` : contract;
+}
+
+function permitScopeOptionLabel(row: Record<string, unknown>, topics: Record<string, unknown>[]): string {
+  const templateName = String(row.template_name ?? row.template_code ?? "").trim() || "Template";
+  const topic = topicRowByCode(topics, row.topic_code);
+  const category = topicCategoryLabel(topic);
+  const topicText = (topic ? topicLabel(topic) : String(row.topic_code || "").trim()) || "Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§";
+  const project = String(row.project_code || "").trim() || "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§";
+  const discipline = String(row.discipline_code || "").trim() || "Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§";
+  const contract = String(row.contract_number || "").trim() || "Ù‡Ù…Ù‡ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯Ù‡Ø§";
+  const workPackage = String(row.work_package || "").trim() || "Ù‡Ù…Ù‡ Ù¾Ú©ÛŒØ¬â€ŒÙ‡Ø§";
+  return `${templateName} | ${category} / ${topicText} | ${project} / ${discipline} | ${contract} | ${workPackage}`;
+}
+
+function topicLabel(row: Record<string, unknown>): string {
+  const code = String(row.code ?? "").trim();
+  const label = String(row.label ?? "").trim();
+  return label || code || String(row.id || "-");
+}
+
+function isCategorySeedTopic(row: Record<string, unknown> | null | undefined): boolean {
+  return String(row?.description ?? "").trim() === "__CATEGORY__";
+}
+
+function topicCategoryCode(row: Record<string, unknown> | null | undefined): string {
+  return upper(row?.category_code || row?.code || "GENERAL") || "GENERAL";
+}
+
+function topicCategoryLabel(row: Record<string, unknown> | null | undefined): string {
+  const code = topicCategoryCode(row);
+  const label = String(row?.category_label ?? row?.label ?? "").trim() || (code === "GENERAL" ? "Ø¹Ù…ÙˆÙ…ÛŒ" : code);
+  return label || code;
+}
+
+function topicCategories(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  const byCode = new Map<string, Record<string, unknown>>();
+  rows.forEach((row) => {
+    const code = topicCategoryCode(row);
+    if (!code || byCode.has(code)) return;
+    byCode.set(code, {
+      code,
+      label: String(row.category_label ?? "").trim() || (code === "GENERAL" ? "Ø¹Ù…ÙˆÙ…ÛŒ" : code),
+    });
+  });
+  if (!byCode.size) {
+    byCode.set("GENERAL", { code: "GENERAL", label: "Ø¹Ù…ÙˆÙ…ÛŒ" });
+  }
+  return Array.from(byCode.values()).sort((a, b) => topicCategoryLabel(a).localeCompare(topicCategoryLabel(b)));
+}
+
+function topicRowByCode(rows: Record<string, unknown>[], topicCode: unknown): Record<string, unknown> | null {
+  const code = normalize(topicCode);
+  if (!code) return null;
+  return rows.find((row) => normalize(row.code) === code) || null;
+}
+
+function categoryForTopic(rows: Record<string, unknown>[], topicCode: unknown): string {
+  const row = topicRowByCode(rows, topicCode);
+  return row ? topicCategoryCode(row) : "";
+}
+
+function categoryLabelByCode(rows: Record<string, unknown>[], categoryCode: unknown): string {
+  const code = normalize(categoryCode);
+  if (!code) return "";
+  const category = topicCategories(rows).find((row) => normalize(row.code) === code);
+  return category ? topicCategoryLabel(category) : String(categoryCode || "");
+}
+
+function filterTopicsByCategory(rows: Record<string, unknown>[], categoryCode: unknown): Record<string, unknown>[] {
+  const category = normalize(categoryCode);
+  if (!category) return rows;
+  return rows.filter((row) => normalize(topicCategoryCode(row)) === category);
+}
+
+function topicOptionsHtml(
+  rows: Record<string, unknown>[],
+  selectedTopic: unknown,
+  categoryCode: unknown,
+  placeholder = "Ù…ÙˆØ¶ÙˆØ¹"
+): string {
+  const topicRows = filterTopicsByCategory(rows, categoryCode).filter((row) => !isCategorySeedTopic(row));
+  return [
+    `<option value="">${stateBridge.esc(placeholder)}</option>`,
+    ...topicRows.map((row) => optionHtml(row.code, topicLabel(row), selectedTopic)),
+  ].join("");
+}
+
+function categoryOptionsHtml(
+  rows: Record<string, unknown>[],
+  selectedCategory: unknown,
+  placeholder = "Ø±Ø³ØªÙ‡"
+): string {
+  return [
+    `<option value="">${stateBridge.esc(placeholder)}</option>`,
+    ...topicCategories(rows).map((row) => optionHtml(row.code, topicCategoryLabel(row), selectedCategory)),
+  ].join("");
+}
+
+function withTopicCategory(row: Record<string, unknown>, topics: Record<string, unknown>[]): Record<string, unknown> {
+  const topic = topicRowByCode(topics, row.topic_code);
+  if (!topic) return row;
+  return {
+    ...row,
+    topic_category_code: topicCategoryCode(topic),
+    topic_category_label: topic.category_label || topicCategoryCode(topic),
+    topic_label: topic.label || topic.code,
+  };
+}
+
+function syncCategoryFromTopicSelect(categoryId: string, topicId: string, topics: Record<string, unknown>[]): void {
+  const topic = inputValue(topicId);
+  if (!topic) return;
+  const category = categoryForTopic(topics, topic);
+  if (category) setInputValue(categoryId, category);
+}
+
+function checkTypeLabel(value: unknown): string {
+  const type = upper(value || "BOOLEAN");
+  if (type === "BOOLEAN") return "Ø¨Ù„Ù‡/Ø®ÛŒØ±";
+  if (type === "TEXT") return "Ù…ØªÙ†";
+  if (type === "NUMBER") return "Ø¹Ø¯Ø¯";
+  if (type === "DATE") return "ØªØ§Ø±ÛŒØ®";
+  return type || "Ø¨Ù„Ù‡/Ø®ÛŒØ±";
+}
+
+function notifyTemplateSettings(message: string, tone = "info"): void {
+  const showToast = (window as any).showToast;
+  if (typeof showToast === "function") {
+    showToast(message, tone);
+  }
+}
+
+function codeToken(value: unknown, fallback: string, maxLength = 8): string {
+  const token = upper(value)
+    .replace(/[^A-Z0-9]+/g, "")
+    .slice(0, maxLength);
+  return token || fallback;
+}
+
+function generatedShortSeed(): string {
+  return Date.now().toString(36).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(-6);
+}
+
+function generatedTopicCategoryCode(label: string): string {
+  const normalizedLabel = normalize(label);
+  const existingCategory = topicCategories(TEMPLATE_STATE.topics).find((row) => {
+    const rowLabel = normalize(row.label || row.category_label);
+    return Boolean(normalizedLabel && rowLabel === normalizedLabel);
+  });
+  if (existingCategory?.code) return String(existingCategory.code);
+  const labelToken = codeToken(label, "", 8);
+  const base = labelToken ? `CAT_${labelToken}` : `CAT_${generatedShortSeed()}`;
+  const existingCodes = new Set(topicCategories(TEMPLATE_STATE.topics).map((row) => upper(row.code)));
+  if (!existingCodes.has(upper(base))) return base;
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!existingCodes.has(upper(candidate))) return candidate;
+  }
+  return `${base}_${Math.floor(Math.random() * 1000)}`;
+}
+
+function generatedTopicCode(label: string, categoryCode: string): string {
+  const categoryPart = codeToken(categoryCode, "TOPIC", 8);
+  const labelPart = codeToken(label, "", 8);
+  const base = labelPart ? `${categoryPart}_${labelPart}` : `${categoryPart}_TOPIC_${generatedShortSeed()}`;
+  const existingCodes = new Set(TEMPLATE_STATE.topics.map((row) => upper(row.code)));
+  if (!existingCodes.has(upper(base))) return base;
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!existingCodes.has(upper(candidate))) return candidate;
+  }
+  return `${base}_${Math.floor(Math.random() * 1000)}`;
+}
+
+function projectLabel(row: Record<string, unknown>): string {
+  const code = String(row.code ?? row.project_code ?? "").trim();
+  const name = String(row.name ?? row.project_name ?? "").trim();
+  return [code, name].filter(Boolean).join(" - ") || code || "-";
+}
+
+function disciplineLabel(row: Record<string, unknown>): string {
+  const code = String(row.code ?? row.discipline_code ?? "").trim();
+  const name = String(row.name ?? row.name_e ?? row.name_p ?? "").trim();
+  return [code, name].filter(Boolean).join(" - ") || code || "-";
+}
+
+function getCatalogRows(moduleKey: string, key: string): Record<string, unknown>[] {
+  const state = ensureState(moduleKey);
+  const catalog = asRecord(state.catalog);
+  return asRows(catalog[key]);
+}
+
+function selectedModuleTemplateRow(moduleKey: string): Record<string, unknown> | null {
   const key = keyOf(moduleKey);
-  if (!MODULE_STATE[key]) {
-    MODULE_STATE[key] = {
-      initialized: false,
-      actions: {},
-      selectedPermitId: 0,
-      rows: [],
+  const scopeOption = selectedPermitScopeOption(moduleKey);
+  if (scopeOption) {
+    const templateId = Number(scopeOption.template_id || 0);
+    return getCatalogRows(moduleKey, "templates").find((row) => Number(row.id || 0) === templateId) || {
+      id: templateId,
+      code: scopeOption.template_code,
+      name: scopeOption.template_name,
+      topic_code: scopeOption.topic_code,
+      station_count: scopeOption.station_count,
+      check_count: scopeOption.check_count,
     };
   }
-  return MODULE_STATE[key];
+  const templateId = Number(inputValue(`pqc-form-template-real-id-${key}`) || inputValue(`pqc-form-template-id-${key}`) || 0);
+  if (templateId <= 0) return null;
+  return getCatalogRows(moduleKey, "templates").find((row) => Number(row.id || 0) === templateId) || null;
+}
+
+function selectedPermitScopeOption(moduleKey: string): Record<string, unknown> | null {
+  return selectedPermitScopeOptionFlow(moduleKey, { inputValue, getCatalogRows });
+}
+
+function allContractRows(moduleKey: string): Record<string, unknown>[] {
+  return getCatalogRows(moduleKey, "organizations").flatMap((org) =>
+    asRows(org.contracts).map((contract) => ({
+      ...contract,
+      organization_name: org.name,
+      organization_id: org.id,
+      organization_type: org.org_type,
+    }))
+  );
+}
+
+function applyPermitScopeOption(
+  moduleKey: string,
+  option: Record<string, unknown> | null,
+  options: ApplyPermitScopeOptions = {}
+): void {
+  applyPermitScopeOptionFlow(moduleKey, option, options, {
+    inputValue,
+    setInputValue,
+    updateContractSummary,
+  });
+}
+
+type PermitFormSelectionSnapshot = {
+  project: string;
+  topic: string;
+  assignment: string;
+};
+
+function permitFormSelectionSnapshot(moduleKey: string): PermitFormSelectionSnapshot {
+  const key = keyOf(moduleKey);
+  return {
+    project: inputValue(`pqc-form-project-${key}`),
+    topic: inputValue(`pqc-form-topic-${key}`),
+    assignment:
+      inputValue(`pqc-form-template-assignment-${key}`) ||
+      inputValue(`pqc-form-template-id-${key}`),
+  };
+}
+
+function permitFormSelectionChanged(
+  before: PermitFormSelectionSnapshot,
+  after: PermitFormSelectionSnapshot
+): boolean {
+  return before.project !== after.project || before.topic !== after.topic || before.assignment !== after.assignment;
+}
+
+function populateModuleControls(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const templates = getCatalogRows(moduleKey, "templates");
+  const projects = getCatalogRows(moduleKey, "projects");
+  const disciplines = getCatalogRows(moduleKey, "disciplines");
+  const approverOrganizations = getCatalogRows(moduleKey, "approver_organizations");
+  const workPackages = getCatalogRows(moduleKey, "work_packages");
+  const topics = getCatalogRows(moduleKey, "topics");
+  const scopeOptions = getCatalogRows(moduleKey, "permit_scope_options");
+  const catalog = asRecord(ensureState(moduleKey).catalog);
+  const approvalRoutesMissing = Boolean(catalog.approval_routes_missing);
+  const contractRows = allContractRows(moduleKey).filter((row) => normalize(row.organization_type) === "contractor");
+  const selectedTemplateAssignment = inputValue(`pqc-form-template-assignment-${key}`) || inputValue(`pqc-form-template-id-${key}`);
+  const selectedConsultant = inputValue(`pqc-form-consultant-org-${key}`);
+  const selectedContract = inputValue(`pqc-form-contract-${key}`);
+  const selectedWorkPackage = inputValue(`pqc-form-work-package-${key}`);
+  const selectedProject = inputValue(`pqc-form-project-${key}`);
+  const selectedDiscipline = inputValue(`pqc-form-discipline-${key}`);
+  const selectedTopicCategory = inputValue(`pqc-form-topic-category-${key}`);
+  const selectedTopic = inputValue(`pqc-form-topic-${key}`);
+
+  const projectSelect = getElement(`pqc-form-project-${key}`);
+  if (projectSelect instanceof HTMLSelectElement) {
+    const selectedScope = selectedPermitScopeOption(moduleKey);
+    const projectSelection = resolveProjectSelection({
+      selectedProject,
+      lockedProject: selectedScope?.project_code,
+      projects,
+    });
+    if (projectSelection.value && projectSelection.value !== selectedProject) {
+      setInputValue(`pqc-form-project-${key}`, projectSelection.value);
+    }
+    const projectRows = projectSelection.locked
+      ? [{ code: projectSelection.value, name: projectSelection.value }]
+      : projects;
+    projectSelect.innerHTML = [
+      `<option value="">پروژه کاری</option>`,
+      ...projectRows.map((row) => optionHtml(row.code || row.project_code, projectLabel(row), projectSelection.value)),
+    ].join("");
+    projectSelect.disabled = projectSelection.locked;
+    projectSelect.dataset.locked = projectSelection.locked ? "1" : "0";
+    projectSelect.title = projectSelection.locked
+      ? "پروژه از محدوده کاربرد Template تعیین شده است و قابل تغییر نیست."
+      : projectRows.length === 1 && projectSelection.value
+        ? "فقط یک پروژه کاری برای این انتخاب در دسترس است و به صورت خودکار انتخاب شد."
+        : "";
+  }
+
+  const disciplineSelect = getElement(`pqc-form-discipline-${key}`);
+  if (disciplineSelect instanceof HTMLSelectElement) {
+    disciplineSelect.innerHTML = [
+      `<option value="">Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†</option>`,
+      ...disciplines.map((row) => optionHtml(row.code, disciplineLabel(row), selectedDiscipline)),
+    ].join("");
+  }
+
+  const topicCategorySelect = getElement(`pqc-form-topic-category-${key}`);
+  const categories = topicCategories(topics);
+  let effectiveTopicCategory = selectedTopicCategory || categoryForTopic(topics, selectedTopic);
+  if (!effectiveTopicCategory && categories.length === 1) {
+    effectiveTopicCategory = String(categories[0]?.code || "").trim();
+    setInputValue(`pqc-form-topic-category-${key}`, effectiveTopicCategory);
+  }
+  if (topicCategorySelect instanceof HTMLSelectElement) {
+    topicCategorySelect.innerHTML = categoryOptionsHtml(topics, effectiveTopicCategory, "Ø±Ø³ØªÙ‡");
+    topicCategorySelect.value = effectiveTopicCategory || "";
+  }
+  const topicSelect = getElement(`pqc-form-topic-${key}`);
+  const topicRowsForCategory = filterTopicsByCategory(topics, effectiveTopicCategory).filter((row) => !isCategorySeedTopic(row));
+  let effectiveTopic = selectedTopic;
+  if (!effectiveTopic && topicRowsForCategory.length === 1) {
+    effectiveTopic = String(topicRowsForCategory[0]?.code || "").trim();
+    setInputValue(`pqc-form-topic-${key}`, effectiveTopic);
+  }
+  if (topicSelect instanceof HTMLSelectElement) {
+    topicSelect.innerHTML = topicOptionsHtml(topics, selectedTopic, effectiveTopicCategory, "Ù…ÙˆØ¶ÙˆØ¹");
+  }
+
+  if (topicSelect instanceof HTMLSelectElement && effectiveTopic) {
+    topicSelect.value = effectiveTopic;
+  }
+
+  const templateSelect = getElement(`pqc-form-template-id-${key}`);
+  if (templateSelect instanceof HTMLSelectElement) {
+    if (scopeOptions.length) {
+      const assignmentSelection = resolveScopeAssignmentSelection({
+        selectedAssignment: selectedTemplateAssignment,
+        scopeOptions,
+      });
+      if (assignmentSelection.autoSelected) {
+        setInputValue(`pqc-form-template-assignment-${key}`, assignmentSelection.value);
+        setInputValue(`pqc-form-template-id-${key}`, assignmentSelection.value);
+      }
+      templateSelect.innerHTML = [
+        `<option value="">Ø§Ù†ØªØ®Ø§Ø¨ Template Ù…Ø¬Ø§Ø²</option>`,
+        ...scopeOptions.map((row) =>
+          optionHtml(row.template_assignment_id || row.id, permitScopeOptionLabel(row, topics), assignmentSelection.value)
+        ),
+      ].join("");
+      templateSelect.value = assignmentSelection.value;
+      if (assignmentSelection.value) {
+        const selectedOption =
+          scopeOptions.find((row) => String(row.template_assignment_id || row.id || "").trim() === assignmentSelection.value) || null;
+        applyPermitScopeOption(moduleKey, selectedOption, { preserveProject: true, preserveWorkPackage: true });
+      } else {
+        setInputValue(`pqc-form-template-assignment-${key}`, "");
+        setInputValue(`pqc-form-template-real-id-${key}`, "");
+      }
+      if (selectedTemplateAssignment && !assignmentSelection.selectedStillAllowed) {
+        templateSelect.value = "";
+        applyPermitScopeOption(moduleKey, null, { preserveProject: true, preserveWorkPackage: true });
+        showTemplateScopeMessage(
+          moduleKey,
+          "Template Ù‚Ø¨Ù„ÛŒ Ø¨Ø±Ø§ÛŒ Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡ Ù…Ø¬Ø§Ø² Ù†ÛŒØ³Øª. ÛŒÚ© Template Ù…Ø¬Ø§Ø² Ø§Ø² Ù„ÛŒØ³Øª Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.",
+          "warning"
+        );
+      }
+    } else {
+      const selectedTemplate = inputValue(`pqc-form-template-real-id-${key}`) || inputValue(`pqc-form-template-id-${key}`);
+      const templateSelection = resolveTemplateSelection({ selectedTemplate, templates });
+      if (templateSelection.autoSelected) {
+        setInputValue(`pqc-form-template-id-${key}`, templateSelection.value);
+      }
+      templateSelect.innerHTML = [
+        `<option value="">Ø§Ù†ØªØ®Ø§Ø¨ Ø®ÙˆØ¯Ú©Ø§Ø± Template</option>`,
+        ...templates.map((row) => optionHtml(row.id, templateLabel(row), templateSelection.value)),
+      ].join("");
+      setInputValue(`pqc-form-template-real-id-${key}`, templateSelection.value);
+      setInputValue(`pqc-form-template-assignment-${key}`, "");
+      if (selectedTemplate && !templateSelection.selectedStillAllowed) {
+        templateSelect.value = "";
+        setInputValue(`pqc-form-template-id-${key}`, "");
+        setInputValue(`pqc-form-template-real-id-${key}`, "");
+        setInputValue(`pqc-form-topic-${key}`, "");
+        setInputValue(`pqc-form-topic-category-${key}`, "");
+        showTemplateScopeMessage(
+          moduleKey,
+          "Template Ù‚Ø¨Ù„ÛŒ Ø¨Ø±Ø§ÛŒ Ù¾Ø±ÙˆÚ˜Ù‡ØŒ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯ØŒ Ù…ÙˆØ¶ÙˆØ¹ ÛŒØ§ Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡ Ù…Ø¬Ø§Ø² Ù†ÛŒØ³Øª. Ø³ÛŒØ³ØªÙ… Template Ù…Ø¬Ø§Ø² Ø±Ø§ Ø¨Ù‡â€ŒØµÙˆØ±Øª Ø®ÙˆØ¯Ú©Ø§Ø± Ù¾ÛŒØ´Ù†Ù‡Ø§Ø¯ Ù…ÛŒâ€ŒÚ©Ù†Ø¯.",
+          "warning"
+        );
+      } else if (templateSelection.autoSelected) {
+        showTemplateScopeMessage(
+          moduleKey,
+          "فقط یک Template مجاز برای این محدوده وجود داشت و به صورت خودکار انتخاب شد. در مرحله ۲ فقط پروژه کاری و پکیج کاری را مشخص کنید.",
+          "info"
+        );
+      }
+    }
+  }
+  const selectedTemplateRow = selectedModuleTemplateRow(moduleKey);
+  const templateTopic = String(selectedTemplateRow?.topic_code || "").trim();
+  if (templateTopic) {
+    setInputValue(`pqc-form-topic-${key}`, templateTopic);
+    setInputValue(`pqc-form-topic-category-${key}`, categoryForTopic(topics, templateTopic));
+  }
+  const topicBadge = getElement(`pqc-form-template-topic-${key}`);
+  if (topicBadge instanceof HTMLElement) {
+    const topic = topicRowByCode(topics, templateTopic);
+    topicBadge.innerHTML = selectedTemplateRow
+      ? `
+        <span>Ø±Ø³ØªÙ‡</span><strong>${stateBridge.esc(topicCategoryLabel(topic))}</strong>
+        <span>Ù…ÙˆØ¶ÙˆØ¹</span><strong>${stateBridge.esc((topic ? topicLabel(topic) : "") || templateTopic || "-")}</strong>
+      `
+      : `<span>Ø¨Ø¹Ø¯ Ø§Ø² Ø§Ù†ØªØ®Ø§Ø¨ TemplateØŒ Ø±Ø³ØªÙ‡ Ùˆ Ù…ÙˆØ¶ÙˆØ¹ Ø¢Ù† Ø§ÛŒÙ†Ø¬Ø§ Ù†Ù…Ø§ÛŒØ´ Ø¯Ø§Ø¯Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.</span>`;
+  }
+
+  const consultantSelect = getElement(`pqc-form-consultant-org-${key}`);
+  if (consultantSelect instanceof HTMLSelectElement) {
+    const consultantRows = approverOrganizations;
+    const editingPermitId = Number(inputValue(`pqc-form-id-${key}`) || 0);
+    let effectiveConsultant = selectedConsultant;
+    if (!editingPermitId && !effectiveConsultant && consultantRows.length === 1) {
+      effectiveConsultant = String(
+        consultantRows[0]?.approver_org_id || consultantRows[0]?.organization_id || consultantRows[0]?.id || ""
+      ).trim();
+      setInputValue(`pqc-form-consultant-org-${key}`, effectiveConsultant);
+    }
+    const hasSelected = consultantRows.some((row) => {
+      const value = String(row.approver_org_id || row.organization_id || row.id || "").trim();
+      return Boolean(value && effectiveConsultant && value === effectiveConsultant);
+    });
+    if (!editingPermitId && effectiveConsultant && !hasSelected) {
+      setInputValue(`pqc-form-consultant-org-${key}`, "");
+      effectiveConsultant = "";
+    }
+    const legacySelected =
+      editingPermitId && selectedConsultant && !hasSelected
+        ? optionHtml(selectedConsultant, `Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ Ù‚Ø¨Ù„ÛŒ #${selectedConsultant}`, selectedConsultant)
+        : "";
+    const placeholder = approvalRoutesMissing
+      ? "Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø± ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡"
+      : "Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡";
+    consultantSelect.innerHTML = [
+      `<option value="">${stateBridge.esc(placeholder)}</option>`,
+      legacySelected,
+      ...consultantRows.map((row) =>
+        optionHtml(row.approver_org_id || row.organization_id || row.id, orgLabel(row), effectiveConsultant)
+      ),
+    ]
+      .filter(Boolean)
+      .join("");
+    if (effectiveConsultant) consultantSelect.value = effectiveConsultant;
+    consultantSelect.disabled = Boolean(isContractorModule(moduleKey) && approvalRoutesMissing);
+    consultantSelect.title = approvalRoutesMissing
+      ? "Ø§Ø¨ØªØ¯Ø§ Ø¯Ø± ØªÙ†Ø¸ÛŒÙ…Ø§Øª Ø³Ø§Ø²Ù…Ø§Ù† Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±ØŒ Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ Permit/QC Ø±Ø§ ØªØ¹Ø±ÛŒÙ Ú©Ù†ÛŒØ¯."
+      : "";
+  }
+
+  const contractSelect = getElement(`pqc-form-contract-${key}`);
+  if (contractSelect instanceof HTMLSelectElement) {
+    const effectiveContract = inputValue(`pqc-form-contract-${key}`) || selectedContract;
+    contractSelect.innerHTML = [
+      `<option value="">Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯</option>`,
+      ...contractRows.map((row) => optionHtml(row.id, contractLabel(row), effectiveContract)),
+    ].join("");
+    if (effectiveContract) contractSelect.value = effectiveContract;
+  }
+
+  const workPackageSelect = getElement(`pqc-form-work-package-${key}`);
+  if (workPackageSelect instanceof HTMLSelectElement) {
+    const workPackageSelection = resolveWorkPackageSelection({
+      selectedWorkPackage,
+      lockedWorkPackage: selectedPermitScopeOption(moduleKey)?.work_package,
+      workPackages,
+    });
+    const autoSelectedWorkPackage =
+      !workPackageSelection.locked &&
+      !selectedWorkPackage &&
+      workPackageSelection.packageRows.length === 1 &&
+      workPackageSelection.value === workPackageSelection.packageRows[0]?.value;
+    if (workPackageSelection.locked) {
+      workPackageSelect.innerHTML = [
+        optionHtml(workPackageSelection.value, workPackageSelection.value, workPackageSelection.value),
+      ].join("");
+      workPackageSelect.value = workPackageSelection.value;
+      workPackageSelect.disabled = true;
+      workPackageSelect.title = "پکیج کاری از محدوده کاربرد Template تعیین شده است و قابل تغییر نیست.";
+    } else {
+      if (workPackageSelection.value && workPackageSelection.value !== selectedWorkPackage) {
+        setInputValue(`pqc-form-work-package-${key}`, workPackageSelection.value);
+      } else if (selectedWorkPackage && !workPackageSelection.selectedStillAvailable) {
+        setInputValue(`pqc-form-work-package-${key}`, "");
+      }
+      workPackageSelect.innerHTML = [
+        `<option value="">Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ</option>`,
+        ...workPackageSelection.packageRows.map((row) => optionHtml(row.value, row.label || row.value, workPackageSelection.value)),
+      ].join("");
+      if (workPackageSelection.value) workPackageSelect.value = workPackageSelection.value;
+      workPackageSelect.disabled = false;
+      workPackageSelect.title = autoSelectedWorkPackage
+        ? "فقط یک پکیج کاری برای این محدوده وجود داشت و به صورت خودکار انتخاب شد."
+        : "";
+    }
+    workPackageSelect.dataset.locked = workPackageSelection.locked ? "1" : "0";
+  }
+
+  updatePermitWorkScopeSummary(moduleKey);
+
+}
+
+function syncContractSnapshot(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const contractId = Number(inputValue(`pqc-form-contract-${key}`) || 0);
+  const contract = allContractRows(moduleKey).find((row) => Number(row.id || 0) === contractId);
+  setInputValue(`pqc-form-contract-number-${key}`, contract?.contract_number || "");
+  setInputValue(`pqc-form-contract-subject-${key}`, contract?.subject || "");
+  setInputValue(`pqc-form-contract-block-${key}`, contract?.block_name || contract?.block_label || "");
+  updateContractSummary(moduleKey);
+}
+
+function moduleCatalogScope(moduleKey: string, source: "form" | "filter" = "form"): Record<string, unknown> {
+  return moduleCatalogScopeFlow(moduleKey, source, {
+    inputValue,
+    allContractRows,
+    selectedPermitScopeOption,
+  });
+}
+
+async function loadCatalog(
+  moduleKey: string,
+  deps: PermitQcUiDeps,
+  scope: Record<string, unknown> | undefined = moduleCatalogScope(moduleKey, "form")
+): Promise<void> {
+  const state = ensureState(moduleKey);
+  let effectiveScope = scope;
+  let pass = 0;
+  while (pass < 3) {
+    const before = isContractorModule(moduleKey) ? permitFormSelectionSnapshot(moduleKey) : null;
+    const catalog = asRecord(await dataBridge.catalog(moduleKey, effectiveScope, deps));
+    state.catalog = catalog;
+    populatePermitCatalogFilters({
+      key: keyOf(moduleKey),
+      catalog,
+      getElement,
+      asRows,
+      optionHtml,
+      categoryForTopic,
+      categoryOptionsHtml,
+      topicOptionsHtml,
+      projectLabel,
+      disciplineLabel,
+    });
+    populateModuleControls(moduleKey);
+    if (!isContractorModule(moduleKey) || !before) break;
+    const after = permitFormSelectionSnapshot(moduleKey);
+    if (!permitFormSelectionChanged(before, after)) break;
+    effectiveScope = moduleCatalogScope(moduleKey, "form");
+    pass += 1;
+  }
+}
+
+async function refreshModuleCatalogForSelection(
+  moduleKey: string,
+  deps: PermitQcUiDeps,
+  source: "form" | "filter" = "form"
+): Promise<void> {
+  await loadCatalog(moduleKey, deps, moduleCatalogScope(moduleKey, source));
+}
+
+async function refreshModuleWorkPackagesForProject(
+  moduleKey: string,
+  deps: PermitQcUiDeps
+): Promise<void> {
+  const state = ensureState(moduleKey);
+  const catalog = asRecord(
+    await dataBridge.catalog(moduleKey, moduleCatalogScope(moduleKey, "form"), deps)
+  );
+  state.catalog = {
+    ...asRecord(state.catalog),
+    work_packages: asRows(catalog.work_packages),
+    projects: asRows(catalog.projects).length ? asRows(catalog.projects) : getCatalogRows(moduleKey, "projects"),
+  };
+  populatePermitCatalogFilters({
+    key: keyOf(moduleKey),
+    catalog: asRecord(state.catalog),
+    getElement,
+    asRows,
+    optionHtml,
+    categoryForTopic,
+    categoryOptionsHtml,
+    topicOptionsHtml,
+    projectLabel,
+    disciplineLabel,
+  });
+  populateModuleControls(moduleKey);
+}
+
+async function loadList(moduleKey: string, deps: PermitQcUiDeps): Promise<void> {
+  const state = ensureState(moduleKey);
+  const key = keyOf(moduleKey);
+  const body = asRecord(
+    await dataBridge.list(
+      buildPermitListQuery({
+        key,
+        inputValue,
+      }) as any,
+      deps
+    )
+  );
+  const rows = asRows(body.data || body.rows);
+  const total = Number(body.total || rows.length || 0);
+  state.rows = rows;
+  state.total = total;
+  stateBridge.renderRows(getElement(`pqc-list-body-${key}`), rows, isContractorModule(moduleKey));
+  updateQuickStats(moduleKey, rows);
+  updateListMeta(moduleKey, rows, total);
+  closePermitRowMenus();
+}
+
+function templatePreviewStationsHtml(template: Record<string, unknown>): string {
+  const stations = asRows(template.stations).filter((station) => station.is_active !== false);
+  if (!stations.length) {
+    return `<div class="permit-qc-empty">برای این Template هنوز ایستگاه کنترلی ثبت نشده است.</div>`;
+  }
+  return `
+    <div class="permit-qc-preview-stations">
+      ${stations
+        .map((station, index) => {
+          const checks = asRows(station.checks).filter((check) => check.is_active !== false);
+          return `
+            <div class="permit-qc-preview-station">
+              <div class="permit-qc-preview-station-head">
+                <strong>${index + 1}. ${stateBridge.esc(station.station_label || station.station_key || "-")}</strong>
+                <span>${station.is_required === false ? "اختیاری" : "اجباری"}</span>
+              </div>
+              <div class="permit-qc-preview-checks">
+                ${
+                  checks.length
+                    ? checks
+                        .map(
+                          (check) => `
+                            <span>
+                              ${stateBridge.esc(check.check_label || check.control_item_label || check.check_code || "-")}
+                              <small>${stateBridge.esc(checkTypeLabel(check.check_type))} / ${
+                                check.is_required === false ? "اختیاری" : "اجباری"
+                              }</small>
+                            </span>
+                          `
+                        )
+                        .join("")
+                    : `<em>آیتم کنترلی ثبت نشده است.</em>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+async function previewAssignment(moduleKey: string, deps: PermitQcUiDeps): Promise<void> {
+  const key = keyOf(moduleKey);
+  const host = getElement(`pqc-assignment-preview-${key}`);
+  const payload = buildFormPayload(moduleKey);
+  const scopeOption = selectedPermitScopeOption(moduleKey);
+  const selectedTemplate = selectedModuleTemplateRow(moduleKey);
+  await previewAssignmentAction({
+    moduleKey,
+    key,
+    host: host instanceof HTMLElement ? host : null,
+    payload,
+    scopeOption,
+    selectedTemplate,
+    topics: getCatalogRows(moduleKey, "topics"),
+    deps,
+    dataBridge,
+    esc: stateBridge.esc,
+    topicRowByCode,
+    topicLabel,
+    topicCategoryLabel,
+    templatePreviewStationsHtml,
+    showTemplateScopeMessage,
+  });
+}
+
+function ensureState(moduleKey: string): Record<string, unknown> {
+  return ensureModuleState(moduleKey);
 }
 
 function setLoading(moduleKey: string, loading: boolean): void {
@@ -120,201 +1622,404 @@ function renderModuleShell(moduleKey: string): void {
   if (!roots.length) return;
   roots.forEach((root) => {
     const key = keyOf(moduleKey);
+    const contractorMode = isContractorModule(moduleKey);
     if (root.dataset.pqcReady === "1") return;
-    root.innerHTML = `
-      <div class="archive-card permit-qc-shell" data-pqc-module="${key}">
-        <div class="module-panel-header">
-          <h3 class="archive-title">
-            <span class="material-icons-round">verified</span>
-            پرمیت + کنترل کیفیت
-          </h3>
-          <p class="archive-subtitle">ثبت، ارسال و بررسی پرمیت‌ها به‌همراه ایستگاه‌ها و آیتم‌های کنترلی.</p>
-        </div>
-
-        <div class="module-crud-toolbar">
-          <div class="module-crud-toolbar-left">
-            <button type="button" class="btn btn-primary" data-pqc-action="open-create" data-pqc-module="${key}">
-              <span class="material-icons-round">add</span>پرمیت جدید
-            </button>
-            <button type="button" class="btn-archive-icon" data-pqc-action="refresh" data-pqc-module="${key}" title="به‌روزرسانی">
-              <span class="material-icons-round">refresh</span>
-            </button>
-            <span id="pqc-loading-${key}" class="permit-qc-loading" style="display:none;">در حال بارگذاری...</span>
-          </div>
-          <div class="module-crud-toolbar-right">
-            <select id="pqc-filter-status-${key}" class="module-crud-select"></select>
-            <input id="pqc-filter-project-${key}" class="module-crud-input" type="text" placeholder="کد پروژه">
-            <input id="pqc-filter-discipline-${key}" class="module-crud-input" type="text" placeholder="کد دیسیپلین">
-            <input id="pqc-filter-permit-${key}" class="module-crud-input" type="text" placeholder="شماره پرمیت">
-          </div>
-        </div>
-
-        <div class="module-crud-table-wrap">
-          <table class="module-crud-table">
-            <thead>
-              <tr>
-                <th style="width:58px;">#</th>
-                <th style="width:180px;">شماره پرمیت</th>
-                <th>عنوان</th>
-                <th style="width:120px;">پروژه</th>
-                <th style="width:120px;">دیسیپلین</th>
-                <th style="width:140px;">وضعیت</th>
-                <th style="width:130px;">تاریخ</th>
-                <th style="width:120px;">پیشرفت</th>
-                <th style="width:160px;">آخرین بروزرسانی</th>
-                <th style="width:260px;">عملیات</th>
-              </tr>
-            </thead>
-            <tbody id="pqc-list-body-${key}"></tbody>
-          </table>
-        </div>
-
-        <div id="pqc-drawer-${key}" class="permit-qc-drawer" hidden>
-          <div class="permit-qc-drawer-header">
-            <strong id="pqc-drawer-title-${key}">پرمیت</strong>
-            <div class="permit-qc-drawer-actions">
-              <button type="button" class="btn btn-secondary" data-pqc-action="close-drawer" data-pqc-module="${key}">بستن</button>
-              <button type="button" class="btn btn-primary" data-pqc-action="save-form" data-pqc-module="${key}">ذخیره</button>
-            </div>
-          </div>
-
-          <input id="pqc-form-id-${key}" type="hidden" value="">
-          <div class="permit-qc-form-grid">
-            <input id="pqc-form-no-${key}" class="module-crud-input" placeholder="شماره پرمیت">
-            <input id="pqc-form-title-${key}" class="module-crud-input" placeholder="عنوان">
-            <input id="pqc-form-project-${key}" class="module-crud-input" placeholder="کد پروژه">
-            <input id="pqc-form-discipline-${key}" class="module-crud-input" placeholder="کد دیسیپلین">
-            <input id="pqc-form-date-${key}" class="module-crud-input" type="date">
-            <input id="pqc-form-template-id-${key}" class="module-crud-input" type="number" min="1" placeholder="شناسه الگو (اختیاری)">
-            <input id="pqc-form-consultant-org-${key}" class="module-crud-input" type="number" min="1" placeholder="شناسه سازمان مشاور (اختیاری)">
-            <input id="pqc-form-wall-${key}" class="module-crud-input" placeholder="نام دیوار">
-            <input id="pqc-form-floor-${key}" class="module-crud-input" placeholder="طبقه">
-            <input id="pqc-form-elev-start-${key}" class="module-crud-input" placeholder="تراز شروع">
-            <input id="pqc-form-elev-end-${key}" class="module-crud-input" placeholder="تراز پایان">
-            <textarea id="pqc-form-description-${key}" class="module-crud-textarea" placeholder="شرح"></textarea>
-          </div>
-
-          <div class="permit-qc-detail-grid">
-            <div>
-              <h4>ایستگاه‌های کنترل</h4>
-              <div id="pqc-stations-${key}" class="permit-qc-stations"></div>
-            </div>
-            <div>
-              <h4>پیوست‌ها</h4>
-              <div class="permit-qc-attachment-upload">
-                <input id="pqc-attachment-file-${key}" type="file">
-                <button type="button" class="btn btn-secondary" data-pqc-action="upload-attachment" data-pqc-module="${key}">بارگذاری</button>
-              </div>
-              <div id="pqc-attachments-${key}" class="permit-qc-attachments"></div>
-              <h4>گردش وضعیت</h4>
-              <div id="pqc-timeline-${key}" class="permit-qc-timeline"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    root.innerHTML = renderPermitModuleShellHtml(key);
+    const shellText = permitModuleShellText(contractorMode);
+    const renderedHeaderTitle = root.querySelector<HTMLElement>(".module-panel-header .archive-title");
+    if (renderedHeaderTitle) {
+      renderedHeaderTitle.innerHTML = `<span class="material-icons-round">verified</span>${stateBridge.esc(shellText.title)}`;
+    }
+    const renderedHeaderSubtitle = root.querySelector<HTMLElement>(".module-panel-header .archive-subtitle");
+    if (renderedHeaderSubtitle) renderedHeaderSubtitle.textContent = shellText.subtitle;
+    if (!contractorMode) {
+      root.querySelectorAll<HTMLElement>('[data-pqc-action="open-create"], [data-pqc-action="save-form"], [data-pqc-action="preview-assignment"]').forEach((el) => el.remove());
+    }
+    const renderedFormNo = root.querySelector<HTMLInputElement>(`#pqc-form-no-${key}`);
+    const renderedFormDate = root.querySelector<HTMLInputElement>(`#pqc-form-date-${key}`);
+    if (renderedFormNo) renderedFormNo.type = "hidden";
+    if (renderedFormDate) renderedFormDate.type = "hidden";
+    const renderedFormGrid = root.querySelector<HTMLElement>(".permit-qc-form-grid");
+    if (renderedFormGrid && !root.querySelector(`#pqc-auto-meta-${key}`)) {
+      const meta = document.createElement("div");
+      meta.id = `pqc-auto-meta-${key}`;
+      meta.className = "permit-qc-auto-meta";
+      meta.textContent = "شماره و تاریخ پرمیت توسط سیستم ثبت می‌شود.";
+      renderedFormGrid.parentElement?.insertBefore(meta, renderedFormGrid);
+    }
+    enhancePermitDrawerForm(root, key, contractorMode);
+    const renderedDrawer = root.querySelector<HTMLElement>(`#pqc-drawer-${key}`);
+    if (renderedDrawer && renderedDrawer.parentElement !== document.body) {
+      document.body.appendChild(renderedDrawer);
+    }
+    const renderedPrintModal = root.querySelector<HTMLElement>(`#pqc-print-preview-modal-${key}`);
+    if (renderedPrintModal && renderedPrintModal.parentElement !== document.body) {
+      document.body.appendChild(renderedPrintModal);
+    }
     root.dataset.pqcReady = "1";
+    return;
   });
 }
 
 function toggleDrawer(moduleKey: string, show: boolean): void {
   const drawer = getElement(`pqc-drawer-${keyOf(moduleKey)}`);
   if (!(drawer instanceof HTMLElement)) return;
-  drawer.hidden = !show;
+  if (show) {
+    delete drawer.dataset.closing;
+    drawer.hidden = false;
+    document.body.classList.add("permit-qc-drawer-open");
+    window.requestAnimationFrame(() => drawer.classList.add("is-open"));
+    return;
+  }
+  drawer.dataset.closing = "1";
+  drawer.classList.remove("is-open");
+  window.setTimeout(() => {
+    if (drawer.dataset.closing !== "1") return;
+    drawer.hidden = true;
+    delete drawer.dataset.closing;
+    if (!document.querySelector(".permit-qc-drawer.is-open")) {
+      document.body.classList.remove("permit-qc-drawer-open");
+    }
+  }, 180);
+}
+
+function setPermitFormReadonly(moduleKey: string, readonly: boolean): void {
+  const key = keyOf(moduleKey);
+  const drawer = getElement(`pqc-drawer-${key}`);
+  if (!(drawer instanceof HTMLElement)) return;
+  drawer.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+    ".permit-qc-form-grid input, .permit-qc-form-grid select, .permit-qc-form-grid textarea"
+  ).forEach((control) => {
+    control.disabled = readonly;
+  });
+  ["pqc-form-contract-number", "pqc-form-contract-subject", "pqc-form-contract-block"].forEach((prefix) => {
+    const control = getElement(`${prefix}-${key}`) as HTMLInputElement | null;
+    if (control) control.readOnly = true;
+  });
+  const uploadInput = getElement(`pqc-attachment-file-${key}`) as HTMLInputElement | null;
+  const uploadButton = drawer.querySelector<HTMLElement>('[data-pqc-action="upload-attachment"]');
+  if (uploadInput) uploadInput.disabled = readonly;
+  if (uploadButton) uploadButton.style.display = readonly ? "none" : "";
+}
+
+function updatePermitAutoMeta(moduleKey: string, row?: Record<string, unknown>): void {
+  const key = keyOf(moduleKey);
+  const meta = getElement(`pqc-auto-meta-${key}`);
+  if (!meta) return;
+  const permitNo = String(row?.permit_no || "").trim();
+  const permitDate = String(row?.permit_date || "").slice(0, 10);
+  if (permitNo || permitDate) {
+    meta.textContent = `Ø´Ù…Ø§Ø±Ù‡ Ù¾Ø±Ù…ÛŒØª: ${permitNo || "-"} | ØªØ§Ø±ÛŒØ®: ${permitDate || "-"}`;
+  } else {
+    meta.textContent = "Ø´Ù…Ø§Ø±Ù‡ Ùˆ ØªØ§Ø±ÛŒØ® Ù¾Ø±Ù…ÛŒØª ØªÙˆØ³Ø· Ø³ÛŒØ³ØªÙ… Ø«Ø¨Øª Ù…ÛŒâ€ŒØ´ÙˆØ¯.";
+  }
+}
+
+function appendPermitField(
+  host: HTMLElement,
+  control: HTMLElement | null,
+  label: string,
+  options: { hint?: string; wide?: boolean } = {}
+): void {
+  if (!control) return;
+  const field = document.createElement("label");
+  field.className = `permit-qc-field${options.wide ? " is-wide" : ""}`;
+  const labelEl = document.createElement("span");
+  labelEl.textContent = label;
+  field.appendChild(labelEl);
+  field.appendChild(control);
+  if (options.hint) {
+    const hint = document.createElement("small");
+    hint.textContent = options.hint;
+    field.appendChild(hint);
+  }
+  host.appendChild(field);
+}
+
+function makePermitSection(title: string, subtitle: string): HTMLElement {
+  const section = document.createElement("section");
+  section.className = "permit-qc-form-section";
+  const head = document.createElement("div");
+  head.className = "permit-qc-form-section-head";
+  head.innerHTML = `<strong>${stateBridge.esc(title)}</strong><small>${stateBridge.esc(subtitle)}</small>`;
+  const grid = document.createElement("div");
+  grid.className = "permit-qc-field-grid";
+  section.appendChild(head);
+  section.appendChild(grid);
+  return section;
+}
+
+function updateContractSummary(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const number = inputValue(`pqc-form-contract-number-${key}`) || "-";
+  const subject = inputValue(`pqc-form-contract-subject-${key}`) || "-";
+  const block = inputValue(`pqc-form-contract-block-${key}`) || "-";
+  const numberEl = getElement(`pqc-contract-summary-number-${key}`);
+  const subjectEl = getElement(`pqc-contract-summary-subject-${key}`);
+  const blockEl = getElement(`pqc-contract-summary-block-${key}`);
+  if (numberEl) numberEl.textContent = number;
+  if (subjectEl) subjectEl.textContent = subject;
+  if (blockEl) blockEl.textContent = block;
+}
+
+function updatePermitWorkScopeSummary(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const host = getElement(`pqc-work-scope-summary-${key}`);
+  if (!(host instanceof HTMLElement)) return;
+
+  const selectedScope = selectedPermitScopeOption(moduleKey);
+  const lockedProject = String(selectedScope?.project_code || "").trim();
+  const lockedWorkPackage = String(selectedScope?.work_package || "").trim();
+  const selectedProject = inputValue(`pqc-form-project-${key}`) || "";
+  const selectedWorkPackage = inputValue(`pqc-form-work-package-${key}`) || "";
+
+  let message = "اگر پیمانکار در چند پروژه فعالیت دارد، در این مرحله پروژه را فقط برای فیلتر پکیج کاری انتخاب کنید.";
+  let tone = "is-info";
+
+  if (lockedProject && lockedWorkPackage) {
+    message = `پروژه ${lockedProject} و پکیج کاری ${lockedWorkPackage} از محدوده کاربرد Template تعیین شده‌اند. در این مرحله فقط محل اجرا را تکمیل کنید.`;
+  } else if (lockedProject) {
+    message = `پروژه ${lockedProject} از محدوده کاربرد Template تعیین شده است. در این مرحله فقط پکیج کاری و محل اجرا را مشخص کنید.`;
+  } else if (selectedProject && selectedWorkPackage) {
+    message = `پروژه ${selectedProject} فقط برای فیلتر پکیج‌های کاری استفاده شده و پکیج ${selectedWorkPackage} برای اجرای این پرمیت انتخاب شده است.`;
+  } else if (selectedProject) {
+    message = `پروژه ${selectedProject} فقط برای فیلتر پکیج‌های کاری استفاده می‌شود. انتخاب‌های مرحله ۱ حفظ می‌شوند.`;
+  }
+
+  host.className = `permit-qc-contract-summary is-wide ${tone}`;
+  host.innerHTML = `<span>${stateBridge.esc(message)}</span>`;
+}
+
+function setAssignmentPreviewHint(moduleKey: string): void {
+  const host = getElement(`pqc-assignment-preview-${keyOf(moduleKey)}`);
+  if (!host) return;
+  host.className = "permit-qc-template-preview-panel";
+  host.innerHTML = `
+    <div>
+      <strong>Template پیشنهادی</strong>
+      <span>بعد از انتخاب رسته، موضوع، سازمان تاییدکننده و Template، ایستگاه‌ها و محدوده کاربرد اینجا نمایش داده می‌شود.</span>
+    </div>
+  `;
+}
+
+function showTemplateScopeMessage(moduleKey: string, message: string, tone: "info" | "warning" | "error" = "info"): void {
+  const host = getElement(`pqc-assignment-preview-${keyOf(moduleKey)}`);
+  if (!host) return;
+  host.className = `permit-qc-template-preview-panel is-wide is-${tone}`;
+  host.innerHTML = `
+    <div>
+      <strong>Template پرمیت</strong>
+      <span>${stateBridge.esc(message)}</span>
+    </div>
+  `;
+}
+
+function enhancePermitDrawerForm(root: Element, key: string, contractorMode: boolean): void {
+  const formGrid = root.querySelector<HTMLElement>(".permit-qc-form-grid");
+  if (!formGrid || formGrid.dataset.enhanced === "1") return;
+
+  const byId = (suffix: string) => root.querySelector<HTMLElement>(`#${suffix}-${key}`);
+  const hidden = document.createElement("div");
+  hidden.hidden = true;
+  [
+    "pqc-form-no",
+    "pqc-form-date",
+    "pqc-form-title",
+    "pqc-form-discipline",
+    "pqc-form-contract",
+    "pqc-form-contract-number",
+    "pqc-form-contract-subject",
+    "pqc-form-contract-block",
+  ].forEach((prefix) => {
+    const control = byId(prefix);
+    if (control) hidden.appendChild(control);
+  });
+
+  const sections = document.createElement("div");
+  sections.className = "permit-qc-form-grid permit-qc-form-sections";
+  sections.dataset.enhanced = "1";
+
+  const scopeSection = makePermitSection("Û±. Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ù¾Ø±Ù…ÛŒØª", "Ø±Ø³ØªÙ‡ØŒ Ù…ÙˆØ¶ÙˆØ¹ØŒ Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ Ùˆ Template Ù…Ø¬Ø§Ø² Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.");
+  const scopeGrid = scopeSection.querySelector<HTMLElement>(".permit-qc-field-grid")!;
+  appendPermitField(scopeGrid, byId("pqc-form-topic-category"), "Ø±Ø³ØªÙ‡");
+  appendPermitField(scopeGrid, byId("pqc-form-topic"), "Ù…ÙˆØ¶ÙˆØ¹");
+  appendPermitField(scopeGrid, byId("pqc-form-consultant-org"), "Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡");
+  appendPermitField(scopeGrid, byId("pqc-form-template-id"), "Template + Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯");
+  const templateTopic = document.createElement("div");
+  templateTopic.id = `pqc-form-template-topic-${key}`;
+  templateTopic.className = "permit-qc-contract-summary is-wide";
+  templateTopic.innerHTML = `<span>Ø¨Ø¹Ø¯ Ø§Ø² Ø§Ù†ØªØ®Ø§Ø¨ TemplateØŒ Ø±Ø³ØªÙ‡ØŒ Ù…ÙˆØ¶ÙˆØ¹ Ùˆ Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯ Ø¢Ù† Ø§ÛŒÙ†Ø¬Ø§ Ù†Ù…Ø§ÛŒØ´ Ø¯Ø§Ø¯Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.</span>`;
+  scopeGrid.appendChild(templateTopic);
+  const contractSummary = document.createElement("div");
+  contractSummary.className = "permit-qc-contract-summary is-wide";
+  contractSummary.innerHTML = `
+    <div><span>Ø´Ù…Ø§Ø±Ù‡ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯</span><strong id="pqc-contract-summary-number-${key}">-</strong></div>
+    <div><span>Ù…ÙˆØ¶ÙˆØ¹ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯</span><strong id="pqc-contract-summary-subject-${key}">-</strong></div>
+    <div><span>Ø¨Ù„ÙˆÚ© Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯</span><strong id="pqc-contract-summary-block-${key}">-</strong></div>
+  `;
+  scopeGrid.appendChild(contractSummary);
+
+  const workSection = makePermitSection("Û². Ú©Ø§Ø± Ùˆ Ù…Ø­Ù„ Ø§Ø¬Ø±Ø§", "Ù¾Ø±ÙˆÚ˜Ù‡ Ú©Ø§Ø±ÛŒ ÙÙ‚Ø· Ø¨Ø±Ø§ÛŒ ÙÛŒÙ„ØªØ± Ù¾Ú©ÛŒØ¬â€ŒÙ‡Ø§ÛŒ Ú©Ø§Ø±ÛŒ Ø§Ø³ØªÙØ§Ø¯Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.");
+  const workGrid = workSection.querySelector<HTMLElement>(".permit-qc-field-grid")!;
+  const workScopeSummary = document.createElement("div");
+  workScopeSummary.id = `pqc-work-scope-summary-${key}`;
+  workScopeSummary.className = "permit-qc-contract-summary is-wide";
+  workGrid.appendChild(workScopeSummary);
+  appendPermitField(workGrid, byId("pqc-form-project"), "Ù¾Ø±ÙˆÚ˜Ù‡ Ú©Ø§Ø±ÛŒ", {
+    hint: "Ø¨Ø±Ø§ÛŒ ÙÛŒÙ„ØªØ± Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ ÙØ¹Ø§Ù„ÛŒØª",
+  });
+  appendPermitField(workGrid, byId("pqc-form-work-package"), "Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ");
+  appendPermitField(workGrid, byId("pqc-form-wall"), "Ø¨Ù„ÙˆÚ© / Ø¯ÛŒÙˆØ§Ø± / Ù…Ø­Ø¯ÙˆØ¯Ù‡");
+  appendPermitField(workGrid, byId("pqc-form-floor"), "Ø·Ø¨Ù‚Ù‡");
+  appendPermitField(workGrid, byId("pqc-form-elev-start"), "Ø¢Ú©Ø³ / ØªØ±Ø§Ø² Ø§Ø²");
+  appendPermitField(workGrid, byId("pqc-form-elev-end"), "Ø¢Ú©Ø³ / ØªØ±Ø§Ø² ØªØ§");
+  appendPermitField(workGrid, byId("pqc-form-description"), "Ø´Ø±Ø­", { wide: true });
+
+  const previewSection = makePermitSection("Û³. Ú©Ù†ØªØ±Ù„ Ùˆ Ø§Ø±Ø³Ø§Ù„", "Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ Ùˆ Ù¾ÛŒÙˆØ³Øªâ€ŒÙ‡Ø§ Ù‚Ø¨Ù„ Ø§Ø² Ø§Ø±Ø³Ø§Ù„ Ù‚Ø§Ø¨Ù„ Ø¨Ø±Ø±Ø³ÛŒ Ù‡Ø³ØªÙ†Ø¯.");
+  const previewGrid = previewSection.querySelector<HTMLElement>(".permit-qc-field-grid")!;
+  const assignmentPreview = getElement(`pqc-assignment-preview-${key}`);
+  if (assignmentPreview instanceof HTMLElement) {
+    assignmentPreview.className = "permit-qc-template-preview-panel is-wide";
+    previewGrid.appendChild(assignmentPreview);
+  }
+
+  sections.appendChild(hidden);
+  sections.appendChild(scopeSection);
+  sections.appendChild(workSection);
+  sections.appendChild(previewSection);
+  formGrid.replaceWith(sections);
+
+  const previewActions = root.querySelector<HTMLElement>(".module-crud-form-actions");
+  const previewButton = root.querySelector<HTMLElement>('[data-pqc-action="preview-assignment"]');
+  if (previewActions && previewButton) {
+    previewButton.textContent = "Ø¨Ù‡â€ŒØ±ÙˆØ²Ø±Ø³Ø§Ù†ÛŒ Ù¾ÛŒØ´â€ŒÙ†Ù…Ø§ÛŒØ´ Template";
+    previewGrid.appendChild(previewActions);
+  }
+
+  const saveButton = root.querySelector<HTMLElement>('[data-pqc-action="save-form"]');
+  if (contractorMode && saveButton) {
+    saveButton.textContent = "Ø°Ø®ÛŒØ±Ù‡ Ù¾ÛŒØ´â€ŒÙ†ÙˆÛŒØ³";
+    const saveSubmit = document.createElement("button");
+    saveSubmit.type = "button";
+    saveSubmit.className = "btn btn-primary";
+    saveSubmit.dataset.pqcAction = "save-submit";
+    saveSubmit.dataset.pqcModule = key;
+    saveSubmit.textContent = "Ø°Ø®ÛŒØ±Ù‡ Ùˆ Ø§Ø±Ø³Ø§Ù„ Ø¨Ø±Ø§ÛŒ ØªØ§ÛŒÛŒØ¯";
+    saveButton.insertAdjacentElement("afterend", saveSubmit);
+  }
+
+  updateContractSummary(key);
+  updatePermitWorkScopeSummary(key);
+  setAssignmentPreviewHint(key);
+}
+
+function closePermitPrintPreview(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const state = ensureState(moduleKey);
+  const modal = getElement(`pqc-print-preview-modal-${key}`);
+  const body = getElement(`pqc-print-preview-body-${key}`);
+  const meta = getElement(`pqc-print-preview-meta-${key}`);
+  if (modal instanceof HTMLElement) {
+    modal.style.display = "none";
+    modal.setAttribute("aria-hidden", "true");
+  }
+  if (body) body.innerHTML = "";
+  if (meta) meta.textContent = "-";
+  if (state.printPreviewUrl) {
+    window.URL.revokeObjectURL(String(state.printPreviewUrl));
+  }
+  state.printPreviewUrl = "";
+  state.printPreviewFileName = "";
+  state.printPreviewPermitId = 0;
+}
+
+async function openPermitPrintPreview(moduleKey: string, permitId: number, deps: PermitQcUiDeps): Promise<void> {
+  const key = keyOf(moduleKey);
+  const id = Math.max(0, Number(permitId) || 0);
+  if (id <= 0) throw new Error("Ù¾Ø±Ù…ÛŒØª Ø¨Ø±Ø§ÛŒ Ú†Ø§Ù¾ Ù…Ø´Ø®Øµ Ù†ÛŒØ³Øª.");
+  const state = ensureState(moduleKey);
+  const result = await dataBridge.previewPrint(id, key, deps);
+  closePermitPrintPreview(moduleKey);
+  const modal = getElement(`pqc-print-preview-modal-${key}`);
+  const body = getElement(`pqc-print-preview-body-${key}`);
+  const meta = getElement(`pqc-print-preview-meta-${key}`);
+  if (!(modal instanceof HTMLElement) || !(body instanceof HTMLElement)) {
+    throw new Error("Ù¾Ù†Ø¬Ø±Ù‡ Ù¾ÛŒØ´â€ŒÙ†Ù…Ø§ÛŒØ´ Ú†Ø§Ù¾ Ø¯Ø± ØµÙØ­Ù‡ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.");
+  }
+  const blob = new Blob([result.html || ""], { type: "text/html;charset=utf-8" });
+  const url = window.URL.createObjectURL(blob);
+  state.printPreviewUrl = url;
+  state.printPreviewFileName = result.fileName || `Permit_QC_${id}.html`;
+  state.printPreviewPermitId = id;
+  if (meta) meta.textContent = `Permit QC ${id}`;
+  body.innerHTML = `<iframe class="pqc-print-preview-frame" src="${url}" title="Ù¾ÛŒØ´â€ŒÙ†Ù…Ø§ÛŒØ´ Ú†Ø§Ù¾ Ù¾Ø±Ù…ÛŒØª"></iframe>`;
+  modal.style.display = "flex";
+  modal.setAttribute("aria-hidden", "false");
+}
+
+function printPermitPreview(moduleKey: string): void {
+  const frame = document.querySelector(`#pqc-print-preview-body-${keyOf(moduleKey)} iframe`) as HTMLIFrameElement | null;
+  const frameWindow = frame?.contentWindow;
+  if (!frameWindow) {
+    throw new Error("Ù¾ÛŒØ´â€ŒÙ†Ù…Ø§ÛŒØ´ Ú†Ø§Ù¾ Ù‡Ù†ÙˆØ² Ø¢Ù…Ø§Ø¯Ù‡ Ù†ÛŒØ³Øª.");
+  }
+  frameWindow.focus();
+  frameWindow.print();
+}
+
+function downloadPermitPrintHtml(moduleKey: string): void {
+  const state = ensureState(moduleKey);
+  const url = String(state.printPreviewUrl || "");
+  if (!url) {
+    throw new Error("ÙØ§ÛŒÙ„ Ú†Ø§Ù¾ Ø¨Ø±Ø§ÛŒ Ø¯Ø§Ù†Ù„ÙˆØ¯ Ø¢Ù…Ø§Ø¯Ù‡ Ù†ÛŒØ³Øª.");
+  }
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = String(state.printPreviewFileName || "Permit_QC_Print.html");
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function updateQuickStats(moduleKey: string, rows: Record<string, unknown>[]): void {
-  const isConsultant = normalize(moduleKey) === "consultant";
-  const ids = isConsultant
-    ? {
-        total: "consultant-stat-total",
-        open: "consultant-stat-open",
-        waiting: "consultant-stat-waiting",
-        overdue: "consultant-stat-overdue",
-      }
-    : {
-        total: "contractor-stat-total",
-        open: "contractor-stat-open",
-        waiting: "contractor-stat-waiting",
-        overdue: "contractor-stat-overdue",
-      };
-  const statusOpen = new Set(["DRAFT", "SUBMITTED", "UNDER_REVIEW", "RETURNED"]);
-  const waiting = new Set(["SUBMITTED", "UNDER_REVIEW", "RETURNED"]);
-  const values = {
-    total: rows.length,
-    open: rows.filter((row) => statusOpen.has(upper(row.status_code))).length,
-    waiting: rows.filter((row) => waiting.has(upper(row.status_code))).length,
-    overdue: 0,
-  };
-  Object.entries(ids).forEach(([key, id]) => {
-    const el = getElement(id);
-    if (el) el.textContent = String(values[key] ?? 0);
-  });
+  updatePermitQuickStats({ moduleKey, rows, getElement, normalize, upper });
+}
+
+function updateListMeta(moduleKey: string, rows: Record<string, unknown>[], total: number): void {
+  const key = keyOf(moduleKey);
+  updatePermitListMeta({ key, rows, total, getElement, inputValue });
+  return;
+  const countEl = getElement(`pqc-list-count-${key}`);
+  if (countEl) {
+    const shown = rows.length;
+    countEl.textContent = total > shown ? `${shown} Ø§Ø² ${total} Ù¾Ø±Ù…ÛŒØª` : `${shown} Ù¾Ø±Ù…ÛŒØª`;
+  }
+  const filterIds = [
+    `pqc-filter-search-${key}`,
+    `pqc-filter-status-${key}`,
+    `pqc-filter-project-${key}`,
+    `pqc-filter-discipline-${key}`,
+    `pqc-filter-topic-category-${key}`,
+    `pqc-filter-topic-${key}`,
+    `pqc-filter-work-package-${key}`,
+  ];
+  const activeCount = filterIds.filter((id) => inputValue(id)).length;
+  const filterEl = getElement(`pqc-filter-count-${key}`);
+  if (filterEl) {
+    filterEl.textContent = activeCount ? `${activeCount} ÙÛŒÙ„ØªØ± ÙØ¹Ø§Ù„` : "";
+  }
 }
 
 function renderAttachments(moduleKey: string, rows: Record<string, unknown>[]): void {
   const host = getElement(`pqc-attachments-${keyOf(moduleKey)}`);
-  if (!(host instanceof HTMLElement)) return;
-  if (!rows.length) {
-    host.innerHTML = `<div class="permit-qc-empty">پیوستی ثبت نشده است.</div>`;
-    return;
-  }
-  host.innerHTML = rows
-    .map((row) => {
-      const id = Number(row.id || 0);
-      const module = keyOf(moduleKey);
-      return `
-        <div class="permit-qc-attachment-row">
-          <a href="/api/v1/permit-qc/attachments/${id}/download?module_key=${module}" target="_blank" rel="noopener">${stateBridge.esc(row.file_name || "-")}</a>
-          <button type="button" class="btn-archive-icon" data-pqc-action="delete-attachment" data-pqc-module="${module}" data-pqc-attachment-id="${id}">حذف</button>
-        </div>
-      `;
-    })
-    .join("");
-}
-
-async function loadCatalog(moduleKey: string, deps: PermitQcUiDeps): Promise<void> {
-  const key = keyOf(moduleKey);
-  const state = ensureState(moduleKey);
-  const catalog = asRecord(await dataBridge.catalog(moduleKey, deps));
-  state.actions = asRecord(catalog.actions);
-  const statuses = Array.isArray(catalog.statuses) ? catalog.statuses : [];
-  const select = getElement(`pqc-filter-status-${key}`);
-  if (select instanceof HTMLSelectElement) {
-    const options = [`<option value="">All Statuses</option>`];
-    statuses.forEach((status) => {
-      options.push(`<option value="${stateBridge.esc(status)}">${stateBridge.esc(status)}</option>`);
-    });
-    select.innerHTML = options.join("");
-  }
-}
-
-async function loadList(moduleKey: string, deps: PermitQcUiDeps): Promise<void> {
-  const key = keyOf(moduleKey);
-  const state = ensureState(moduleKey);
-  setLoading(moduleKey, true);
-  try {
-    const body = asRecord(
-      await dataBridge.list(
-        {
-          module_key: key,
-          status_code: inputValue(`pqc-filter-status-${key}`),
-          project_code: inputValue(`pqc-filter-project-${key}`),
-          discipline_code: inputValue(`pqc-filter-discipline-${key}`),
-          permit_no: inputValue(`pqc-filter-permit-${key}`),
-          skip: 0,
-          limit: 200,
-        },
-        deps
-      )
-    );
-    const rows = asRows(body.data);
-    state.rows = rows;
-    stateBridge.renderRows(getElement(`pqc-list-body-${key}`), rows, deps.canEdit());
-    updateQuickStats(moduleKey, rows);
-  } finally {
-    setLoading(moduleKey, false);
-  }
+  renderPermitAttachments({
+    moduleKey,
+    rows,
+    host: host instanceof HTMLElement ? host : null,
+    keyOf,
+    esc: stateBridge.esc,
+    isContractorModule,
+  });
 }
 
 function clearForm(moduleKey: string): void {
@@ -326,14 +2031,28 @@ function clearForm(moduleKey: string): void {
     `pqc-form-project-${key}`,
     `pqc-form-discipline-${key}`,
     `pqc-form-date-${key}`,
+    `pqc-form-topic-category-${key}`,
+    `pqc-form-topic-${key}`,
+    `pqc-form-contract-${key}`,
+    `pqc-form-work-package-${key}`,
     `pqc-form-template-id-${key}`,
+    `pqc-form-template-assignment-${key}`,
+    `pqc-form-template-real-id-${key}`,
     `pqc-form-consultant-org-${key}`,
+    `pqc-form-contract-number-${key}`,
+    `pqc-form-contract-subject-${key}`,
+    `pqc-form-contract-block-${key}`,
     `pqc-form-wall-${key}`,
     `pqc-form-floor-${key}`,
     `pqc-form-elev-start-${key}`,
     `pqc-form-elev-end-${key}`,
     `pqc-form-description-${key}`,
   ].forEach((id) => setInputValue(id, ""));
+  setAssignmentPreviewHint(moduleKey);
+  updateContractSummary(moduleKey);
+  updatePermitWorkScopeSummary(moduleKey);
+  updatePermitAutoMeta(moduleKey);
+  setPermitFormReadonly(moduleKey, !isContractorModule(moduleKey));
 }
 
 function fillForm(moduleKey: string, row: Record<string, unknown>): void {
@@ -344,13 +2063,27 @@ function fillForm(moduleKey: string, row: Record<string, unknown>): void {
   setInputValue(`pqc-form-project-${key}`, row.project_code || "");
   setInputValue(`pqc-form-discipline-${key}`, row.discipline_code || "");
   setInputValue(`pqc-form-date-${key}`, String(row.permit_date || "").slice(0, 10));
-  setInputValue(`pqc-form-template-id-${key}`, row.template_id || "");
+  setInputValue(`pqc-form-topic-category-${key}`, categoryForTopic(getCatalogRows(moduleKey, "topics"), row.topic_code));
+  setInputValue(`pqc-form-topic-${key}`, row.topic_code || "");
+  setInputValue(`pqc-form-contract-${key}`, row.organization_contract_id || "");
+  setInputValue(`pqc-form-work-package-${key}`, row.work_package || "");
+  setInputValue(`pqc-form-template-assignment-${key}`, row.template_assignment_id || "");
+  setInputValue(`pqc-form-template-real-id-${key}`, row.template_id || "");
+  setInputValue(`pqc-form-template-id-${key}`, row.template_assignment_id || row.template_id || "");
   setInputValue(`pqc-form-consultant-org-${key}`, row.consultant_org_id || "");
+  setInputValue(`pqc-form-contract-number-${key}`, row.contract_number || "");
+  setInputValue(`pqc-form-contract-subject-${key}`, row.contract_subject || "");
+  setInputValue(`pqc-form-contract-block-${key}`, row.contract_block || "");
   setInputValue(`pqc-form-wall-${key}`, row.wall_name || "");
   setInputValue(`pqc-form-floor-${key}`, row.floor_label || "");
   setInputValue(`pqc-form-elev-start-${key}`, row.elevation_start || "");
   setInputValue(`pqc-form-elev-end-${key}`, row.elevation_end || "");
   setInputValue(`pqc-form-description-${key}`, row.description || "");
+  updateContractSummary(moduleKey);
+  updatePermitWorkScopeSummary(moduleKey);
+  updatePermitAutoMeta(moduleKey, row);
+  const title = getElement(`pqc-drawer-title-${key}`);
+  if (title) title.textContent = isConsultantModule(moduleKey) ? "Ø¨Ø±Ø±Ø³ÛŒ Ùˆ ØªØ§ÛŒÛŒØ¯ Ù¾Ø±Ù…ÛŒØª" : "Ù¾Ø±Ù…ÛŒØª";
 }
 
 async function openDetail(moduleKey: string, permitId: number, deps: PermitQcUiDeps): Promise<void> {
@@ -360,12 +2093,19 @@ async function openDetail(moduleKey: string, permitId: number, deps: PermitQcUiD
   const data = asRecord(body.data);
   state.selectedPermitId = Number(data.id || 0);
   fillForm(moduleKey, data);
+  if (isContractorModule(moduleKey)) {
+    await refreshModuleCatalogForSelection(moduleKey, deps, "form");
+  }
+  setPermitFormReadonly(moduleKey, isConsultantModule(moduleKey));
   toggleDrawer(moduleKey, true);
   const actions = asRecord(data.allowed_actions);
   const canReview = Boolean(actions.review);
   stateBridge.renderStations(getElement(`pqc-stations-${key}`), asRows(data.stations), canReview);
   stateBridge.renderTimeline(getElement(`pqc-timeline-${key}`), asRows(data.timeline));
   renderAttachments(moduleKey, asRows(data.attachments));
+  if (isContractorModule(moduleKey)) {
+    await previewAssignment(moduleKey, deps).catch(() => {});
+  }
 }
 
 function moduleFromActionElement(actionEl: HTMLElement): string | null {
@@ -378,90 +2118,327 @@ function moduleFromActionElement(actionEl: HTMLElement): string | null {
 
 function buildFormPayload(moduleKey: string): Record<string, unknown> {
   const key = keyOf(moduleKey);
-  return {
-    permit_no: inputValue(`pqc-form-no-${key}`),
-    permit_date: inputValue(`pqc-form-date-${key}`),
-    title: inputValue(`pqc-form-title-${key}`),
-    description: inputValue(`pqc-form-description-${key}`),
-    wall_name: inputValue(`pqc-form-wall-${key}`),
-    floor_label: inputValue(`pqc-form-floor-${key}`),
-    elevation_start: inputValue(`pqc-form-elev-start-${key}`),
-    elevation_end: inputValue(`pqc-form-elev-end-${key}`),
-    project_code: inputValue(`pqc-form-project-${key}`),
-    discipline_code: inputValue(`pqc-form-discipline-${key}`),
-    template_id: inputValue(`pqc-form-template-id-${key}`),
-    consultant_org_id: inputValue(`pqc-form-consultant-org-${key}`),
-  };
+  return buildPermitFormPayload({
+    key,
+    selectedScope: selectedPermitScopeOption(moduleKey),
+    selectedTemplate: selectedModuleTemplateRow(moduleKey),
+    inputValue,
+  });
+}
+
+async function savePermitForm(moduleKey: string, deps: PermitQcUiDeps, submitAfter = false): Promise<void> {
+  if (!isContractorModule(moduleKey)) {
+    deps.showToast?.("Ø¯Ø± Ù‡Ø§Ø¨ Ù†Ø¸Ø§Ø±ØªØŒ Ù…Ø´Ø®ØµØ§Øª Ù¾Ø±Ù…ÛŒØª ÙÙ‚Ø· Ø®ÙˆØ§Ù†Ø¯Ù†ÛŒ Ø§Ø³Øª.", "warning");
+    return;
+  }
+  const state = ensureState(moduleKey);
+  const formPayload = buildFormPayload(moduleKey);
+  const selectedApprover = String(formPayload.approver_org_id || formPayload.consultant_org_id || "").trim();
+  if (!selectedApprover) {
+    const catalog = asRecord(state.catalog);
+    const message = catalog.approval_routes_missing
+      ? "Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±/Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯ Ù‡Ù†ÙˆØ² Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª. Ø§Ø¨ØªØ¯Ø§ Ø¯Ø± ØªÙ†Ø¸ÛŒÙ…Ø§Øª Ø³Ø§Ø²Ù…Ø§Ù†ØŒ ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ Permit/QC Ø±Ø§ Ø§Ø¶Ø§ÙÙ‡ Ú©Ù†ÛŒØ¯."
+      : "Ø³Ø§Ø²Ù…Ø§Ù† ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.";
+    deps.showToast?.(message, "error");
+    return;
+  }
+  const hasScopeOptions = getCatalogRows(moduleKey, "permit_scope_options").length > 0;
+  if (!String(formPayload.template_id || "").trim() || (hasScopeOptions && !String(formPayload.template_assignment_id || "").trim())) {
+    deps.showToast?.("Template Ù…Ø¬Ø§Ø² Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Ù¾Ø±Ù…ÛŒØª Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.", "error");
+    return;
+  }
+  const currentId = Number(inputValue(`pqc-form-id-${keyOf(moduleKey)}`) || 0);
+  await savePermitFormAction({
+    moduleKey,
+    deps,
+    isContractor: isContractorModule(moduleKey),
+    state,
+    formPayload,
+    hasScopeOptions,
+    currentId,
+    submitAfter,
+    formBridge,
+    dataBridge,
+    loadList,
+    openDetail,
+  });
+}
+
+function collectReviewChecks(actionEl: HTMLElement): Record<string, unknown>[] {
+  return collectStationReviewChecks({ actionEl, upper });
 }
 
 function renderTemplateSettingsRoot(): void {
   const root = getElement("consultantPermitQcTemplateRoot");
   if (!(root instanceof HTMLElement) || root.dataset.pqcTemplatesReady === "1") return;
   root.innerHTML = `
-    <div class="permit-qc-template-shell">
-      <div class="module-crud-toolbar">
-        <div class="module-crud-toolbar-left">
-          <button type="button" class="btn btn-primary" data-pqc-template-action="save-template">ذخیره الگو</button>
-          <button type="button" class="btn btn-secondary" data-pqc-template-action="activate-template">اعمال وضعیت</button>
-          <button type="button" class="btn-archive-icon" data-pqc-template-action="refresh" title="به‌روزرسانی">
+    <div class="permit-qc-template-shell permit-qc-wizard-shell permit-qc-settings-table-shell">
+      <div class="permit-qc-wizard-header">
+        <div class="permit-qc-wizard-steps" role="tablist">
+          <button type="button" class="permit-qc-wizard-step is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template">Û±. Ù…Ø´Ø®ØµØ§Øª Template</button>
+          <button type="button" class="permit-qc-wizard-step" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations">Û². Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„</button>
+          <button type="button" class="permit-qc-wizard-step permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls">Û³. Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
+          <button type="button" class="permit-qc-wizard-step" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules">Û´. Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
+        </div>
+        <div class="permit-qc-wizard-actions">
+          <button type="button" class="btn-archive-icon" data-pqc-template-action="refresh" title="Ø¨Ù‡â€ŒØ±ÙˆØ²Ø±Ø³Ø§Ù†ÛŒ">
             <span class="material-icons-round">refresh</span>
           </button>
-        </div>
-        <div class="module-crud-toolbar-right">
-          <input id="pqc-template-id" class="module-crud-input" type="number" min="1" placeholder="شناسه الگو">
-          <input id="pqc-template-code" class="module-crud-input" placeholder="کد الگو">
-          <input id="pqc-template-name" class="module-crud-input" placeholder="نام الگو">
-          <input id="pqc-template-description" class="module-crud-input" placeholder="شرح (اختیاری)">
-          <input id="pqc-template-project" class="module-crud-input" placeholder="کد پروژه (اختیاری)">
-          <input id="pqc-template-discipline" class="module-crud-input" placeholder="کد دیسیپلین (اختیاری)">
-          <label class="permit-qc-inline-check"><input id="pqc-template-active" type="checkbox" checked> فعال</label>
-          <label class="permit-qc-inline-check"><input id="pqc-template-default" type="checkbox"> پیش‌فرض</label>
+          <button type="button" class="btn btn-secondary" data-pqc-template-action="toggle-advanced">Advanced IDs</button>
         </div>
       </div>
 
-      <div class="permit-qc-template-editor-grid">
-        <div class="permit-qc-template-editor-card">
-          <h4>ایستگاه الگو</h4>
-          <div class="permit-qc-template-form-grid">
-            <input id="pqc-station-id" class="module-crud-input" type="number" min="1" placeholder="شناسه ایستگاه (برای ویرایش)">
-            <input id="pqc-station-template-id" class="module-crud-input" type="number" min="1" placeholder="شناسه الگو">
-            <input id="pqc-station-key" class="module-crud-input" placeholder="کلید ایستگاه">
-            <input id="pqc-station-label" class="module-crud-input" placeholder="عنوان ایستگاه">
-            <input id="pqc-station-org-id" class="module-crud-input" type="number" min="1" placeholder="شناسه سازمان (اختیاری)">
-            <input id="pqc-station-sort" class="module-crud-input" type="number" value="0" placeholder="ترتیب نمایش">
-            <label class="permit-qc-inline-check"><input id="pqc-station-required" type="checkbox" checked> اجباری</label>
-            <label class="permit-qc-inline-check"><input id="pqc-station-active" type="checkbox" checked> فعال</label>
+      <div class="permit-qc-wizard-layout">
+        <aside class="permit-qc-template-master permit-qc-template-table-panel">
+          <div class="permit-qc-template-master-head">
+            <div>
+              <strong>Template Ù‡Ø§ÛŒ Permit + QC</strong>
+              <p class="permit-qc-muted-text">TemplateÙ‡Ø§ Ø±Ø§ Ø¯Ø± Ø¬Ø¯ÙˆÙ„ Ù…Ø¯ÛŒØ±ÛŒØª Ú©Ù†ÛŒØ¯Ø› Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯ Ù‡Ø± Template Ø§Ø² Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨ Ø®ÙˆØ§Ù†Ø¯Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.</p>
+            </div>
+            <div class="permit-qc-table-actions">
+              <button type="button" class="btn btn-primary" data-pqc-template-action="new-template">+ Template Ø¬Ø¯ÛŒØ¯</button>
+              <button type="button" class="btn btn-secondary" data-pqc-template-action="open-topic-drawer">+ Ø±Ø³ØªÙ‡ Ø¬Ø¯ÛŒØ¯</button>
+              <button type="button" class="btn btn-secondary" data-pqc-template-action="new-topic">+ Ù…ÙˆØ¶ÙˆØ¹ Ø¬Ø¯ÛŒØ¯</button>
+              <button type="button" class="btn btn-secondary" data-pqc-template-action="open-permit-settings">ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit</button>
+              <button type="button" class="btn-archive-icon" data-pqc-template-action="refresh" title="Ø¨Ù‡â€ŒØ±ÙˆØ²Ø±Ø³Ø§Ù†ÛŒ">
+                <span class="material-icons-round">refresh</span>
+              </button>
+              <button type="button" class="btn btn-secondary" data-pqc-template-action="toggle-advanced">Advanced IDs</button>
+            </div>
           </div>
-          <div class="module-crud-form-actions">
-            <button type="button" class="btn btn-secondary" data-pqc-template-action="save-station">ذخیره ایستگاه</button>
+          <div class="permit-qc-settings-filter-grid">
+            <label><span>Ø¬Ø³ØªØ¬Ùˆ</span><input id="pqc-template-search" class="module-crud-input permit-qc-template-search" placeholder="Ø¬Ø³ØªØ¬Ùˆ Ø¯Ø± Template"></label>
+            <label><span>Ø±Ø³ØªÙ‡</span><select id="pqc-template-filter-topic-category" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ø±Ø³ØªÙ‡â€ŒÙ‡Ø§</option></select></label>
+            <label><span>Ù…ÙˆØ¶ÙˆØ¹</span><select id="pqc-template-filter-topic" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§</option></select></label>
+            <label><span>Ù¾Ø±ÙˆÚ˜Ù‡</span><select id="pqc-template-filter-project" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§</option></select></label>
+            <label><span>Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†</span><select id="pqc-template-filter-discipline" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§</option></select></label>
+            <label><span>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</span><select id="pqc-template-filter-contractor-org-id" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±Ù‡Ø§</option></select></label>
+            <label><span>Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯</span><select id="pqc-template-filter-contract-id" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯Ù‡Ø§</option></select></label>
+            <label><span>Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ</span><select id="pqc-template-filter-work-package" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù¾Ú©ÛŒØ¬â€ŒÙ‡Ø§</option></select></label>
+            <label><span>ÙˆØ¶Ø¹ÛŒØª</span><select id="pqc-template-filter-status" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ ÙˆØ¶Ø¹ÛŒØªâ€ŒÙ‡Ø§</option><option value="active">ÙØ¹Ø§Ù„</option><option value="inactive">ØºÛŒØ±ÙØ¹Ø§Ù„</option></select></label>
+            <label><span>Ø§ÙˆÙ„ÙˆÛŒØª</span><select id="pqc-template-filter-priority" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ø§ÙˆÙ„ÙˆÛŒØªâ€ŒÙ‡Ø§</option><option value="high">Ø¨Ø§Ù„Ø§</option><option value="medium">Ù…ØªÙˆØ³Ø·</option><option value="low">Ù¾Ø§ÛŒÛŒÙ†</option></select></label>
           </div>
-        </div>
+          <div class="permit-qc-table-toolbar">
+            <span id="pqc-template-table-total" class="permit-qc-table-count">Template: 0</span>
+            <button type="button" class="btn-archive-icon" data-pqc-template-action="clear-template-filters">Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† ÙÛŒÙ„ØªØ±Ù‡Ø§</button>
+          </div>
+          <div id="pqc-template-list" class="permit-qc-template-list"></div>
+        </aside>
 
-        <div class="permit-qc-template-editor-card">
-          <h4>آیتم کنترل الگو</h4>
-          <div class="permit-qc-template-form-grid">
-            <input id="pqc-check-id" class="module-crud-input" type="number" min="1" placeholder="شناسه کنترل (برای ویرایش)">
-            <input id="pqc-check-template-id" class="module-crud-input" type="number" min="1" placeholder="شناسه الگو">
-            <input id="pqc-check-station-id" class="module-crud-input" type="number" min="1" placeholder="شناسه ایستگاه">
-            <input id="pqc-check-code" class="module-crud-input" placeholder="کد کنترل">
-            <input id="pqc-check-label" class="module-crud-input" placeholder="عنوان کنترل">
-            <select id="pqc-check-type" class="module-crud-select">
-              <option value="BOOLEAN">بولی</option>
-              <option value="TEXT">متنی</option>
-              <option value="NUMBER">عددی</option>
-              <option value="DATE">تاریخ</option>
-            </select>
-            <input id="pqc-check-sort" class="module-crud-input" type="number" value="0" placeholder="ترتیب نمایش">
-            <label class="permit-qc-inline-check"><input id="pqc-check-required" type="checkbox" checked> اجباری</label>
-            <label class="permit-qc-inline-check"><input id="pqc-check-active" type="checkbox" checked> فعال</label>
-          </div>
-          <div class="module-crud-form-actions">
-            <button type="button" class="btn btn-secondary" data-pqc-template-action="save-check">ذخیره کنترل</button>
-          </div>
-        </div>
+        <main class="permit-qc-wizard-main">
+          <section class="permit-qc-wizard-panel is-active permit-qc-template-table-placeholder" data-pqc-wizard-panel="template" aria-hidden="true"></section>
+
+          <section class="permit-qc-wizard-panel" data-pqc-wizard-panel="stations">
+            <div class="permit-qc-settings-subnav" role="tablist" aria-label="ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit">
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">TemplateÙ‡Ø§</button>
+              <button type="button" class="permit-qc-settings-subtab is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</button>
+              <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
+            </div>
+            <div class="permit-qc-template-editor-card permit-qc-station-toolbar">
+              <div>
+                <h4>Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„</h4>
+                <div id="pqc-station-template-summary" class="permit-qc-muted-text"></div>
+              </div>
+              <button type="button" class="btn btn-primary" data-pqc-template-action="new-station">Ø§ÙØ²ÙˆØ¯Ù† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø¬Ø¯ÛŒØ¯</button>
+            </div>
+            <div class="permit-qc-template-editor-card">
+              <div class="permit-qc-settings-filter-grid is-compact">
+                <label><span>Template</span><select id="pqc-station-template-filter" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ TemplateÙ‡Ø§</option></select></label>
+                <label><span>Ø¬Ø³ØªØ¬Ùˆ</span><input id="pqc-station-search" class="module-crud-input" placeholder="Ù†Ø§Ù… Ø§ÛŒØ³ØªÚ¯Ø§Ù‡"></label>
+                <label><span>ÙˆØ¶Ø¹ÛŒØª</span><select id="pqc-station-status-filter" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ ÙˆØ¶Ø¹ÛŒØªâ€ŒÙ‡Ø§</option><option value="active">ÙØ¹Ø§Ù„</option><option value="inactive">ØºÛŒØ±ÙØ¹Ø§Ù„</option></select></label>
+              </div>
+            </div>
+
+            <div id="pqc-station-editor" class="permit-qc-check-drawer permit-qc-station-manager-drawer" hidden>
+              <div class="permit-qc-check-drawer-backdrop" data-pqc-template-action="cancel-station-edit"></div>
+              <aside class="permit-qc-check-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="pqc-station-editor-title">
+                <div class="permit-qc-check-drawer-header">
+                  <div>
+                    <h3 id="pqc-station-editor-title">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Template</h3>
+                    <p>Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ ÙÙ‚Ø· Ø¨Ø±Ø§ÛŒ Ù‡Ù…ÛŒÙ† Template Ø³Ø§Ø®ØªÙ‡ Ù…ÛŒâ€ŒØ´ÙˆÙ†Ø¯Ø› Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ Ù‡Ù… ÙÙ‚Ø· Ø²ÛŒØ± Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡ ØªØ¹Ø±ÛŒÙ Ù…ÛŒâ€ŒØ´ÙˆÙ†Ø¯.</p>
+                  </div>
+                  <button type="button" class="btn-archive-icon" data-pqc-template-action="cancel-station-edit" aria-label="Ø¨Ø³ØªÙ†">
+                    <span class="material-icons-round">close</span>
+                  </button>
+                </div>
+                <div id="pqc-station-drawer-template-summary" class="permit-qc-selected-summary"></div>
+                <div class="permit-qc-check-drawer-section">
+                  <div class="permit-qc-editor-card-head">
+                    <div>
+                      <h4>Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ø§ÛŒÙ† Template</h4>
+                      <p class="permit-qc-muted-text">ÛŒÚ© Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯ ØªØ§ Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ Ù‡Ù…Ø§Ù† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ù¾Ø§ÛŒÛŒÙ† Ù‡Ù…ÛŒÙ† Ù¾Ù†Ù„ Ù†Ù…Ø§ÛŒØ´ Ø¯Ø§Ø¯Ù‡ Ø´ÙˆØ¯.</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="new-station">+ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø¬Ø¯ÛŒØ¯</button>
+                  </div>
+                  <div id="pqc-station-drawer-list" class="permit-qc-drawer-table-host"></div>
+                </div>
+                <div class="permit-qc-check-drawer-section">
+                  <h4>ØªØ¹Ø±ÛŒÙ / ÙˆÛŒØ±Ø§ÛŒØ´ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡</h4>
+                  <input id="pqc-station-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Station ID">
+                  <input id="pqc-station-template-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Template ID">
+                  <div class="permit-qc-template-form-grid">
+                    <input id="pqc-station-label" class="module-crud-input" placeholder="Ø¹Ù†ÙˆØ§Ù† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡">
+                    <input id="pqc-station-sort" class="module-crud-input permit-qc-advanced-field" type="number" value="0" placeholder="ØªØ±ØªÛŒØ¨ Ù†Ù…Ø§ÛŒØ´">
+                    <label class="permit-qc-inline-check permit-qc-advanced-field"><input id="pqc-station-required" type="checkbox" checked> Ø§Ø¬Ø¨Ø§Ø±ÛŒ</label>
+                    <label class="permit-qc-inline-check permit-qc-advanced-field"><input id="pqc-station-active" type="checkbox" checked> ÙØ¹Ø§Ù„</label>
+                    <input id="pqc-station-key" class="module-crud-input permit-qc-advanced-field" placeholder="Station Key">
+                  </div>
+                  <div class="module-crud-form-actions">
+                    <button type="button" class="btn btn-primary" data-pqc-template-action="save-station">Ø°Ø®ÛŒØ±Ù‡ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡</button>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="cancel-station-edit">Ù„ØºÙˆ</button>
+                  </div>
+                </div>
+                <div id="pqc-station-check-panel" class="permit-qc-check-drawer-section">
+                  <div class="permit-qc-editor-card-head">
+                    <div>
+                      <h4>Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ Ø§ÛŒÙ† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡</h4>
+                      <p id="pqc-station-check-summary" class="permit-qc-muted-text">Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø§Ø² Ø¬Ø¯ÙˆÙ„ Ø¨Ø§Ù„Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="new-station-check">+ Ø¢ÛŒØªÙ… Ø¬Ø¯ÛŒØ¯</button>
+                  </div>
+                  <div id="pqc-station-check-list" class="permit-qc-drawer-table-host"></div>
+                  <div class="permit-qc-template-form-grid">
+                    <input id="pqc-check-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Check ID">
+                    <input id="pqc-check-template-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Template ID">
+                    <input id="pqc-check-station-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Station ID">
+                    <input id="pqc-check-control-item-id" type="hidden">
+                    <input id="pqc-check-label" class="module-crud-input" placeholder="Ø¹Ù†ÙˆØ§Ù† Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ">
+                    <select id="pqc-check-type" class="module-crud-select">
+                      <option value="BOOLEAN">Ø¨Ù„Ù‡/Ø®ÛŒØ±</option>
+                      <option value="TEXT">Ù…ØªÙ†</option>
+                      <option value="NUMBER">Ø¹Ø¯Ø¯</option>
+                      <option value="DATE">ØªØ§Ø±ÛŒØ®</option>
+                    </select>
+                    <label class="permit-qc-inline-check"><input id="pqc-check-required" type="checkbox" checked> Ø§Ø¬Ø¨Ø§Ø±ÛŒ</label>
+                    <input id="pqc-check-code" class="module-crud-input permit-qc-advanced-field" placeholder="Check Code">
+                    <input id="pqc-check-sort" class="module-crud-input permit-qc-advanced-field" type="number" value="0" placeholder="ØªØ±ØªÛŒØ¨ Ù†Ù…Ø§ÛŒØ´">
+                    <label class="permit-qc-inline-check permit-qc-advanced-field"><input id="pqc-check-active" type="checkbox" checked> ÙØ¹Ø§Ù„</label>
+                  </div>
+                  <div class="module-crud-form-actions">
+                    <button type="button" class="btn btn-primary" data-pqc-template-action="save-check">Ø°Ø®ÛŒØ±Ù‡ Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ</button>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="new-station-check">Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† ÙØ±Ù… Ø¢ÛŒØªÙ…</button>
+                  </div>
+                </div>
+              </aside>
+            </div>
+
+            <div id="pqc-station-list" class="permit-qc-station-list"></div>
+          </section>
+
+          <section class="permit-qc-wizard-panel permit-qc-advanced-field" data-pqc-wizard-panel="controls">
+            <div class="permit-qc-settings-subnav" role="tablist" aria-label="ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit">
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">TemplateÙ‡Ø§</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</button>
+              <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
+            </div>
+            <div class="permit-qc-template-editor-card permit-qc-control-guide">
+              <h4>Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</h4>
+              <p>Ø§ÛŒÙ† ØªØ¨ ÙÙ‚Ø· Ø¨Ø±Ø§ÛŒ Ø³Ø§Ø®ØªØŒ ÙˆÛŒØ±Ø§ÛŒØ´ Ùˆ ÙØ¹Ø§Ù„/ØºÛŒØ±ÙØ¹Ø§Ù„ Ú©Ø±Ø¯Ù† Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ø§ØªØ§Ù„ÙˆÚ¯ Ø§Ø³Øª. Ø§ØªØµØ§Ù„ Ø¢ÛŒØªÙ… Ø¨Ù‡ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø§Ø² ØªØ¨ Â«Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„Â» Ùˆ Ø¯Ú©Ù…Ù‡ Â«Ø§ÙØ²ÙˆØ¯Ù† Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒÂ» Ø¯Ø§Ø®Ù„ Ú©Ø§Ø±Øª Ù‡Ù…Ø§Ù† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø§Ù†Ø¬Ø§Ù… Ù…ÛŒâ€ŒØ´ÙˆØ¯.</p>
+            </div>
+
+            <div class="permit-qc-template-editor-card">
+              <div class="permit-qc-editor-card-head">
+                <h4>Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</h4>
+                <button type="button" class="btn btn-primary" data-pqc-template-action="new-control-item">Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ Ø¬Ø¯ÛŒØ¯</button>
+              </div>
+              <div class="permit-qc-template-form-grid permit-qc-control-filters">
+                <input id="pqc-control-item-search" class="module-crud-input" placeholder="Ø¬Ø³ØªØ¬ÙˆÛŒ Ø¹Ù†ÙˆØ§Ù† ÛŒØ§ Ú©Ø¯">
+                <select id="pqc-control-item-topic-category-filter" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ø±Ø³ØªÙ‡â€ŒÙ‡Ø§</option></select>
+                <select id="pqc-control-item-topic-filter" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§</option></select>
+                <select id="pqc-control-item-type-filter" class="module-crud-select">
+                  <option value="">Ù‡Ù…Ù‡ Ù†ÙˆØ¹â€ŒÙ‡Ø§</option>
+                  <option value="BOOLEAN">Ø¨Ù„Ù‡/Ø®ÛŒØ±</option>
+                  <option value="TEXT">Ù…ØªÙ†</option>
+                  <option value="NUMBER">Ø¹Ø¯Ø¯</option>
+                  <option value="DATE">ØªØ§Ø±ÛŒØ®</option>
+                </select>
+                <label class="permit-qc-inline-check"><input id="pqc-control-item-active-only" type="checkbox" checked> ÙÙ‚Ø· ÙØ¹Ø§Ù„â€ŒÙ‡Ø§</label>
+              </div>
+            </div>
+
+            <div id="pqc-control-item-editor" class="permit-qc-check-drawer permit-qc-side-drawer--right" hidden>
+              <div class="permit-qc-check-drawer-backdrop" data-pqc-template-action="cancel-control-item-edit"></div>
+              <aside class="permit-qc-check-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="pqc-control-item-editor-title">
+                <div class="permit-qc-check-drawer-header">
+                  <div>
+                    <h3 id="pqc-control-item-editor-title">Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ Ø¬Ø¯ÛŒØ¯</h3>
+                    <p>Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ Ø±Ø§ Ù…Ø¯ÛŒØ±ÛŒØª Ú©Ù†ÛŒØ¯Ø› Ø§ØªØµØ§Ù„ Ø¢ÛŒØªÙ… Ø¨Ù‡ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡ Ø§Ø² Ø¬Ø¯ÙˆÙ„ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ Ø§Ù†Ø¬Ø§Ù… Ù…ÛŒâ€ŒØ´ÙˆØ¯.</p>
+                  </div>
+                  <button type="button" class="btn-archive-icon" data-pqc-template-action="cancel-control-item-edit" aria-label="Ø¨Ø³ØªÙ†">
+                    <span class="material-icons-round">close</span>
+                  </button>
+                </div>
+                <div class="permit-qc-check-drawer-section">
+                  <input id="pqc-control-item-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Control Item ID">
+                  <div class="permit-qc-template-form-grid">
+                    <input id="pqc-control-item-label" class="module-crud-input" placeholder="Ø¹Ù†ÙˆØ§Ù†">
+                    <select id="pqc-control-item-topic-category" class="module-crud-select"><option value="">Ø±Ø³ØªÙ‡</option></select>
+                    <select id="pqc-control-item-topic" class="module-crud-select"><option value="">Ù…ÙˆØ¶ÙˆØ¹</option></select>
+                    <input id="pqc-control-item-description" class="module-crud-input" placeholder="Ø´Ø±Ø­">
+                    <select id="pqc-control-item-type" class="module-crud-select">
+                      <option value="BOOLEAN">Ø¨Ù„Ù‡/Ø®ÛŒØ±</option>
+                      <option value="TEXT">Ù…ØªÙ†</option>
+                      <option value="NUMBER">Ø¹Ø¯Ø¯</option>
+                      <option value="DATE">ØªØ§Ø±ÛŒØ®</option>
+                    </select>
+                    <input id="pqc-control-item-sort" class="module-crud-input" type="number" value="0" placeholder="ØªØ±ØªÛŒØ¨">
+                    <label class="permit-qc-inline-check"><input id="pqc-control-item-required" type="checkbox" checked> Ø§Ø¬Ø¨Ø§Ø±ÛŒ</label>
+                    <label class="permit-qc-inline-check"><input id="pqc-control-item-active" type="checkbox" checked> ÙØ¹Ø§Ù„</label>
+                    <input id="pqc-control-item-code" class="module-crud-input permit-qc-advanced-field" placeholder="Code">
+                  </div>
+                  <div class="module-crud-form-actions">
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="save-control-item">Ø°Ø®ÛŒØ±Ù‡ Ø¢ÛŒØªÙ… Ú©Ø§ØªØ§Ù„ÙˆÚ¯</button>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="cancel-control-item-edit">Ù„ØºÙˆ</button>
+                  </div>
+                </div>
+              </aside>
+            </div>
+            <div id="pqc-control-item-list" class="permit-qc-template-list"></div>
+          </section>
+
+          <section class="permit-qc-wizard-panel" data-pqc-wizard-panel="rules">
+            <div class="permit-qc-settings-subnav" role="tablist" aria-label="ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit">
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">TemplateÙ‡Ø§</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</button>
+              <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
+              <button type="button" class="permit-qc-settings-subtab is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
+            </div>
+            <div class="permit-qc-template-editor-card">
+              <h4>Rule Builder Ø§Ù†ØªØ³Ø§Ø¨ Template</h4>
+              <p class="permit-qc-muted-text">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨ Ù…Ø´Ø®Øµ Ù…ÛŒâ€ŒÚ©Ù†Ù†Ø¯ Ù‡Ø± Template Ø¯Ø± Ú©Ø¯Ø§Ù… Ù¾Ø±ÙˆÚ˜Ù‡ØŒ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†ØŒ Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±ØŒ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯ Ùˆ Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ Ù‚Ø§Ø¨Ù„ Ø§Ø³ØªÙØ§Ø¯Ù‡ Ø§Ø³Øª. Ø±Ø³ØªÙ‡ Ùˆ Ù…ÙˆØ¶ÙˆØ¹ Ø§Ø² Ø®ÙˆØ¯ Template Ù…ÛŒâ€ŒØ¢ÛŒØ¯ Ùˆ Ø¯Ø± Ø§ÛŒÙ† Ø¨Ø®Ø´ Ø¯ÙˆØ¨Ø§Ø±Ù‡ Ø§Ù†ØªØ®Ø§Ø¨ Ù†Ù…ÛŒâ€ŒØ´ÙˆØ¯.</p>
+              <input id="pqc-assignment-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Rule ID">
+              <div class="permit-qc-section-label">Ø´Ø±Ø·â€ŒÙ‡Ø§ÛŒ Ø§Ù†ØªØ³Ø§Ø¨</div>
+              <div class="permit-qc-template-form-grid">
+                <select id="pqc-assignment-template-id" class="module-crud-select"><option value="">Template</option></select>
+                <select id="pqc-assignment-project" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§</option></select>
+                <select id="pqc-assignment-discipline" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§</option></select>
+                <select id="pqc-assignment-work-package" class="module-crud-select"><option value="">Work package</option></select>
+                <select id="pqc-assignment-contractor-org-id" class="module-crud-select"><option value="">Contractor</option></select>
+                <select id="pqc-assignment-contract-id" class="module-crud-select"><option value="">Contract</option></select>
+              </div>
+              <div class="permit-qc-section-label">Ø§ÙˆÙ„ÙˆÛŒØª Ùˆ ÙˆØ¶Ø¹ÛŒØª</div>
+              <div class="permit-qc-template-form-grid">
+                <input id="pqc-assignment-priority" class="module-crud-input" type="number" value="100" placeholder="Priority">
+                <label class="permit-qc-inline-check"><input id="pqc-assignment-active" type="checkbox" checked> ÙØ¹Ø§Ù„</label>
+              </div>
+              <div class="module-crud-form-actions">
+                <button type="button" class="btn btn-secondary" data-pqc-template-action="preview-rule">Preview Rule</button>
+                <button type="button" class="btn btn-primary" data-pqc-template-action="save-assignment">Ø°Ø®ÛŒØ±Ù‡ Ù‚Ø§Ù†ÙˆÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
+              </div>
+              <div id="pqc-rule-preview" class="permit-qc-empty"></div>
+              <div id="pqc-assignment-list" class="permit-qc-template-list"></div>
+            </div>
+          </section>
+        </main>
       </div>
 
-      <div id="pqc-template-list" class="permit-qc-template-list"></div>
+      ${renderTemplateEditorDrawerHtml()}
+
+      ${renderTopicDrawerHtml()}
+
+      ${renderCheckDrawerShellHtml()}
     </div>
   `;
   root.dataset.pqcTemplatesReady = "1";
@@ -479,6 +2456,477 @@ function setBoolChecked(id: string, value: unknown): void {
   }
 }
 
+function syncWizardUi(): void {
+  if (!TEMPLATE_STATE.advanced && normalize(TEMPLATE_STATE.wizardStep) === "controls") {
+    TEMPLATE_STATE.wizardStep = "stations";
+  }
+  const step = TEMPLATE_STATE.wizardStep || "template";
+  const shell = document.querySelector<HTMLElement>(".permit-qc-settings-table-shell");
+  if (shell) {
+    const normalizedStep = normalize(step);
+    shell.classList.toggle("is-template-table-view", normalizedStep === "template");
+    shell.classList.toggle("is-permit-settings-view", ["stations", "controls"].includes(normalizedStep));
+    shell.classList.toggle("is-assignment-rules-view", normalizedStep === "rules");
+  }
+  document.querySelectorAll<HTMLElement>("[data-pqc-wizard-panel]").forEach((panel) => {
+    panel.classList.toggle("is-active", normalize(panel.dataset.pqcWizardPanel) === normalize(step));
+  });
+  document.querySelectorAll<HTMLElement>("[data-pqc-template-step]").forEach((button) => {
+    button.classList.toggle("is-active", normalize(button.dataset.pqcTemplateStep) === normalize(step));
+  });
+  document.querySelectorAll<HTMLElement>("[data-pqc-settings-step]").forEach((button) => {
+    button.classList.toggle("is-active", normalize(button.dataset.pqcSettingsStep) === normalize(step));
+  });
+  document.querySelectorAll<HTMLElement>(".permit-qc-advanced-field").forEach((field) => {
+    field.classList.toggle("is-visible", Boolean(TEMPLATE_STATE.advanced));
+  });
+  document.querySelectorAll<HTMLElement>("[data-pqc-check-drawer-panel]").forEach((panel) => {
+    panel.hidden = normalize(panel.dataset.pqcCheckDrawerPanel) !== normalize(TEMPLATE_STATE.checkDrawerMode || "catalog");
+  });
+  document.querySelectorAll<HTMLElement>("[data-pqc-check-drawer-mode]").forEach((button) => {
+    button.classList.toggle("is-active", normalize(button.dataset.pqcCheckDrawerMode) === normalize(TEMPLATE_STATE.checkDrawerMode || "catalog"));
+  });
+  document.querySelectorAll<HTMLElement>("[data-pqc-topic-mode-panel]").forEach((panel) => {
+    panel.hidden = normalize(panel.dataset.pqcTopicModePanel) !== normalize(TEMPLATE_STATE.topicDrawerMode || "category");
+  });
+  document.querySelectorAll<HTMLElement>("[data-pqc-topic-mode]").forEach((button) => {
+    button.classList.toggle("is-active", normalize(button.dataset.pqcTopicMode) === normalize(TEMPLATE_STATE.topicDrawerMode || "category"));
+  });
+}
+
+function rowStatusBadge(isActive: unknown): string {
+  const active = isActive !== false;
+  return `<span class="module-crud-status is-${active ? "active" : "inactive"}">${active ? "ÙØ¹Ø§Ù„" : "ØºÛŒØ±ÙØ¹Ø§Ù„"}</span>`;
+}
+
+function templateAssignments(templateId: number): Record<string, unknown>[] {
+  return TEMPLATE_STATE.assignments.filter((row) => Number(row.template_id || 0) === Number(templateId || 0));
+}
+
+function assignmentTemplate(row: Record<string, unknown>): Record<string, unknown> | null {
+  return findTemplateRow(Number(row.template_id || 0));
+}
+
+function activeAssignmentRows(templateId: number): Record<string, unknown>[] {
+  return templateAssignments(templateId).filter((row) => row.is_active !== false);
+}
+
+function assignmentCount(templateId: number): number {
+  return activeAssignmentRows(templateId).length;
+}
+
+function templateTopPriority(templateId: number): number | null {
+  const priorities = activeAssignmentRows(templateId)
+    .map((row) => Number(row.priority || 0))
+    .filter((value) => Number.isFinite(value));
+  if (!priorities.length) return null;
+  return Math.min(...priorities);
+}
+
+function priorityBadge(priority: number | null): string {
+  if (priority === null) return `<span class="permit-qc-priority-pill is-muted">-</span>`;
+  const level = priority <= 100 ? "is-high" : priority <= 300 ? "is-medium" : "is-low";
+  const label = priority <= 100 ? "Ø¨Ø§Ù„Ø§" : priority <= 300 ? "Ù…ØªÙˆØ³Ø·" : "Ù¾Ø§ÛŒÛŒÙ†";
+  return `<span class="permit-qc-priority-pill ${level}">${stateBridge.esc(label)} Â· ${stateBridge.esc(priority)}</span>`;
+}
+
+function formatRuleValue(value: unknown, fallback = "Ù‡Ù…Ù‡"): string {
+  const text = String(value ?? "").trim();
+  return text || fallback;
+}
+
+function assignmentScopeText(row: Record<string, unknown>): string {
+  return [
+    `Ù¾Ø±ÙˆÚ˜Ù‡: ${formatRuleValue(row.project_code)}`,
+    TEMPLATE_STATE.advanced ? `Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${formatRuleValue(row.discipline_code)}` : "",
+    `Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±: ${formatRuleValue(row.contractor_org_name || row.contractor_org_code || row.contractor_org_id)}`,
+    `Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯: ${formatRuleValue(row.contract_number || row.organization_contract_id)}`,
+    `Ù¾Ú©ÛŒØ¬: ${formatRuleValue(row.work_package)}`,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+}
+
+function templateScopeSummary(templateId: number): string {
+  const rows = activeAssignmentRows(templateId);
+  if (!rows.length) return "Ø¨Ø¯ÙˆÙ† Ù‚Ø§Ù†ÙˆÙ† Ø§Ù†ØªØ³Ø§Ø¨";
+  const first = rows[0];
+  const more = rows.length > 1 ? ` +${rows.length - 1}` : "";
+  return `${assignmentScopeText(first)}${more}`;
+}
+
+function templateMatchesFilters(row: Record<string, unknown>): boolean {
+  const templateId = Number(row.id || 0);
+  const assignments = activeAssignmentRows(templateId);
+  const search = normalize(TEMPLATE_STATE.templateSearch || inputValue("pqc-template-search"));
+  const category = normalize(TEMPLATE_STATE.templateCategoryFilter || inputValue("pqc-template-filter-topic-category"));
+  const topic = normalize(TEMPLATE_STATE.templateTopicFilter || inputValue("pqc-template-filter-topic"));
+  const project = normalize(TEMPLATE_STATE.templateProjectFilter || inputValue("pqc-template-filter-project"));
+  const discipline = normalize(TEMPLATE_STATE.templateDisciplineFilter || inputValue("pqc-template-filter-discipline"));
+  const contractor = normalize(TEMPLATE_STATE.templateContractorFilter || inputValue("pqc-template-filter-contractor-org-id"));
+  const contract = normalize(TEMPLATE_STATE.templateContractFilter || inputValue("pqc-template-filter-contract-id"));
+  const workPackage = normalize(TEMPLATE_STATE.templateWorkPackageFilter || inputValue("pqc-template-filter-work-package"));
+  const status = normalize(TEMPLATE_STATE.templateStatusFilter || inputValue("pqc-template-filter-status"));
+  const priority = normalize(TEMPLATE_STATE.templatePriorityFilter || inputValue("pqc-template-filter-priority"));
+  const rowCategory = normalize(categoryForTopic(TEMPLATE_STATE.topics, row.topic_code));
+  if (category && rowCategory !== category) return false;
+  if (topic && normalize(row.topic_code) !== topic) return false;
+  if (status === "active" && row.is_active === false) return false;
+  if (status === "inactive" && row.is_active !== false) return false;
+  if (project && !assignments.some((assignment) => normalize(assignment.project_code) === project)) return false;
+  if (discipline && !assignments.some((assignment) => normalize(assignment.discipline_code) === discipline)) return false;
+  if (contractor && !assignments.some((assignment) => normalize(assignment.contractor_org_id) === contractor)) return false;
+  if (contract && !assignments.some((assignment) => normalize(assignment.organization_contract_id) === contract)) return false;
+  if (workPackage && !assignments.some((assignment) => normalize(assignment.work_package) === workPackage)) return false;
+  const topPriority = templateTopPriority(templateId);
+  if (priority === "high" && !(topPriority !== null && topPriority <= 100)) return false;
+  if (priority === "medium" && !(topPriority !== null && topPriority > 100 && topPriority <= 300)) return false;
+  if (priority === "low" && !(topPriority !== null && topPriority > 300)) return false;
+  if (!search) return true;
+  const haystack = normalize(
+    [
+      row.code,
+      row.name,
+      row.topic_category_code,
+      row.topic_category_label,
+      row.topic_label,
+      row.topic_code,
+      templateScopeSummary(templateId),
+    ]
+      .filter(Boolean)
+      .join(" ")
+  );
+  return haystack.includes(search);
+}
+
+function renderTemplateMaster(): void {
+  const host = getElement("pqc-template-list");
+  if (!(host instanceof HTMLElement)) return;
+  const rows = TEMPLATE_STATE.rows.filter(templateMatchesFilters);
+  const total = getElement("pqc-template-table-total");
+  if (total) total.textContent = `Template: ${rows.length}`;
+  host.innerHTML = renderPermitTemplateTable({
+    rows,
+    topics: TEMPLATE_STATE.topics,
+    selectedTemplateId: Number(TEMPLATE_STATE.selectedTemplateId || 0),
+    advanced: Boolean(TEMPLATE_STATE.advanced),
+    esc: stateBridge.esc,
+    asRows,
+    topicRowByCode,
+    topicCategoryLabel,
+    topicLabel,
+    templateScopeSummary,
+    templateTopPriority,
+    priorityBadge,
+    assignmentCount,
+    rowStatusBadge,
+  });
+}
+
+function selectedTemplateRow(): Record<string, unknown> | null {
+  return findTemplateRow(TEMPLATE_STATE.selectedTemplateId);
+}
+
+function renderSelectedTemplateSummary(): void {
+  const template = selectedTemplateRow();
+  const disciplinePart = TEMPLATE_STATE.advanced ? ` | Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${template?.discipline_code || "Ù‡Ù…Ù‡"}` : "";
+  const categoryPart = template?.topic_code
+    ? ` | Ø±Ø³ØªÙ‡: ${topicCategoryLabel(topicRowByCode(TEMPLATE_STATE.topics, template.topic_code))}`
+    : " | Ø±Ø³ØªÙ‡: Ù‡Ù…Ù‡";
+  const text = template
+    ? `Template Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡: ${templateLabel(template)}${disciplinePart}${categoryPart} | Ù…ÙˆØ¶ÙˆØ¹: ${template.topic_label || template.topic_code || "Ù‡Ù…Ù‡"}`
+    : "Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Template Ø§Ø² Ø¬Ø¯ÙˆÙ„ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.";
+  ["pqc-selected-template-summary", "pqc-station-template-summary"].forEach((id) => {
+    const host = getElement(id);
+    if (host) host.textContent = text;
+  });
+}
+
+function setSideDrawerOpen(id: string, open: boolean): void {
+  const drawer = getElement(id);
+  if (!(drawer instanceof HTMLElement)) return;
+  if (open) {
+    drawer.hidden = false;
+    window.requestAnimationFrame(() => drawer.classList.add("is-open"));
+  } else {
+    drawer.classList.remove("is-open");
+    window.setTimeout(() => {
+      if (!drawer.classList.contains("is-open")) drawer.hidden = true;
+    }, 180);
+  }
+  syncWizardUi();
+}
+
+function setTemplateDrawerOpen(open: boolean): void {
+  const title = getElement("pqc-template-editor-drawer-title");
+  if (title) title.textContent = inputValue("pqc-template-id") ? "ÙˆÛŒØ±Ø§ÛŒØ´ Ù…Ø´Ø®ØµØ§Øª Template" : "ØªØ¹Ø±ÛŒÙ Ø§Ù„Ú¯ÙˆÛŒ Ø¬Ø¯ÛŒØ¯";
+  setSideDrawerOpen("pqc-template-editor-drawer", open);
+}
+
+function setTopicDrawerOpen(open: boolean): void {
+  const title = getElement("pqc-topic-drawer-title");
+  if (title) {
+    if (TEMPLATE_STATE.topicDrawerMode === "topic") {
+      title.textContent = inputValue("pqc-topic-id") ? "ÙˆÛŒØ±Ø§ÛŒØ´ Ù…ÙˆØ¶ÙˆØ¹ Ù¾Ø±Ù…ÛŒØª" : "ØªØ¹Ø±ÛŒÙ Ù…ÙˆØ¶ÙˆØ¹ Ø¬Ø¯ÛŒØ¯";
+    } else {
+      title.textContent = "ØªØ¹Ø±ÛŒÙ Ø±Ø³ØªÙ‡ Ø¬Ø¯ÛŒØ¯";
+    }
+  }
+  setSideDrawerOpen("pqc-topic-drawer", open);
+}
+
+function setStationEditorOpen(open: boolean): void {
+  TEMPLATE_STATE.stationEditorOpen = open;
+  const title = getElement("pqc-station-editor-title");
+  if (title) title.textContent = "Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Template";
+  if (open) renderStationManagerDrawer();
+  setSideDrawerOpen("pqc-station-editor", open);
+}
+
+function clearStationForm(): void {
+  const templateId = TEMPLATE_STATE.selectedTemplateId || Number(inputValue("pqc-template-id") || 0);
+  setInputValue("pqc-station-id", "");
+  setInputValue("pqc-station-template-id", templateId || "");
+  setInputValue("pqc-station-key", "");
+  setInputValue("pqc-station-label", "");
+  setInputValue("pqc-station-org-id", "");
+  const stationCount = asRows(selectedTemplateRow()?.stations).length;
+  setInputValue("pqc-station-sort", stationCount + 1);
+  setBoolChecked("pqc-station-required", true);
+  setBoolChecked("pqc-station-active", true);
+}
+
+function setControlItemEditorOpen(open: boolean): void {
+  TEMPLATE_STATE.controlItemEditorOpen = open;
+  const title = getElement("pqc-control-item-editor-title");
+  if (title) title.textContent = inputValue("pqc-control-item-id") ? "ÙˆÛŒØ±Ø§ÛŒØ´ Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ" : "Ø¢ÛŒØªÙ… Ú©Ù†ØªØ±Ù„ÛŒ Ø¬Ø¯ÛŒØ¯";
+  setSideDrawerOpen("pqc-control-item-editor", open);
+}
+
+function clearControlItemForm(): void {
+  setInputValue("pqc-control-item-id", "");
+  setInputValue("pqc-control-item-code", "");
+  setInputValue("pqc-control-item-label", "");
+  setInputValue("pqc-control-item-description", "");
+  const topic = selectedTemplateRow()?.topic_code || "";
+  setInputValue("pqc-control-item-topic-category", categoryForTopic(TEMPLATE_STATE.topics, topic));
+  setInputValue("pqc-control-item-topic", topic);
+  setInputValue("pqc-control-item-type", "BOOLEAN");
+  setInputValue("pqc-control-item-sort", TEMPLATE_STATE.controlItems.length + 1);
+  setBoolChecked("pqc-control-item-required", true);
+  setBoolChecked("pqc-control-item-active", true);
+}
+
+function generatedStationKey(label: string): string {
+  const template = selectedTemplateRow();
+  const seed = Date.now().toString(36).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(-5);
+  const base = `${codeToken(template?.topic_code || template?.code || "ST", "ST", 6)}_${codeToken(label, "STAGE", 8)}_${seed}`;
+  const existing = new Set(asRows(template?.stations).map((station) => upper(station.station_key)));
+  if (!existing.has(base)) return base;
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${base}_${Math.floor(Math.random() * 1000)}`;
+}
+
+function generatedCatalogControlItemCode(label: string): string {
+  const topic = inputValue("pqc-control-item-topic") || "CTRL";
+  const seed = Date.now().toString(36).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(-5);
+  const base = `${codeToken(topic, "CTRL", 6)}_${codeToken(label, "ITEM", 10)}_${seed}`;
+  const existing = new Set(TEMPLATE_STATE.controlItems.map((item) => upper(item.code)));
+  if (!existing.has(base)) return base;
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${base}_${Math.floor(Math.random() * 1000)}`;
+}
+
+function renderStationList(): void {
+  const host = getElement("pqc-station-list");
+  if (!(host instanceof HTMLElement)) return;
+  const templateFilter = Number(TEMPLATE_STATE.stationTemplateFilter || inputValue("pqc-station-template-filter") || 0);
+  const search = normalize(TEMPLATE_STATE.stationSearch || inputValue("pqc-station-search"));
+  const status = normalize(TEMPLATE_STATE.stationStatusFilter || inputValue("pqc-station-status-filter"));
+  const stationRows = TEMPLATE_STATE.rows
+    .filter((template) => !templateFilter || Number(template.id || 0) === templateFilter)
+    .flatMap((template) =>
+      asRows(template.stations).map((station) => ({
+        ...station,
+        template_id: template.id,
+        template_name: template.name,
+        template_code: template.code,
+        template_topic_code: template.topic_code,
+      }))
+    )
+    .filter((station) => {
+      if (status === "active" && station.is_active === false) return false;
+      if (status === "inactive" && station.is_active !== false) return false;
+      if (!search) return true;
+      const haystack = normalize([station.station_key, station.station_label, station.template_name, station.topic_code].filter(Boolean).join(" "));
+      return haystack.includes(search);
+    })
+    .sort((a, b) => {
+      const templateCompare = String(a.template_name || "").localeCompare(String(b.template_name || ""));
+      if (templateCompare) return templateCompare;
+      return Number(a.sort_order || 0) - Number(b.sort_order || 0);
+    });
+  host.innerHTML = renderPermitStationTable({
+    rows: stationRows,
+    advanced: Boolean(TEMPLATE_STATE.advanced),
+    esc: stateBridge.esc,
+    asRows,
+    rowStatusBadge,
+  });
+}
+
+function renderTemplateSettingsViews(): void {
+  renderTemplateMaster();
+  renderSelectedTemplateSummary();
+  renderStationList();
+  renderControlItemList();
+  renderAssignmentList();
+  renderTemplateDrawerAssignmentList();
+  renderTemplateAssignmentTopicBadge();
+  renderTopicCategoryList();
+  if (TEMPLATE_STATE.stationEditorOpen) renderStationManagerDrawer();
+}
+
+function clearTemplateForm(): void {
+  [
+    "pqc-template-id",
+    "pqc-template-code",
+    "pqc-template-name",
+    "pqc-template-description",
+    "pqc-template-project",
+    "pqc-template-topic-category",
+    "pqc-template-discipline",
+    "pqc-template-topic",
+    "pqc-topic-category-code",
+    "pqc-topic-category-label",
+    "pqc-station-template-id",
+    "pqc-check-template-id",
+    "pqc-assignment-template-id",
+    "pqc-template-assignment-id",
+    "pqc-template-assignment-project",
+    "pqc-template-assignment-discipline",
+    "pqc-template-assignment-contractor-org-id",
+    "pqc-template-assignment-contract-id",
+    "pqc-template-assignment-work-package",
+  ].forEach((id) => setInputValue(id, ""));
+  setInputValue("pqc-topic-category-code", "GENERAL");
+  setInputValue("pqc-topic-category-label", "Ø¹Ù…ÙˆÙ…ÛŒ");
+  setBoolChecked("pqc-template-active", true);
+  setBoolChecked("pqc-template-default", false);
+  TEMPLATE_STATE.selectedTemplateId = 0;
+  TEMPLATE_STATE.selectedStationId = 0;
+  TEMPLATE_STATE.stationEditorOpen = false;
+  TEMPLATE_STATE.controlItemEditorOpen = false;
+  setStationEditorOpen(false);
+  setControlItemEditorOpen(false);
+  clearTemplateAssignmentForm();
+}
+
+function clearTopicForm(): void {
+  setInputValue("pqc-topic-id", "");
+  setInputValue("pqc-topic-category-code", "");
+  setInputValue("pqc-topic-category-label", "");
+  setInputValue("pqc-topic-category-select", "");
+  setInputValue("pqc-topic-code", "");
+  setInputValue("pqc-topic-label", "");
+  setInputValue("pqc-topic-description", "");
+  setInputValue("pqc-topic-sort", TEMPLATE_STATE.topics.length + 1);
+  setBoolChecked("pqc-topic-active", true);
+}
+
+function clearTopicCategoryForm(): void {
+  setInputValue("pqc-topic-category-title", "");
+  setInputValue("pqc-topic-category-code-only", "");
+  setBoolChecked("pqc-topic-category-active", true);
+}
+
+function clearTemplateAssignmentForm(prefix = "pqc-template-assignment"): void {
+  [
+    `${prefix}-id`,
+    `${prefix}-project`,
+    `${prefix}-discipline`,
+    `${prefix}-contractor-org-id`,
+    `${prefix}-contract-id`,
+    `${prefix}-work-package`,
+  ].forEach((id) => setInputValue(id, ""));
+  setInputValue(`${prefix}-priority`, "100");
+  setBoolChecked(`${prefix}-active`, true);
+  const preview = getElement(`${prefix}-preview`);
+  if (preview) {
+    preview.className = "permit-qc-empty";
+    preview.textContent = "";
+  }
+}
+
+function setAssignmentFields(prefix: string, row: Record<string, unknown>): void {
+  setInputValue(`${prefix}-id`, row.id || "");
+  setInputValue(`${prefix}-project`, row.project_code || "");
+  setInputValue(`${prefix}-discipline`, row.discipline_code || "");
+  setInputValue(`${prefix}-work-package`, row.work_package || "");
+  setInputValue(`${prefix}-contractor-org-id`, row.contractor_org_id || "");
+  setInputValue(`${prefix}-contract-id`, row.organization_contract_id || "");
+  setInputValue(`${prefix}-priority`, row.priority || 100);
+  setBoolChecked(`${prefix}-active`, Boolean(row.is_active));
+}
+
+function renderTemplateAssignmentTopicBadge(): void {
+  const host = getElement("pqc-template-assignment-topic-badge");
+  if (!(host instanceof HTMLElement)) return;
+  const template = selectedTemplateRow();
+  const topic = topicRowByCode(TEMPLATE_STATE.topics, template?.topic_code);
+  host.innerHTML = template
+    ? `
+      <div><span>Ø±Ø³ØªÙ‡ Template</span><strong>${stateBridge.esc(topicCategoryLabel(topic))}</strong></div>
+      <div><span>Ù…ÙˆØ¶ÙˆØ¹ Template</span><strong>${stateBridge.esc((topic ? topicLabel(topic) : "") || template.topic_code || "-")}</strong></div>
+    `
+    : `<span>Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Template Ø§Ù†ØªØ®Ø§Ø¨ ÛŒØ§ Ø°Ø®ÛŒØ±Ù‡ Ú©Ù†ÛŒØ¯.</span>`;
+}
+
+function renderTemplateDrawerAssignmentList(): void {
+  const host = getElement("pqc-template-drawer-assignment-list");
+  if (!(host instanceof HTMLElement)) return;
+  const templateId = Number(TEMPLATE_STATE.selectedTemplateId || inputValue("pqc-template-id") || 0);
+  if (templateId <= 0) {
+    host.innerHTML = `<div class="permit-qc-empty">Ø¨Ø¹Ø¯ Ø§Ø² Ø°Ø®ÛŒØ±Ù‡ Template Ù…ÛŒâ€ŒØªÙˆØ§Ù†ÛŒØ¯ Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯ Ø¢Ù† Ø±Ø§ ØªØ¹Ø±ÛŒÙ Ú©Ù†ÛŒØ¯.</div>`;
+    return;
+  }
+  const rows = TEMPLATE_STATE.assignments.filter((row) => Number(row.template_id || 0) === templateId);
+  if (!rows.length) {
+    host.innerHTML = `<div class="permit-qc-empty">Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Template Ù‡Ù†ÙˆØ² Ø§Ù†ØªØ³Ø§Ø¨ÛŒ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
+    return;
+  }
+  host.innerHTML = rows
+    .map((row) => {
+      const id = Number(row.id || 0);
+      const template = findTemplateRow(Number(row.template_id || 0));
+      const topicCode = row.topic_code || template?.topic_code || "";
+      return `
+        <div class="permit-qc-template-card">
+          <div class="permit-qc-template-head">
+            <strong>${stateBridge.esc(row.project_code || "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§")}</strong>
+            <button type="button" class="btn-archive-icon" data-pqc-template-assignment-select="${id}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
+          </div>
+          <div class="permit-qc-template-meta">
+            ${TEMPLATE_STATE.advanced ? `<span>Rule ID: ${stateBridge.esc(id || "-")}</span>` : ""}
+            <span>Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${stateBridge.esc(row.discipline_code || "Ù‡Ù…Ù‡")}</span>
+            <span>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±: ${stateBridge.esc(row.contractor_org_name || "Ù‡Ù…Ù‡")}</span>
+            <span>Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯: ${stateBridge.esc(row.contract_number || "Ù‡Ù…Ù‡")}</span>
+            <span>Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ: ${stateBridge.esc(row.work_package || "Ù‡Ù…Ù‡")}</span>
+            <span>Priority: ${stateBridge.esc(row.priority ?? 0)}</span>
+            <span>${row.is_active ? "ÙØ¹Ø§Ù„" : "ØºÛŒØ±ÙØ¹Ø§Ù„"}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
 function findTemplateRow(templateId: number): Record<string, unknown> | null {
   if (templateId <= 0) return null;
   const row = TEMPLATE_STATE.rows.find((item) => Number(item.id || 0) === templateId);
@@ -494,6 +2942,317 @@ function findStationRow(templateId: number, stationId: number): Record<string, u
   return station || null;
 }
 
+function findCheckRow(templateId: number, stationId: number, checkId: number): Record<string, unknown> | null {
+  const station = findStationRow(templateId, stationId);
+  if (!station || checkId <= 0) return null;
+  const row = asRows(station.checks).find((item) => Number(item.id || 0) === checkId);
+  return row || null;
+}
+
+function findControlItemRow(itemId: number): Record<string, unknown> | null {
+  if (itemId <= 0) return null;
+  return TEMPLATE_STATE.controlItems.find((item) => Number(item.id || 0) === itemId) || null;
+}
+
+function selectedCheckDrawerStation(): Record<string, unknown> | null {
+  return findStationRow(TEMPLATE_STATE.checkDrawerTemplateId, TEMPLATE_STATE.checkDrawerStationId);
+}
+
+function nextStationCheckSort(station: Record<string, unknown> | null): number {
+  const checks = asRows(station?.checks);
+  const maxSort = checks.reduce((max, check) => Math.max(max, Number(check.sort_order || 0)), 0);
+  return maxSort + 1;
+}
+
+function stationHasControlItem(station: Record<string, unknown> | null, item: Record<string, unknown> | null): boolean {
+  if (!station || !item) return false;
+  const itemId = Number(item.id || 0);
+  const itemCode = normalize(item.code);
+  return asRows(station.checks).some((check) => {
+    if (!check.is_active) return false;
+    if (itemId > 0 && Number(check.control_item_id || 0) === itemId) return true;
+    return Boolean(itemCode && normalize(check.check_code) === itemCode);
+  });
+}
+
+function generatedControlItemCode(station: Record<string, unknown> | null, label: string): string {
+  const template = findTemplateRow(TEMPLATE_STATE.checkDrawerTemplateId);
+  const topic = inputValue("pqc-check-drawer-quick-topic") || station?.topic_code || template?.topic_code || "CTRL";
+  const stationKey = station?.station_key || "ST";
+  const labelPart = label ? codeToken(label, "ITEM", 5) : "ITEM";
+  const seed = Date.now().toString(36).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(-5);
+  const base = `${codeToken(topic, "CTRL", 6)}_${codeToken(stationKey, "ST", 5)}_${labelPart}_${seed}`;
+  const existing = new Set(TEMPLATE_STATE.controlItems.map((item) => upper(item.code)));
+  if (!existing.has(base)) return base;
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${base}_${Math.floor(Math.random() * 1000)}`;
+}
+
+function selectedStationForChecks(): Record<string, unknown> | null {
+  return findStationRow(TEMPLATE_STATE.selectedTemplateId, TEMPLATE_STATE.selectedStationId);
+}
+
+function generatedStationCheckCode(station: Record<string, unknown> | null, label: string): string {
+  const template = selectedTemplateRow();
+  const stationKey = station?.station_key || template?.code || "ST";
+  const seed = Date.now().toString(36).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(-5);
+  const base = `${codeToken(stationKey, "ST", 6)}_${codeToken(label, "CHECK", 10)}_${seed}`;
+  const existing = new Set(asRows(station?.checks).map((check) => upper(check.check_code)));
+  if (!existing.has(base)) return base;
+  for (let index = 2; index < 100; index += 1) {
+    const candidate = `${base}_${index}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${base}_${Math.floor(Math.random() * 1000)}`;
+}
+
+function stationHasCheckDuplicate(
+  station: Record<string, unknown> | null,
+  label: string,
+  code: string,
+  editingId = 0
+): boolean {
+  if (!station) return false;
+  const wantedLabel = normalize(label);
+  const wantedCode = upper(code);
+  return asRows(station.checks).some((check) => {
+    if (Number(check.id || 0) === Number(editingId || 0)) return false;
+    const checkCode = upper(check.check_code);
+    const checkLabel = normalize(check.check_label);
+    if (wantedCode && checkCode === wantedCode) return true;
+    return Boolean(wantedLabel && checkLabel === wantedLabel);
+  });
+}
+
+function clearStationCheckForm(stationArg?: Record<string, unknown> | null): void {
+  const station = stationArg || selectedStationForChecks();
+  setInputValue("pqc-check-id", "");
+  setInputValue("pqc-check-template-id", TEMPLATE_STATE.selectedTemplateId || "");
+  setInputValue("pqc-check-station-id", station?.id || "");
+  setInputValue("pqc-check-control-item-id", "");
+  setInputValue("pqc-check-code", "");
+  setInputValue("pqc-check-label", "");
+  setInputValue("pqc-check-type", "BOOLEAN");
+  setInputValue("pqc-check-sort", station ? nextStationCheckSort(station) : 1);
+  setBoolChecked("pqc-check-required", true);
+  setBoolChecked("pqc-check-active", true);
+}
+
+function fillStationCheckForm(templateId: number, stationId: number, checkId: number): void {
+  const check = findCheckRow(templateId, stationId, checkId);
+  if (!check) return;
+  TEMPLATE_STATE.selectedTemplateId = templateId;
+  TEMPLATE_STATE.selectedStationId = stationId;
+  setInputValue("pqc-check-id", check.id || "");
+  setInputValue("pqc-check-template-id", templateId || "");
+  setInputValue("pqc-check-station-id", stationId || "");
+  setInputValue("pqc-check-control-item-id", "");
+  setInputValue("pqc-check-code", check.check_code || "");
+  setInputValue("pqc-check-label", check.check_label || "");
+  setInputValue("pqc-check-type", check.check_type || "BOOLEAN");
+  setInputValue("pqc-check-sort", check.sort_order || 0);
+  setBoolChecked("pqc-check-required", Boolean(check.is_required));
+  setBoolChecked("pqc-check-active", check.is_active !== false);
+}
+
+function renderStationManagerDrawer(): void {
+  const summaryHost = getElement("pqc-station-drawer-template-summary");
+  const stationHost = getElement("pqc-station-drawer-list");
+  const checkHost = getElement("pqc-station-check-list");
+  const checkSummary = getElement("pqc-station-check-summary");
+  const template = selectedTemplateRow();
+  if (!template) {
+    if (summaryHost) summaryHost.textContent = "ابتدا یک Template از جدول انتخاب کنید.";
+    if (stationHost instanceof HTMLElement) stationHost.innerHTML = `<div class="permit-qc-empty">Template انتخاب نشده است.</div>`;
+    if (checkHost instanceof HTMLElement) checkHost.innerHTML = "";
+    return;
+  }
+
+  const templateId = Number(template.id || 0);
+  const topic = topicRowByCode(TEMPLATE_STATE.topics, template.topic_code);
+  if (summaryHost) {
+    summaryHost.textContent = stationManagerTemplateSummary({
+      templateLabel: templateLabel(template),
+      categoryLabel: topicCategoryLabel(topic),
+      topicLabel: (topic ? topicLabel(topic) : String(template.topic_code || "").trim()) || "همه",
+    });
+  }
+
+  const stations = asRows(template.stations).sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
+  const hasSelected = stations.some((station) => Number(station.id || 0) === Number(TEMPLATE_STATE.selectedStationId || 0));
+  if (!hasSelected) {
+    TEMPLATE_STATE.selectedStationId = Number(stations[0]?.id || 0);
+  }
+  const selectedStation = selectedStationForChecks();
+
+  if (stationHost instanceof HTMLElement) {
+    stationHost.innerHTML = renderStationManagerStationTable({
+      templateId,
+      stations,
+      selectedStationId: Number(TEMPLATE_STATE.selectedStationId || 0),
+      advanced: Boolean(TEMPLATE_STATE.advanced),
+      esc: stateBridge.esc,
+      asRows,
+      rowStatusBadge,
+    });
+  }
+
+  if (checkSummary) {
+    checkSummary.textContent = stationManagerCheckSummary(selectedStation);
+  }
+  if (!(checkHost instanceof HTMLElement)) return;
+  if (!selectedStation) {
+    checkHost.innerHTML = renderStationManagerCheckTable({
+      templateId,
+      station: null,
+      checks: [],
+      advanced: Boolean(TEMPLATE_STATE.advanced),
+      esc: stateBridge.esc,
+      checkTypeLabel,
+      rowStatusBadge,
+    });
+    clearStationCheckForm(null);
+    return;
+  }
+
+  const checks = asRows(selectedStation.checks).sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
+  checkHost.innerHTML = renderStationManagerCheckTable({
+    templateId,
+    station: selectedStation,
+    checks,
+    advanced: Boolean(TEMPLATE_STATE.advanced),
+    esc: stateBridge.esc,
+    checkTypeLabel,
+    rowStatusBadge,
+  });
+  if (!inputValue("pqc-check-station-id")) clearStationCheckForm(selectedStation);
+  highlightLastAddedCheck();
+}
+
+function highlightLastAddedCheck(): void {
+  const key = TEMPLATE_STATE.lastAddedCheckKey;
+  if (!key) return;
+  window.requestAnimationFrame(() => {
+    document.querySelectorAll<HTMLElement>("[data-pqc-template-check-key]").forEach((node) => {
+      if (node.getAttribute("data-pqc-template-check-key") !== key) return;
+      node.classList.add("is-new");
+      window.setTimeout(() => node.classList.remove("is-new"), 1800);
+    });
+    window.setTimeout(() => {
+      if (TEMPLATE_STATE.lastAddedCheckKey === key) TEMPLATE_STATE.lastAddedCheckKey = "";
+    }, 1900);
+  });
+}
+
+function closeCheckDrawer(): void {
+  const drawer = getElement("pqc-check-drawer");
+  if (!(drawer instanceof HTMLElement)) return;
+  drawer.classList.remove("is-open");
+  drawer.hidden = true;
+  TEMPLATE_STATE.checkDrawerControlItemId = 0;
+}
+
+function renderCheckDrawerCatalog(): void {
+  const host = getElement("pqc-check-drawer-catalog");
+  const selection = getElement("pqc-check-drawer-selection");
+  const addButton = getElement("pqc-check-drawer-add-selected");
+  if (!(host instanceof HTMLElement)) return;
+  const station = selectedCheckDrawerStation();
+  const search = normalize(inputValue("pqc-check-drawer-search"));
+  const category = normalize(inputValue("pqc-check-drawer-topic-category-filter"));
+  const topic = normalize(inputValue("pqc-check-drawer-topic-filter"));
+  const type = upper(inputValue("pqc-check-drawer-type-filter"));
+  const rows = TEMPLATE_STATE.controlItems
+    .filter((item) => item.is_active !== false)
+    .filter((item) => !category || normalize(categoryForTopic(TEMPLATE_STATE.topics, item.topic_code)) === category)
+    .filter((item) => !topic || normalize(item.topic_code) === topic)
+    .filter((item) => !type || upper(item.check_type) === type)
+    .filter((item) => {
+      if (!search) return true;
+      const haystack = normalize([item.code, item.label, item.description, item.topic_code].filter(Boolean).join(" "));
+      return haystack.includes(search);
+    });
+  host.innerHTML = renderCheckDrawerCatalogList({
+    stationAvailable: Boolean(station),
+    rows: rows.map((item) => {
+      const itemId = Number(item.id || 0);
+      return {
+        item,
+        duplicate: stationHasControlItem(station, item),
+        selected: Number(TEMPLATE_STATE.checkDrawerControlItemId || 0) === itemId,
+      };
+    }),
+    topics: TEMPLATE_STATE.topics,
+    esc: stateBridge.esc,
+    topicRowByCode,
+    topicCategoryLabel,
+    checkTypeLabel,
+  });
+
+  const selectedItem = findControlItemRow(Number(TEMPLATE_STATE.checkDrawerControlItemId || 0));
+  const isDuplicate = stationHasControlItem(station, selectedItem);
+  if (selection instanceof HTMLElement) {
+    selection.innerHTML = renderCheckDrawerSelection({
+      selectedItem,
+      isDuplicate,
+      esc: stateBridge.esc,
+    });
+    selection.classList.toggle("is-warning", Boolean(isDuplicate));
+  }
+  if (addButton instanceof HTMLButtonElement) {
+    addButton.disabled = !selectedItem || isDuplicate || !station;
+  }
+}
+
+function renderCheckDrawer(): void {
+  const drawer = getElement("pqc-check-drawer");
+  if (!(drawer instanceof HTMLElement) || drawer.hidden) return;
+  const template = findTemplateRow(TEMPLATE_STATE.checkDrawerTemplateId);
+  const station = selectedCheckDrawerStation();
+  const title = getElement("pqc-check-drawer-title");
+  const subtitle = getElement("pqc-check-drawer-subtitle");
+  if (title) {
+    title.textContent = renderCheckDrawerTitle(station);
+  }
+  if (subtitle) {
+    const count = asRows(station?.checks).filter((check) => check.is_active !== false).length;
+    subtitle.textContent = renderCheckDrawerSubtitle({ template, activeCheckCount: count });
+  }
+  renderCheckDrawerCatalog();
+  syncWizardUi();
+}
+
+function openCheckDrawer(templateId: number, stationId: number): void {
+  const drawer = getElement("pqc-check-drawer");
+  const station = findStationRow(templateId, stationId);
+  if (!(drawer instanceof HTMLElement) || !station) return;
+  fillTemplateForm(templateId);
+  fillStationForm(templateId, stationId);
+  TEMPLATE_STATE.wizardStep = "stations";
+  TEMPLATE_STATE.checkDrawerMode = "catalog";
+  TEMPLATE_STATE.checkDrawerTemplateId = templateId;
+  TEMPLATE_STATE.checkDrawerStationId = stationId;
+  TEMPLATE_STATE.checkDrawerControlItemId = 0;
+  const template = findTemplateRow(templateId);
+  setInputValue("pqc-check-drawer-search", "");
+  const drawerTopic = station.topic_code || template?.topic_code || "";
+  setInputValue("pqc-check-drawer-topic-category-filter", categoryForTopic(TEMPLATE_STATE.topics, drawerTopic));
+  setInputValue("pqc-check-drawer-topic-filter", drawerTopic);
+  setInputValue("pqc-check-drawer-type-filter", "");
+  setInputValue("pqc-check-drawer-quick-label", "");
+  setInputValue("pqc-check-drawer-quick-type", "BOOLEAN");
+  setInputValue("pqc-check-drawer-quick-topic-category", categoryForTopic(TEMPLATE_STATE.topics, drawerTopic));
+  setInputValue("pqc-check-drawer-quick-topic", drawerTopic);
+  setInputValue("pqc-check-drawer-quick-code", "");
+  setBoolChecked("pqc-check-drawer-quick-required", true);
+  drawer.hidden = false;
+  window.requestAnimationFrame(() => drawer.classList.add("is-open"));
+  renderCheckDrawer();
+}
+
 function fillTemplateForm(templateId: number): void {
   const row = findTemplateRow(templateId);
   if (!row) return;
@@ -504,10 +3263,16 @@ function fillTemplateForm(templateId: number): void {
   setInputValue("pqc-template-description", row.description || "");
   setInputValue("pqc-template-project", row.project_code || "");
   setInputValue("pqc-template-discipline", row.discipline_code || "");
+  setInputValue("pqc-template-topic-category", categoryForTopic(TEMPLATE_STATE.topics, row.topic_code));
+  setInputValue("pqc-template-topic", row.topic_code || "");
   setBoolChecked("pqc-template-active", Boolean(row.is_active));
   setBoolChecked("pqc-template-default", Boolean(row.is_default));
   setInputValue("pqc-station-template-id", row.id || "");
   setInputValue("pqc-check-template-id", row.id || "");
+  setInputValue("pqc-assignment-template-id", row.id || "");
+  clearTemplateAssignmentForm();
+  renderTemplateAssignmentTopicBadge();
+  renderTemplateDrawerAssignmentList();
 }
 
 function fillStationForm(templateId: number, stationId: number): void {
@@ -525,159 +3290,754 @@ function fillStationForm(templateId: number, stationId: number): void {
   setBoolChecked("pqc-station-active", Boolean(row.is_active));
   setInputValue("pqc-check-template-id", templateId || "");
   setInputValue("pqc-check-station-id", stationId || "");
+  clearStationCheckForm(row);
+}
+
+function renderControlItemList(): void {
+  const host = getElement("pqc-control-item-list");
+  if (!(host instanceof HTMLElement)) return;
+  const search = normalize(TEMPLATE_STATE.controlSearch || inputValue("pqc-control-item-search"));
+  const category = normalize(inputValue("pqc-control-item-topic-category-filter"));
+  const topic = normalize(TEMPLATE_STATE.controlTopicFilter || inputValue("pqc-control-item-topic-filter"));
+  const type = upper(TEMPLATE_STATE.controlTypeFilter || inputValue("pqc-control-item-type-filter"));
+  const activeOnly = Boolean(TEMPLATE_STATE.controlActiveOnly);
+  const rows = TEMPLATE_STATE.controlItems.filter((row) => {
+    if (activeOnly && row.is_active === false) return false;
+    if (category && normalize(categoryForTopic(TEMPLATE_STATE.topics, row.topic_code)) !== category) return false;
+    if (topic && normalize(row.topic_code) !== topic) return false;
+    if (type && upper(row.check_type) !== type) return false;
+    if (!search) return true;
+    const haystack = normalize([row.code, row.label, row.description, row.topic_code].filter(Boolean).join(" "));
+    return haystack.includes(search);
+  });
+  host.innerHTML = renderPermitControlItemTable({
+    rows,
+    topics: TEMPLATE_STATE.topics,
+    advanced: Boolean(TEMPLATE_STATE.advanced),
+    esc: stateBridge.esc,
+    topicRowByCode,
+    topicCategoryLabel,
+    topicLabel,
+    checkTypeLabel,
+    rowStatusBadge,
+  });
+}
+
+function renderTopicList(): void {
+  const host = getElement("pqc-topic-list");
+  if (!(host instanceof HTMLElement)) return;
+  const rows = TEMPLATE_STATE.topics.filter((row) => !isCategorySeedTopic(row));
+  if (!rows.length) {
+    host.innerHTML = `<div class="permit-qc-empty">Ù…ÙˆØ¶ÙˆØ¹ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
+    return;
+  }
+  const grouped = new Map<string, Record<string, unknown>[]>();
+  rows.forEach((row) => {
+    const key = topicCategoryCode(row);
+    const bucket = grouped.get(key) || [];
+    bucket.push(row);
+    grouped.set(key, bucket);
+  });
+  host.innerHTML = Array.from(grouped.entries())
+    .map(([categoryCode, topicRows]) => {
+      const categoryLabel = topicCategoryLabel(topicRows[0]);
+      const items = topicRows
+        .map((row) => {
+          const id = Number(row.id || 0);
+          return `
+            <div class="permit-qc-topic-row">
+              <div>
+                <strong>${stateBridge.esc(topicLabel(row))}</strong>
+                <span>${stateBridge.esc(row.description || "-")}</span>
+              </div>
+              <div class="permit-qc-template-head-actions">
+                <span class="module-crud-status is-${row.is_active ? "active" : "inactive"}">${row.is_active ? "ÙØ¹Ø§Ù„" : "ØºÛŒØ±ÙØ¹Ø§Ù„"}</span>
+                <button type="button" class="btn-archive-icon" data-pqc-topic-select="${id}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      return `
+        <div class="permit-qc-topic-category-card">
+          <div class="permit-qc-template-head">
+            <strong>Ø±Ø³ØªÙ‡: ${stateBridge.esc(categoryLabel)}</strong>
+            ${TEMPLATE_STATE.advanced ? `<span class="permit-qc-template-check-code">${stateBridge.esc(categoryCode)}</span>` : ""}
+          </div>
+          <div class="permit-qc-topic-rows">${items}</div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderTopicCategoryList(): void {
+  const host = getElement("pqc-topic-category-list");
+  if (!(host instanceof HTMLElement)) return;
+  const rows = TEMPLATE_STATE.topics;
+  const categories = topicCategories(rows);
+  if (!categories.length) {
+    host.innerHTML = `<div class="permit-qc-empty">Ù‡Ù†ÙˆØ² Ø±Ø³ØªÙ‡â€ŒØ§ÛŒ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª. Ø§ÙˆÙ„ÛŒÙ† Ù…ÙˆØ¶ÙˆØ¹ Ø±Ø§ Ø¨Ø§ Ø¹Ù†ÙˆØ§Ù† Ø±Ø³ØªÙ‡ Ø°Ø®ÛŒØ±Ù‡ Ú©Ù†ÛŒØ¯.</div>`;
+    return;
+  }
+  host.innerHTML = categories
+    .map((category) => {
+      const code = String(category.code || "").trim();
+      const count = rows.filter((row) => normalize(topicCategoryCode(row)) === normalize(code) && !isCategorySeedTopic(row)).length;
+      return `
+        <div class="permit-qc-template-card">
+          <div class="permit-qc-template-head">
+            <strong>${stateBridge.esc(topicCategoryLabel(category))}</strong>
+            <button type="button" class="btn-archive-icon" data-pqc-topic-category-pick="${stateBridge.esc(code)}">Ù…ÙˆØ¶ÙˆØ¹ Ø¬Ø¯ÛŒØ¯</button>
+          </div>
+          <div class="permit-qc-template-meta">
+            <span>${stateBridge.esc(count)} Ù…ÙˆØ¶ÙˆØ¹</span>
+            ${TEMPLATE_STATE.advanced ? `<span>Ú©Ø¯: ${stateBridge.esc(code)}</span>` : ""}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderAssignmentList(): void {
+  const host = getElement("pqc-assignment-list");
+  if (!(host instanceof HTMLElement)) return;
+  const rows = TEMPLATE_STATE.assignments;
+  if (!rows.length) {
+    host.innerHTML = `<div class="permit-qc-empty">Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Template Ù‡Ù†ÙˆØ² Ù‚Ø§Ù†ÙˆÙ† Ø§Ù†ØªØ³Ø§Ø¨ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
+    return;
+  }
+  host.innerHTML = `
+    <div class="module-crud-table-wrap permit-qc-settings-table-wrap">
+      <table class="module-crud-table permit-qc-settings-table">
+        <thead>
+          <tr>
+            ${TEMPLATE_STATE.advanced ? "<th>Rule ID</th>" : ""}
+            <th>Template</th>
+            <th>Ø±Ø³ØªÙ‡/Ù…ÙˆØ¶ÙˆØ¹</th>
+            <th>Ù¾Ø±ÙˆÚ˜Ù‡</th>
+            <th>Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†</th>
+            <th>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</th>
+            <th>Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯</th>
+            <th>Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ</th>
+            <th>Priority</th>
+            <th>ÙˆØ¶Ø¹ÛŒØª</th>
+            <th>Ø¹Ù…Ù„ÛŒØ§Øª</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows
+            .map((row) => {
+              const id = Number(row.id || 0);
+              const template = assignmentTemplate(row);
+              const topic = topicRowByCode(TEMPLATE_STATE.topics, template?.topic_code || row.topic_code);
+              return `
+                <tr>
+                  ${TEMPLATE_STATE.advanced ? `<td>${id || "-"}</td>` : ""}
+                  <td><strong>${stateBridge.esc(template?.name || row.template_name || row.template_id || "-")}</strong></td>
+                  <td>${stateBridge.esc(topicCategoryLabel(topic))} / ${stateBridge.esc((topic ? topicLabel(topic) : "") || template?.topic_code || "-")}</td>
+                  <td>${stateBridge.esc(row.project_code || "Ù‡Ù…Ù‡")}</td>
+                  <td>${stateBridge.esc(row.discipline_code || "Ù‡Ù…Ù‡")}</td>
+                  <td>${stateBridge.esc(row.contractor_org_name || row.contractor_org_id || "Ù‡Ù…Ù‡")}</td>
+                  <td>${stateBridge.esc(row.contract_number || row.organization_contract_id || "Ù‡Ù…Ù‡")}</td>
+                  <td>${stateBridge.esc(row.work_package || "Ù‡Ù…Ù‡")}</td>
+                  <td>${stateBridge.esc(row.priority ?? 0)}</td>
+                  <td>${rowStatusBadge(row.is_active)}</td>
+                  <td>
+                    <div class="permit-qc-table-actions">
+                      <button type="button" class="btn-archive-icon" data-pqc-assignment-select="${id}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function populateTemplateSettingsControls(): void {
+  const catalog = asRecord(TEMPLATE_STATE.catalog);
+  const orgs = asRows(catalog.organizations);
+  const projects = asRows(catalog.projects);
+  const disciplines = asRows(catalog.disciplines);
+  const workPackages = asRows(catalog.work_packages);
+  const contractorOrgs = orgs.filter((org) => normalize(org.org_type) === "contractor");
+  const contracts = contractorOrgs.flatMap((org) =>
+    asRows(org.contracts).map((contract) => ({
+      ...contract,
+      organization_name: org.name,
+      organization_id: org.id,
+      organization_type: org.org_type,
+    }))
+  );
+  const topics = TEMPLATE_STATE.topics.length ? TEMPLATE_STATE.topics : asRows(catalog.topics);
+
+  [
+    ["pqc-template-project", "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§"],
+    ["pqc-template-filter-project", "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§"],
+    ["pqc-assignment-project", "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§"],
+    ["pqc-template-assignment-project", "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§"],
+  ].forEach(([id, placeholder]) => {
+    const el = getElement(id);
+    if (el instanceof HTMLSelectElement) {
+      const current = el.value;
+      el.innerHTML = [`<option value="">${placeholder}</option>`, ...projects.map((row) => optionHtml(row.code, projectLabel(row), current))].join("");
+    }
+  });
+
+  [
+    ["pqc-template-discipline", "Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§"],
+    ["pqc-template-filter-discipline", "Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§"],
+    ["pqc-assignment-discipline", "Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§"],
+    ["pqc-template-assignment-discipline", "Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§"],
+  ].forEach(([id, placeholder]) => {
+    const el = getElement(id);
+    if (el instanceof HTMLSelectElement) {
+      const current = el.value;
+      el.innerHTML = [`<option value="">${placeholder}</option>`, ...disciplines.map((row) => optionHtml(row.code, disciplineLabel(row), current))].join("");
+    }
+  });
+
+  const topicCategoryDatalist = getElement("pqc-topic-category-options");
+  if (topicCategoryDatalist instanceof HTMLDataListElement) {
+    topicCategoryDatalist.innerHTML = topicCategories(topics)
+      .map((row) => `<option value="${stateBridge.esc(row.code || "")}">${stateBridge.esc(topicCategoryLabel(row))}</option>`)
+      .join("");
+  }
+  const topicCategoryLabelDatalist = getElement("pqc-topic-category-label-options");
+  if (topicCategoryLabelDatalist instanceof HTMLDataListElement) {
+    topicCategoryLabelDatalist.innerHTML = topicCategories(topics)
+      .map((row) => `<option value="${stateBridge.esc(row.label || row.category_label || topicCategoryLabel(row))}"></option>`)
+      .join("");
+  }
+  const topicCategorySelect = getElement("pqc-topic-category-select");
+  if (topicCategorySelect instanceof HTMLSelectElement) {
+    const current = topicCategorySelect.value || inputValue("pqc-topic-category-code");
+    topicCategorySelect.innerHTML = [
+      `<option value="">Ø§Ù†ØªØ®Ø§Ø¨ Ø±Ø³ØªÙ‡ Ù…ÙˆØ¬ÙˆØ¯</option>`,
+      ...topicCategories(topics).map((row) => optionHtml(row.code, topicCategoryLabel(row), current)),
+    ].join("");
+    topicCategorySelect.value = current || "";
+  }
+
+  [
+    ["pqc-template-topic-category", "pqc-template-topic", "Ø±Ø³ØªÙ‡", "Ù…ÙˆØ¶ÙˆØ¹"],
+    ["pqc-template-filter-topic-category", "pqc-template-filter-topic", "Ù‡Ù…Ù‡ Ø±Ø³ØªÙ‡â€ŒÙ‡Ø§", "Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§"],
+    ["pqc-station-topic-category", "pqc-station-topic", "Ø±Ø³ØªÙ‡", "Ù…ÙˆØ¶ÙˆØ¹"],
+    ["pqc-control-item-topic-category", "pqc-control-item-topic", "Ø±Ø³ØªÙ‡", "Ù…ÙˆØ¶ÙˆØ¹"],
+    ["pqc-control-item-topic-category-filter", "pqc-control-item-topic-filter", "Ù‡Ù…Ù‡ Ø±Ø³ØªÙ‡â€ŒÙ‡Ø§", "Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§"],
+    ["pqc-check-drawer-quick-topic-category", "pqc-check-drawer-quick-topic", "Ø±Ø³ØªÙ‡", "Ù…ÙˆØ¶ÙˆØ¹"],
+  ].forEach(([categoryId, topicId, categoryPlaceholder, topicPlaceholder]) => {
+    const categoryEl = getElement(categoryId);
+    const topicEl = getElement(topicId);
+    const currentTopic = topicEl instanceof HTMLSelectElement ? topicEl.value : "";
+    const currentCategory =
+      (categoryEl instanceof HTMLSelectElement ? categoryEl.value : "") || categoryForTopic(topics, currentTopic);
+    if (categoryEl instanceof HTMLSelectElement) {
+      categoryEl.innerHTML = categoryOptionsHtml(topics, currentCategory, categoryPlaceholder);
+      categoryEl.value = currentCategory || "";
+    }
+    if (topicEl instanceof HTMLSelectElement) {
+      topicEl.innerHTML = topicOptionsHtml(topics, currentTopic, currentCategory, topicPlaceholder);
+    }
+  });
+
+  const topicCategoryCodeInput = getElement("pqc-topic-category-code");
+  if (topicCategoryCodeInput instanceof HTMLInputElement && !topicCategoryCodeInput.value) {
+    topicCategoryCodeInput.value = "GENERAL";
+  }
+  const topicCategoryLabelInput = getElement("pqc-topic-category-label");
+  if (topicCategoryLabelInput instanceof HTMLInputElement && !topicCategoryLabelInput.value && inputValue("pqc-topic-category-code")) {
+    topicCategoryLabelInput.value = categoryLabelByCode(topics, inputValue("pqc-topic-category-code"));
+  }
+
+  const drawerTopicFilter = getElement("pqc-check-drawer-topic-filter");
+  const drawerTopicCategoryFilter = getElement("pqc-check-drawer-topic-category-filter");
+  const drawerSelectedTopic = drawerTopicFilter instanceof HTMLSelectElement ? drawerTopicFilter.value : "";
+  const drawerSelectedCategory =
+    (drawerTopicCategoryFilter instanceof HTMLSelectElement ? drawerTopicCategoryFilter.value : "") ||
+    categoryForTopic(topics, drawerSelectedTopic);
+  if (drawerTopicCategoryFilter instanceof HTMLSelectElement) {
+    drawerTopicCategoryFilter.innerHTML = categoryOptionsHtml(topics, drawerSelectedCategory, "Ù‡Ù…Ù‡ Ø±Ø³ØªÙ‡â€ŒÙ‡Ø§");
+    drawerTopicCategoryFilter.value = drawerSelectedCategory || "";
+  }
+  if (drawerTopicFilter instanceof HTMLSelectElement) {
+    drawerTopicFilter.innerHTML = topicOptionsHtml(topics, drawerSelectedTopic, drawerSelectedCategory, "Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§");
+  }
+
+  const stationTemplateFilter = getElement("pqc-station-template-filter");
+  if (stationTemplateFilter instanceof HTMLSelectElement) {
+    const current = stationTemplateFilter.value || String(TEMPLATE_STATE.stationTemplateFilter || "");
+    stationTemplateFilter.innerHTML = [
+      `<option value="">Ù‡Ù…Ù‡ TemplateÙ‡Ø§</option>`,
+      ...TEMPLATE_STATE.rows.map((row) => optionHtml(row.id, templateLabel(row), current)),
+    ].join("");
+    stationTemplateFilter.value = current || "";
+  }
+
+  const checkControl = getElement("pqc-check-control-item-id");
+  if (checkControl instanceof HTMLSelectElement) {
+    const current = checkControl.value;
+    checkControl.innerHTML = [
+      `<option value="">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</option>`,
+      ...TEMPLATE_STATE.controlItems.map((row) => optionHtml(row.id, `${row.code || ""} - ${row.label || ""}`, current)),
+    ].join("");
+  }
+
+  const assignmentTemplate = getElement("pqc-assignment-template-id");
+  if (assignmentTemplate instanceof HTMLSelectElement) {
+    const current = assignmentTemplate.value || String(TEMPLATE_STATE.selectedTemplateId || "");
+    assignmentTemplate.innerHTML = [
+      `<option value="">Template</option>`,
+      ...TEMPLATE_STATE.rows.map((row) => optionHtml(row.id, templateLabel(row), current)),
+    ].join("");
+  }
+
+  ["pqc-assignment-work-package", "pqc-template-assignment-work-package", "pqc-template-filter-work-package"].forEach((id) => {
+    const el = getElement(id);
+    if (el instanceof HTMLSelectElement) {
+      const current = el.value;
+      el.innerHTML = [
+        `<option value="">Work package</option>`,
+        ...workPackages.map((row) => optionHtml(row.value || row.package_code, row.label || row.value, current)),
+      ].join("");
+    }
+  });
+
+  ["pqc-assignment-contractor-org-id", "pqc-template-assignment-contractor-org-id", "pqc-template-filter-contractor-org-id"].forEach((id) => {
+    const el = getElement(id);
+    if (el instanceof HTMLSelectElement) {
+      const current = el.value;
+      el.innerHTML = [
+        `<option value="">Contractor</option>`,
+        ...contractorOrgs.map((row) => optionHtml(row.id, orgLabel(row), current)),
+      ].join("");
+    }
+  });
+
+  [
+    ["pqc-assignment-contract-id", "pqc-assignment-contractor-org-id"],
+    ["pqc-template-assignment-contract-id", "pqc-template-assignment-contractor-org-id"],
+    ["pqc-template-filter-contract-id", "pqc-template-filter-contractor-org-id"],
+  ].forEach(([contractId, contractorId]) => {
+    const el = getElement(contractId);
+    if (el instanceof HTMLSelectElement) {
+      const current = el.value;
+      const selectedContractorId = Number(inputValue(contractorId) || 0);
+      const scopedContracts = selectedContractorId > 0
+        ? contracts.filter((row) => Number(row.organization_id || 0) === selectedContractorId)
+        : contracts;
+      el.innerHTML = [
+        `<option value="">Contract</option>`,
+        ...scopedContracts.map((row) => optionHtml(row.id, contractLabel(row), current)),
+      ].join("");
+    }
+  });
+}
+
+function fillControlItemForm(itemId: number): void {
+  const row = TEMPLATE_STATE.controlItems.find((item) => Number(item.id || 0) === itemId);
+  if (!row) return;
+  setInputValue("pqc-control-item-id", row.id || "");
+  setInputValue("pqc-control-item-code", row.code || "");
+  setInputValue("pqc-control-item-label", row.label || "");
+  setInputValue("pqc-control-item-description", row.description || "");
+  setInputValue("pqc-control-item-topic-category", categoryForTopic(TEMPLATE_STATE.topics, row.topic_code));
+  setInputValue("pqc-control-item-topic", row.topic_code || "");
+  setInputValue("pqc-control-item-type", row.check_type || "BOOLEAN");
+  setInputValue("pqc-control-item-sort", row.sort_order || 0);
+  setBoolChecked("pqc-control-item-required", Boolean(row.is_required));
+  setBoolChecked("pqc-control-item-active", Boolean(row.is_active));
+}
+
+function fillTopicForm(itemId: number): void {
+  const row = TEMPLATE_STATE.topics.find((item) => Number(item.id || 0) === itemId);
+  if (!row) return;
+  setInputValue("pqc-topic-id", row.id || "");
+  setInputValue("pqc-topic-category-code", row.category_code || "GENERAL");
+  setInputValue("pqc-topic-category-label", row.category_label || "Ø¹Ù…ÙˆÙ…ÛŒ");
+  setInputValue("pqc-topic-category-select", row.category_code || "GENERAL");
+  setInputValue("pqc-topic-code", row.code || "");
+  setInputValue("pqc-topic-label", row.label || "");
+  setInputValue("pqc-topic-description", row.description || "");
+  setInputValue("pqc-topic-sort", row.sort_order || 0);
+  setBoolChecked("pqc-topic-active", Boolean(row.is_active));
+}
+
+function fillAssignmentForm(itemId: number): void {
+  const row = TEMPLATE_STATE.assignments.find((item) => Number(item.id || 0) === itemId);
+  if (!row) return;
+  setInputValue("pqc-assignment-id", row.id || "");
+  setInputValue("pqc-assignment-template-id", row.template_id || "");
+  setAssignmentFields("pqc-assignment", row);
+  populateTemplateSettingsControls();
+}
+
+function fillTemplateDrawerAssignmentForm(itemId: number): void {
+  const row = TEMPLATE_STATE.assignments.find((item) => Number(item.id || 0) === itemId);
+  if (!row) return;
+  setAssignmentFields("pqc-template-assignment", row);
+  populateTemplateSettingsControls();
+}
+
+async function refreshTemplateAssignmentWorkPackages(
+  runtimeFetch: (url: string, init?: RequestInit) => Promise<Response>,
+  prefix = "pqc-assignment"
+): Promise<void> {
+  const contractId = Number(inputValue(`${prefix}-contract-id`) || 0);
+  const contractorOrgId = Number(inputValue(`${prefix}-contractor-org-id`) || 0);
+  const catalog = asRecord(
+    await dataBridge.catalog(
+      "consultant",
+      {
+        project_code: inputValue(`${prefix}-project`) || null,
+        discipline_code: inputValue(`${prefix}-discipline`) || null,
+        contractor_org_id: contractorOrgId || null,
+        organization_contract_id: contractId || null,
+      },
+      { fetch: runtimeFetch }
+    )
+  );
+  TEMPLATE_STATE.catalog = {
+    ...TEMPLATE_STATE.catalog,
+    work_packages: catalog.work_packages || [],
+  };
+  populateTemplateSettingsControls();
 }
 
 async function loadTemplates(): Promise<void> {
   const runtimeFetch = (window as any).fetchWithAuth;
   if (typeof runtimeFetch !== "function") return;
+  const catalog = asRecord(await dataBridge.catalog("consultant", undefined, { fetch: runtimeFetch }));
+  TEMPLATE_STATE.catalog = catalog;
   const body = asRecord(await dataBridge.templates({ fetch: runtimeFetch }));
+  const topicBody = asRecord(await dataBridge.topics({ fetch: runtimeFetch }));
+  const controlBody = asRecord(await dataBridge.controlItems({ fetch: runtimeFetch }));
+  const assignmentBody = asRecord(await dataBridge.templateAssignments({ fetch: runtimeFetch }));
   const rows = asRows(body.data);
-  TEMPLATE_STATE.rows = rows;
-  stateBridge.renderTemplates(getElement("pqc-template-list"), rows);
+  TEMPLATE_STATE.topics = asRows(topicBody.data);
+  TEMPLATE_STATE.rows = rows.map((row) => withTopicCategory(row, TEMPLATE_STATE.topics));
+  TEMPLATE_STATE.controlItems = asRows(controlBody.data);
+  TEMPLATE_STATE.assignments = asRows(assignmentBody.data);
+  populateTemplateSettingsControls();
+  renderTopicList();
   if (!TEMPLATE_STATE.selectedTemplateId && rows.length) {
     fillTemplateForm(Number(rows[0].id || 0));
   } else if (TEMPLATE_STATE.selectedTemplateId) {
     fillTemplateForm(TEMPLATE_STATE.selectedTemplateId);
   }
+  renderTemplateSettingsViews();
+  renderCheckDrawer();
+  highlightLastAddedCheck();
+  syncWizardUi();
 }
 
 function bindTemplateSettingsActions(): void {
   if (templateSettingsBound) return;
-  document.addEventListener("click", async (event) => {
-    const selectTemplateEl = event?.target?.closest?.("[data-pqc-template-select]");
-    if (selectTemplateEl) {
-      event.preventDefault();
-      const templateId = Number(selectTemplateEl.getAttribute("data-pqc-template-select") || 0);
-      if (templateId > 0) fillTemplateForm(templateId);
+  bindTemplateSettingsInputActions();
+  bindTemplateSettingsChangeActions();
+  bindTemplateSettingsClickActions();
+  templateSettingsBound = true;
+}
+
+function bindTemplateSettingsInputActions(): void {
+  document.addEventListener("input", (event) => {
+    const target = event?.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.id === "pqc-check-drawer-search") {
+      renderCheckDrawerCatalog();
       return;
     }
+    if (target.id === "pqc-template-search") {
+      TEMPLATE_STATE.templateSearch = inputValue("pqc-template-search");
+      renderTemplateMaster();
+      return;
+    }
+    if (target.id === "pqc-control-item-search") {
+      TEMPLATE_STATE.controlSearch = inputValue("pqc-control-item-search");
+      renderControlItemList();
+      return;
+    }
+    if (target.id === "pqc-station-search") {
+      TEMPLATE_STATE.stationSearch = inputValue("pqc-station-search");
+      renderStationList();
+    }
+  });
+}
 
-    const selectStationEl = event?.target?.closest?.("[data-pqc-template-station-select]");
-    if (selectStationEl) {
-      event.preventDefault();
-      const stationId = Number(selectStationEl.getAttribute("data-pqc-template-station-select") || 0);
-      const templateId = Number(selectStationEl.getAttribute("data-pqc-template-id") || 0);
-      if (templateId > 0 && stationId > 0) {
-        fillTemplateForm(templateId);
-        fillStationForm(templateId, stationId);
+function bindTemplateSettingsChangeActions(): void {
+  document.addEventListener("change", (event) => {
+    const target = event?.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.id === "pqc-template-filter-topic-category") {
+      setInputValue("pqc-template-filter-topic", "");
+      TEMPLATE_STATE.templateCategoryFilter = inputValue("pqc-template-filter-topic-category");
+      TEMPLATE_STATE.templateTopicFilter = "";
+      populateTemplateSettingsControls();
+      renderTemplateMaster();
+      return;
+    }
+    if (
+      [
+        "pqc-template-filter-topic",
+        "pqc-template-filter-project",
+        "pqc-template-filter-discipline",
+        "pqc-template-filter-contractor-org-id",
+        "pqc-template-filter-contract-id",
+        "pqc-template-filter-work-package",
+        "pqc-template-filter-status",
+        "pqc-template-filter-priority",
+      ].includes(target.id)
+    ) {
+      TEMPLATE_STATE.templateTopicFilter = inputValue("pqc-template-filter-topic");
+      TEMPLATE_STATE.templateProjectFilter = inputValue("pqc-template-filter-project");
+      TEMPLATE_STATE.templateDisciplineFilter = inputValue("pqc-template-filter-discipline");
+      TEMPLATE_STATE.templateContractorFilter = inputValue("pqc-template-filter-contractor-org-id");
+      TEMPLATE_STATE.templateContractFilter = inputValue("pqc-template-filter-contract-id");
+      TEMPLATE_STATE.templateWorkPackageFilter = inputValue("pqc-template-filter-work-package");
+      TEMPLATE_STATE.templateStatusFilter = inputValue("pqc-template-filter-status");
+      TEMPLATE_STATE.templatePriorityFilter = inputValue("pqc-template-filter-priority");
+      if (target.id === "pqc-template-filter-contractor-org-id") {
+        setInputValue("pqc-template-filter-contract-id", "");
+        TEMPLATE_STATE.templateContractFilter = "";
+        populateTemplateSettingsControls();
       }
+      renderTemplateMaster();
       return;
     }
+    if (["pqc-station-template-filter", "pqc-station-status-filter"].includes(target.id)) {
+      TEMPLATE_STATE.stationTemplateFilter = inputValue("pqc-station-template-filter");
+      TEMPLATE_STATE.stationStatusFilter = inputValue("pqc-station-status-filter");
+      renderStationList();
+      return;
+    }
+    if (target.id === "pqc-control-item-topic-category-filter") {
+      setInputValue("pqc-control-item-topic-filter", "");
+      TEMPLATE_STATE.controlTopicFilter = "";
+      populateTemplateSettingsControls();
+      renderControlItemList();
+      return;
+    }
+    if (["pqc-control-item-topic-filter", "pqc-control-item-type-filter", "pqc-control-item-active-only"].includes(target.id)) {
+      TEMPLATE_STATE.controlTopicFilter = inputValue("pqc-control-item-topic-filter");
+      TEMPLATE_STATE.controlTypeFilter = inputValue("pqc-control-item-type-filter");
+      TEMPLATE_STATE.controlActiveOnly = boolChecked("pqc-control-item-active-only");
+      renderControlItemList();
+      return;
+    }
+    if (target.id === "pqc-check-drawer-topic-category-filter") {
+      setInputValue("pqc-check-drawer-topic-filter", "");
+      populateTemplateSettingsControls();
+      renderCheckDrawerCatalog();
+      return;
+    }
+    if (["pqc-check-drawer-topic-filter", "pqc-check-drawer-type-filter"].includes(target.id)) {
+      renderCheckDrawerCatalog();
+      return;
+    }
+    if (target.id === "pqc-topic-category-select") {
+      const code = inputValue("pqc-topic-category-select");
+      setInputValue("pqc-topic-category-code", code);
+      setInputValue("pqc-topic-category-label", code ? categoryLabelByCode(TEMPLATE_STATE.topics, code) : "");
+      return;
+    }
+    if (target.id === "pqc-topic-category-label") {
+      const label = normalize(inputValue("pqc-topic-category-label"));
+      const category = topicCategories(TEMPLATE_STATE.topics).find((row) => normalize(row.label || row.category_label) === label);
+      setInputValue("pqc-topic-category-code", category?.code || "");
+      setInputValue("pqc-topic-category-select", category?.code || "");
+      return;
+    }
+    if (
+      [
+        "pqc-template-topic-category",
+        "pqc-station-topic-category",
+        "pqc-control-item-topic-category",
+        "pqc-check-drawer-quick-topic-category",
+      ].includes(target.id)
+    ) {
+      const topicTarget = target.id.replace("-topic-category", "-topic");
+      setInputValue(topicTarget, "");
+      populateTemplateSettingsControls();
+      if (target.id === "pqc-control-item-topic-category") renderControlItemList();
+      return;
+    }
+    if (
+      [
+        "pqc-template-topic",
+        "pqc-station-topic",
+        "pqc-control-item-topic",
+        "pqc-check-drawer-quick-topic",
+      ].includes(target.id)
+    ) {
+      syncCategoryFromTopicSelect(target.id.replace("-topic", "-topic-category"), target.id, TEMPLATE_STATE.topics);
+      populateTemplateSettingsControls();
+      return;
+    }
+    if (target.id === "pqc-check-control-item-id") {
+      const itemId = Number((target as HTMLInputElement | HTMLSelectElement).value || 0);
+      const row = TEMPLATE_STATE.controlItems.find((item) => Number(item.id || 0) === itemId);
+      if (!row) return;
+      if (!inputValue("pqc-check-code")) setInputValue("pqc-check-code", row.code || "");
+      if (!inputValue("pqc-check-label")) setInputValue("pqc-check-label", row.label || "");
+      setInputValue("pqc-check-type", row.check_type || "BOOLEAN");
+      setBoolChecked("pqc-check-required", Boolean(row.is_required));
+      return;
+    }
+    if (target.id === "pqc-assignment-contractor-org-id" || target.id === "pqc-template-assignment-contractor-org-id") {
+      const prefix = target.id === "pqc-template-assignment-contractor-org-id" ? "pqc-template-assignment" : "pqc-assignment";
+      setInputValue(`${prefix}-contract-id`, "");
+      populateTemplateSettingsControls();
+      const runtimeFetch = (window as any).fetchWithAuth;
+      if (typeof runtimeFetch === "function") void refreshTemplateAssignmentWorkPackages(runtimeFetch, prefix).catch(() => {});
+      return;
+    }
+    if (
+      [
+        "pqc-assignment-project",
+        "pqc-assignment-discipline",
+        "pqc-assignment-contract-id",
+        "pqc-template-assignment-project",
+        "pqc-template-assignment-discipline",
+        "pqc-template-assignment-contract-id",
+      ].includes(target.id)
+    ) {
+      const prefix = target.id.startsWith("pqc-template-assignment") ? "pqc-template-assignment" : "pqc-assignment";
+      const runtimeFetch = (window as any).fetchWithAuth;
+      if (typeof runtimeFetch === "function") void refreshTemplateAssignmentWorkPackages(runtimeFetch, prefix).catch(() => {});
+    }
+  });
+}
 
+function bindTemplateSettingsClickActions(): void {
+  document.addEventListener("click", async (event) => {
+    if (handleTemplateSettingsSelectionClick(event)) return;
     const actionEl = event?.target?.closest?.("[data-pqc-template-action]");
     if (!actionEl) return;
     event.preventDefault();
     const action = normalize(actionEl.getAttribute("data-pqc-template-action"));
     const runtimeFetch = (window as any).fetchWithAuth;
     if (typeof runtimeFetch !== "function") return;
-    if (action === "refresh") {
-      await loadTemplates();
-      return;
-    }
-
-    if (action === "save-template") {
-      const idValue = Number(inputValue("pqc-template-id") || 0);
-      const payload: Record<string, unknown> = {
-        code: inputValue("pqc-template-code") || null,
-        name: inputValue("pqc-template-name"),
-        description: inputValue("pqc-template-description") || null,
-        project_code: inputValue("pqc-template-project") || null,
-        discipline_code: inputValue("pqc-template-discipline") || null,
-        is_active: boolChecked("pqc-template-active"),
-        is_default: boolChecked("pqc-template-default"),
-      };
-      if (idValue > 0) payload.id = idValue;
-      await dataBridge.upsertTemplate(payload, { fetch: runtimeFetch });
-      await loadTemplates();
-      return;
-    }
-
-    if (action === "activate-template") {
-      const idValue = Number(inputValue("pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
-      if (idValue <= 0) throw new Error("شناسه الگو الزامی است.");
-      await dataBridge.activateTemplate(
-        idValue,
-        {
-          is_active: boolChecked("pqc-template-active"),
-          is_default: boolChecked("pqc-template-default"),
-        },
-        { fetch: runtimeFetch }
-      );
-      await loadTemplates();
-      return;
-    }
-
-    if (action === "save-station") {
-      const templateId = Number(
-        inputValue("pqc-station-template-id") ||
-          inputValue("pqc-template-id") ||
-          TEMPLATE_STATE.selectedTemplateId ||
-          0
-      );
-      if (templateId <= 0) throw new Error("برای ایستگاه، شناسه الگو الزامی است.");
-      const payload: Record<string, unknown> = {
-        station_key: inputValue("pqc-station-key"),
-        station_label: inputValue("pqc-station-label"),
-        organization_id: inputValue("pqc-station-org-id") || null,
-        is_required: boolChecked("pqc-station-required"),
-        is_active: boolChecked("pqc-station-active"),
-        sort_order: Number(inputValue("pqc-station-sort") || 0),
-      };
-      const stationId = Number(inputValue("pqc-station-id") || 0);
-      if (stationId > 0) payload.id = stationId;
-      await dataBridge.upsertTemplateStation(templateId, payload, { fetch: runtimeFetch });
-      TEMPLATE_STATE.selectedTemplateId = templateId;
-      await loadTemplates();
-      return;
-    }
-
-    if (action === "save-check") {
-      const templateId = Number(
-        inputValue("pqc-check-template-id") ||
-          inputValue("pqc-template-id") ||
-          TEMPLATE_STATE.selectedTemplateId ||
-          0
-      );
-      if (templateId <= 0) throw new Error("برای کنترل، شناسه الگو الزامی است.");
-      const stationId = Number(inputValue("pqc-check-station-id") || TEMPLATE_STATE.selectedStationId || 0);
-      if (stationId <= 0) throw new Error("برای کنترل، شناسه ایستگاه الزامی است.");
-      const payload: Record<string, unknown> = {
-        station_id: stationId,
-        check_code: inputValue("pqc-check-code"),
-        check_label: inputValue("pqc-check-label"),
-        check_type: inputValue("pqc-check-type") || "BOOLEAN",
-        is_required: boolChecked("pqc-check-required"),
-        is_active: boolChecked("pqc-check-active"),
-        sort_order: Number(inputValue("pqc-check-sort") || 0),
-      };
-      const checkId = Number(inputValue("pqc-check-id") || 0);
-      if (checkId > 0) payload.id = checkId;
-      await dataBridge.upsertTemplateCheck(templateId, payload, { fetch: runtimeFetch });
-      TEMPLATE_STATE.selectedTemplateId = templateId;
-      TEMPLATE_STATE.selectedStationId = stationId;
-      await loadTemplates();
-      return;
-    }
+    const settingsActionDeps = createTemplateSettingsActionDeps(runtimeFetch);
+    if (await handleTemplateSettingsNavigationAction(action, actionEl, settingsActionDeps)) return;
+    if (await handleTemplateSettingsPersistenceAction(action, actionEl, settingsActionDeps)) return;
   });
-  templateSettingsBound = true;
 }
 
 function bindActions(): void {
   if (actionsBound) return;
-  document.addEventListener("change", (event) => {
+  document.addEventListener("input", (event) => {
     const target = event?.target;
-    if (!(target instanceof HTMLElement)) return;
-    if (!target.id.startsWith("pqc-filter-")) return;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (!target.id.startsWith("pqc-filter-search-")) return;
     const moduleKey = target.id.endsWith("-contractor") ? "contractor" : target.id.endsWith("-consultant") ? "consultant" : "";
     if (!moduleKey) return;
     const runtimeFetch = (window as any).fetchWithAuth;
     if (typeof runtimeFetch !== "function") return;
-    loadList(moduleKey, {
+    const deps: PermitQcUiDeps = {
       fetch: runtimeFetch,
       canEdit: () => true,
       showToast: (msg: string, tone = "info") => (window as any).showToast?.(msg, tone),
       cache: (window as any).CACHE || {},
-    }).catch(() => {});
+    };
+    window.clearTimeout(permitFilterTimers[moduleKey]);
+    permitFilterTimers[moduleKey] = window.setTimeout(() => {
+      loadList(moduleKey, deps).catch(() => {});
+    }, 280);
+  });
+  document.addEventListener("change", (event) => {
+    const target = event?.target;
+    if (!(target instanceof HTMLElement)) return;
+    const moduleKey = target.id.endsWith("-contractor") ? "contractor" : target.id.endsWith("-consultant") ? "consultant" : "";
+    if (!moduleKey) return;
+    const runtimeFetch = (window as any).fetchWithAuth;
+    if (typeof runtimeFetch !== "function") return;
+    const deps: PermitQcUiDeps = {
+      fetch: runtimeFetch,
+      canEdit: () => true,
+      showToast: (msg: string, tone = "info") => (window as any).showToast?.(msg, tone),
+      cache: (window as any).CACHE || {},
+    };
+    const key = keyOf(moduleKey);
+    if (
+      [
+        `pqc-form-project-${key}`,
+        `pqc-form-discipline-${key}`,
+        `pqc-form-topic-category-${key}`,
+        `pqc-form-topic-${key}`,
+        `pqc-form-contract-${key}`,
+        `pqc-form-consultant-org-${key}`,
+        `pqc-form-work-package-${key}`,
+        `pqc-form-template-id-${key}`,
+      ].includes(target.id)
+    ) {
+      if (target.id === `pqc-form-topic-category-${key}`) {
+        setInputValue(`pqc-form-topic-${key}`, "");
+        applyPermitScopeOption(moduleKey, null, { preserveProject: true, preserveWorkPackage: true });
+      }
+      if (target.id === `pqc-form-topic-${key}`) {
+        syncCategoryFromTopicSelect(`pqc-form-topic-category-${key}`, `pqc-form-topic-${key}`, getCatalogRows(moduleKey, "topics"));
+        applyPermitScopeOption(moduleKey, null, { preserveProject: true, preserveWorkPackage: true });
+      }
+      if (target.id === `pqc-form-project-${key}`) {
+        setInputValue(`pqc-form-work-package-${key}`, "");
+      }
+      if (target.id === `pqc-form-contract-${key}`) {
+        syncContractSnapshot(moduleKey);
+        applyPermitScopeOption(moduleKey, null, { preserveProject: true, preserveWorkPackage: true });
+      }
+      if (target.id === `pqc-form-template-id-${key}`) {
+        const option = selectedPermitScopeOption(moduleKey);
+        if (option) {
+          applyPermitScopeOption(moduleKey, option, { preserveProject: true, preserveWorkPackage: true });
+        } else {
+          setInputValue(`pqc-form-template-assignment-${key}`, "");
+          setInputValue(`pqc-form-template-real-id-${key}`, inputValue(`pqc-form-template-id-${key}`));
+        }
+        populateModuleControls(moduleKey);
+        void previewAssignment(moduleKey, deps).catch(() => {});
+        return;
+      }
+        if (target.id === `pqc-form-project-${key}`) {
+          void (async () => {
+            await refreshModuleWorkPackagesForProject(moduleKey, deps);
+            await previewAssignment(moduleKey, deps).catch(() => {});
+          })().catch(() => {});
+          return;
+        }
+        if (target.id === `pqc-form-work-package-${key}`) {
+          updatePermitWorkScopeSummary(moduleKey);
+          void previewAssignment(moduleKey, deps).catch(() => {});
+          return;
+        }
+      void (async () => {
+        await refreshModuleCatalogForSelection(moduleKey, deps, "form");
+        await previewAssignment(moduleKey, deps).catch(() => {});
+      })().catch(() => {});
+      return;
+    }
+    if (!target.id.startsWith("pqc-filter-")) return;
+    const shouldRefreshCatalog = [
+      `pqc-filter-project-${key}`,
+      `pqc-filter-discipline-${key}`,
+      `pqc-filter-topic-category-${key}`,
+      `pqc-filter-topic-${key}`,
+      `pqc-filter-work-package-${key}`,
+    ].includes(target.id);
+    void (async () => {
+      if (target.id === `pqc-filter-topic-category-${key}`) {
+        setInputValue(`pqc-filter-topic-${key}`, "");
+      }
+      if (target.id === `pqc-filter-topic-${key}`) {
+        syncCategoryFromTopicSelect(`pqc-filter-topic-category-${key}`, `pqc-filter-topic-${key}`, getCatalogRows(moduleKey, "topics"));
+      }
+      if (shouldRefreshCatalog) await refreshModuleCatalogForSelection(moduleKey, deps, "filter");
+      await loadList(moduleKey, deps);
+    })().catch(() => {});
   });
 
   document.addEventListener("click", async (event) => {
@@ -713,33 +4073,67 @@ function bindActions(): void {
         await loadList(moduleKey, deps);
         return;
       }
+      if (action === "clear-filters") {
+        const key = keyOf(moduleKey);
+        [
+          `pqc-filter-search-${key}`,
+          `pqc-filter-status-${key}`,
+          `pqc-filter-project-${key}`,
+          `pqc-filter-discipline-${key}`,
+          `pqc-filter-topic-category-${key}`,
+          `pqc-filter-topic-${key}`,
+          `pqc-filter-work-package-${key}`,
+        ].forEach((id) => setInputValue(id, ""));
+        await loadCatalog(moduleKey, deps);
+        await loadList(moduleKey, deps);
+        return;
+      }
       if (action === "open-create") {
+        if (!isContractorModule(moduleKey)) {
+          deps.showToast?.("Ø³Ø§Ø®Øª Ù¾Ø±Ù…ÛŒØª ÙÙ‚Ø· Ø§Ø² Ù‡Ø§Ø¨ ÙØ±Ù…â€ŒÙ‡Ø§ Ùˆ Ø§Ø¬Ø±Ø§ Ø§Ù†Ø¬Ø§Ù… Ù…ÛŒâ€ŒØ´ÙˆØ¯.", "warning");
+          return;
+        }
         clearForm(moduleKey);
+        await loadCatalog(moduleKey, deps);
         state.selectedPermitId = 0;
+        setPermitFormReadonly(moduleKey, false);
+        const title = getElement(`pqc-drawer-title-${keyOf(moduleKey)}`);
+        if (title) title.textContent = "Ù¾Ø±Ù…ÛŒØª Ø¬Ø¯ÛŒØ¯";
         toggleDrawer(moduleKey, true);
+        await previewAssignment(moduleKey, deps).catch(() => {});
         return;
       }
       if (action === "close-drawer") {
         toggleDrawer(moduleKey, false);
         return;
       }
+      if (action === "open-print") {
+        const id = permitId > 0 ? permitId : Number(state.selectedPermitId || 0);
+        await openPermitPrintPreview(moduleKey, id, deps);
+        return;
+      }
+      if (action === "close-print-preview") {
+        closePermitPrintPreview(moduleKey);
+        return;
+      }
+      if (action === "print-preview-print") {
+        printPermitPreview(moduleKey);
+        return;
+      }
+      if (action === "print-preview-download") {
+        downloadPermitPrintHtml(moduleKey);
+        return;
+      }
+      if (action === "preview-assignment") {
+        await previewAssignment(moduleKey, deps);
+        return;
+      }
+      if (action === "save-submit") {
+        await savePermitForm(moduleKey, deps, true);
+        return;
+      }
       if (action === "save-form") {
-        const formPayload = buildFormPayload(moduleKey);
-        const currentId = Number(inputValue(`pqc-form-id-${keyOf(moduleKey)}`) || 0);
-        if (currentId > 0) {
-          const payload = formBridge.buildUpdatePayload(formPayload);
-          await dataBridge.update(currentId, payload, deps);
-          state.selectedPermitId = currentId;
-        } else {
-          const payload = formBridge.buildCreatePayload(moduleKey, formPayload);
-          const result = asRecord(await dataBridge.create(payload, deps));
-          const data = asRecord(result.data);
-          state.selectedPermitId = Number(data.id || 0);
-        }
-        await loadList(moduleKey, deps);
-        if (Number(state.selectedPermitId || 0) > 0) {
-          await openDetail(moduleKey, Number(state.selectedPermitId || 0), deps);
-        }
+        await savePermitForm(moduleKey, deps, false);
         return;
       }
       if (action === "open-detail" || action === "open-edit") {
@@ -763,7 +4157,7 @@ function bindActions(): void {
       }
       if (action === "cancel") {
         if (permitId <= 0) return;
-        const note = window.prompt("یادداشت لغو (اختیاری)", "") || "";
+        const note = window.prompt("ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ù„ØºÙˆ (Ø§Ø®ØªÛŒØ§Ø±ÛŒ)", "") || "";
         await dataBridge.cancel(permitId, note, deps);
         await loadList(moduleKey, deps);
         return;
@@ -773,12 +4167,12 @@ function bindActions(): void {
         const reviewAction = normalize(actionEl.getAttribute("data-pqc-review-action"));
         const currentPermit = Number(state.selectedPermitId || 0);
         if (currentPermit <= 0 || stationId <= 0) return;
-        const note = window.prompt("یادداشت بررسی", reviewAction === "approve" ? "" : "الزامی") || "";
+        const note = window.prompt("ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ø¨Ø±Ø±Ø³ÛŒ", reviewAction === "approve" ? "" : "Ø§Ù„Ø²Ø§Ù…ÛŒ") || "";
         const payload = formBridge.buildReviewPayload({
           station_id: stationId,
           action: reviewAction,
           note,
-          checks: [],
+          checks: collectReviewChecks(actionEl as HTMLElement),
         });
         await dataBridge.review(currentPermit, payload, deps);
         await loadList(moduleKey, deps);
@@ -786,6 +4180,10 @@ function bindActions(): void {
         return;
       }
       if (action === "upload-attachment") {
+        if (!isContractorModule(moduleKey)) {
+          deps.showToast?.("Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Ù¾ÛŒÙˆØ³Øª Ù¾Ø±Ù…ÛŒØª Ø§Ø² Ù…Ø³ÛŒØ± Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø± Ø§Ù†Ø¬Ø§Ù… Ù…ÛŒâ€ŒØ´ÙˆØ¯.", "warning");
+          return;
+        }
         const currentPermit = Number(state.selectedPermitId || 0);
         if (currentPermit <= 0) return;
         const input = getElement(`pqc-attachment-file-${keyOf(moduleKey)}`) as HTMLInputElement | null;
@@ -799,6 +4197,10 @@ function bindActions(): void {
         return;
       }
       if (action === "delete-attachment") {
+        if (!isContractorModule(moduleKey)) {
+          deps.showToast?.("Ø­Ø°Ù Ù¾ÛŒÙˆØ³Øª Ù¾Ø±Ù…ÛŒØª Ø§Ø² Ù…Ø³ÛŒØ± Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø± Ø§Ù†Ø¬Ø§Ù… Ù…ÛŒâ€ŒØ´ÙˆØ¯.", "warning");
+          return;
+        }
         const currentPermit = Number(state.selectedPermitId || 0);
         const attachmentId = Number(actionEl.getAttribute("data-pqc-attachment-id") || 0);
         if (currentPermit <= 0 || attachmentId <= 0) return;
@@ -806,7 +4208,7 @@ function bindActions(): void {
         await openDetail(moduleKey, currentPermit, deps);
       }
     } catch (error) {
-      deps.showToast(String((error as any)?.message || "عملیات پرمیت ناموفق بود."), "error");
+      deps.showToast(String((error as any)?.message || "Ø¹Ù…Ù„ÛŒØ§Øª Ù¾Ø±Ù…ÛŒØª Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯."), "error");
     }
   });
 

@@ -12,6 +12,10 @@ export interface TransmittalTemplateActionDeps {
   submitIssue: () => Promise<void> | void;
   downloadCover?: (id: string) => Promise<void> | void;
   downloadPackage?: (id: string) => Promise<void> | void;
+  uploadSignedFile?: (id: string) => Promise<void> | void;
+  previewSignedFile?: (id: string) => Promise<void> | void;
+  downloadSignedFile?: (id: string) => Promise<void> | void;
+  deleteSignedFile?: (id: string) => Promise<void> | void;
   closePrintPreview?: () => Promise<void> | void;
   printPreview?: () => Promise<void> | void;
   downloadPreview?: () => Promise<void> | void;
@@ -146,6 +150,26 @@ function bindTemplateActions(root: HTMLElement | null, deps: TransmittalTemplate
         if (id && deps.downloadPackage) await invoke(() => deps.downloadPackage?.(id));
         break;
       }
+      case "upload-signed-file": {
+        const id = String(actionEl.getAttribute("data-id") || "").trim();
+        if (id && deps.uploadSignedFile) await invoke(() => deps.uploadSignedFile?.(id));
+        break;
+      }
+      case "preview-signed-file": {
+        const id = String(actionEl.getAttribute("data-id") || "").trim();
+        if (id && deps.previewSignedFile) await invoke(() => deps.previewSignedFile?.(id));
+        break;
+      }
+      case "download-signed-file": {
+        const id = String(actionEl.getAttribute("data-id") || "").trim();
+        if (id && deps.downloadSignedFile) await invoke(() => deps.downloadSignedFile?.(id));
+        break;
+      }
+      case "delete-signed-file": {
+        const id = String(actionEl.getAttribute("data-id") || "").trim();
+        if (id && deps.deleteSignedFile) await invoke(() => deps.deleteSignedFile?.(id));
+        break;
+      }
       case "close-print-preview":
         if (deps.closePrintPreview) await invoke(deps.closePrintPreview);
         break;
@@ -244,6 +268,27 @@ function bindFieldEvents(root: HTMLElement | null, deps: TransmittalFieldEventDe
 
   root.addEventListener("change", (event) => {
     const target = event.target as HTMLElement | null;
+    const signedInput =
+      target instanceof HTMLInputElement
+        ? (target.closest("[data-tr2-signed-file-input]") as HTMLInputElement | null)
+        : null;
+    if (signedInput && root.contains(signedInput)) {
+      const fileName = String(signedInput.files?.[0]?.name || "").trim();
+      const card = signedInput.closest("[data-tr2-signed-card]");
+      const labelEl = card?.querySelector<HTMLElement>("[data-tr2-signed-picker-label]") || null;
+      const selectedEl = card?.querySelector<HTMLElement>("[data-tr2-signed-selected]") || null;
+      if (labelEl) {
+        labelEl.textContent = fileName || "انتخاب PDF یا تصویر";
+        labelEl.title = fileName;
+      }
+      if (selectedEl) {
+        selectedEl.textContent = fileName ? `انتخاب شده: ${fileName}` : "";
+        selectedEl.hidden = !fileName;
+        selectedEl.title = fileName;
+      }
+      return;
+    }
+
     const actionEl = target?.closest("[data-tr2-action='doc-field-change']") as HTMLElement | null;
     if (!actionEl || !root.contains(actionEl) || !deps.updateDocField) return;
 

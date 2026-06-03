@@ -106,7 +106,7 @@
                 <h3 style="margin:0; font-size:1.1rem; color:#1f2937;">آپلود و ثبت مدرک</h3>
             </div>
             
-            <form id="archiveUploadForm">
+            <form id="archiveUploadForm" novalidate>
                 <input type="hidden" id="realDocId" name="document_id">
 
                 <div class="archive-upload-grid">
@@ -127,7 +127,7 @@
                     </div>
                 </div>
                 <input type="file" id="archivePdfFileInput" name="file" accept=".pdf,.dwf,.dwfx,image/*,application/pdf,image/png,image/jpeg,image/webp,image/tiff,image/bmp,image/gif" hidden>
-                <input type="file" id="archiveNativeFileInput" name="native_file" hidden>
+                <input type="file" id="archiveNativeFileInput" name="native_file" multiple hidden>
                 <div class="archive-upload-hint">Drag & Drop یا کلیک کنید. برای فعال شدن آپلود، حداقل یک فایل خروجی یا Native انتخاب کنید.</div>
 
                 <button type="button" id="toggleModeBtn" class="mode-toggle-btn" data-archive-action="toggle-mode">
@@ -156,11 +156,18 @@
                             <p style="margin:0; font-size:0.8rem; color:#166534;">ثبت دقیق: اطلاعات را وارد کنید تا سریال محاسبه شود.</p>
                         </div>
 
-                        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:10px; margin-bottom:10px;">
+                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:10px;">
+                            <div>
+                                <label class="form-label-sm">تهیه‌کننده مدرک</label>
+                                <select name="preparer_org_id" id="regPreparerOrg" class="archive-search-input" required></select>
+                            </div>
                             <div>
                                 <label class="form-label-sm">Project</label>
                                 <select name="project_code" id="regProject" class="archive-search-input"></select>
                             </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:10px;">
                             <div>
                                 <label class="form-label-sm">MDR Code</label>
                                 <select name="mdr_code" id="regMdr" class="archive-search-input"></select>

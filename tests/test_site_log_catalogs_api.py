@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
+import pytest
 from sqlalchemy import inspect
 
 from app.db.models import SiteLog
@@ -44,10 +45,17 @@ def _assert_catalog_schema_ready() -> None:
             )
             if not inspector.has_table(table_name)
         ]
+        activity_columns = set()
+        if not missing and inspector.has_table("site_log_activity_catalog"):
+            activity_columns = {column["name"] for column in inspector.get_columns("site_log_activity_catalog")}
     assert not missing, (
         "Site-log catalog tables are missing in the active database. "
         "Apply site-log catalog migrations through 20260508_0045 before running this test. "
         f"Missing: {', '.join(missing)}"
+    )
+    assert "work_package" in activity_columns, (
+        "site_log_activity_catalog.work_package is missing. "
+        "Apply migrations through 20260518_0063 before running this test."
     )
 
 
@@ -93,6 +101,7 @@ def _upsert_activity_catalog_item(
     activity_type_code: str | None = None,
     floor: str | None = None,
     wbs_code: str | None = None,
+    work_package: str | None = None,
     default_quantity: float | None = None,
     default_location: str | None = None,
     default_unit: str | None = None,
@@ -110,6 +119,7 @@ def _upsert_activity_catalog_item(
         "activity_type_code": activity_type_code,
         "floor": floor,
         "wbs_code": wbs_code,
+        "work_package": work_package,
         "default_quantity": default_quantity,
         "default_location": default_location,
         "default_unit": default_unit,
@@ -440,6 +450,61 @@ def test_site_log_material_and_equipment_catalog_bulk_upsert() -> None:
     assert unsupported.status_code == 400, unsupported.text
 
 
+def test_site_log_material_catalog_excel_columns_and_import_template() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    with SessionLocal() as db:
+        inspector = inspect(db.bind)
+        columns = {column["name"] for column in inspector.get_columns("site_log_material_catalog")}
+    if not {"category", "main_group", "subgroup", "unit"}.issubset(columns):
+        pytest.skip("site_log_material_catalog Excel metadata columns are not migrated in the active database.")
+
+    template_res = client.get("/api/v1/settings/site-log-catalogs/material/template", headers=admin)
+    assert template_res.status_code == 200, template_res.text
+    assert "spreadsheetml.sheet" in (template_res.headers.get("content-type") or "")
+    assert "site_log_material_catalog_template.xlsx" in (template_res.headers.get("content-disposition") or "")
+    template_workbook = load_workbook(BytesIO(template_res.content), read_only=True, data_only=True)
+    try:
+        template_sheet = template_workbook.active
+        headers = [template_sheet.cell(row=1, column=index).value for index in range(1, 9)]
+        assert headers == ["ردیف", "کد", "رسته", "گروه اصلی", "زیرگروه", "شرح مصالح", "واحد", "وضعیت"]
+    finally:
+        template_workbook.close()
+
+    material_code = f"ABN-{uuid4().hex[:6].upper()}"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["ردیف", "کد", "رسته", "گروه اصلی", "زیرگروه", "شرح مصالح", "واحد", "وضعیت"])
+    sheet.append([1, material_code, "ابنیه", "سیمان، آهک، گچ و پودرها", "سیمان", "سیمان تست اکسل", "تن", "فعال"])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    buffer.seek(0)
+
+    import_res = client.post(
+        "/api/v1/settings/site-log-catalogs/material/import",
+        data={"overwrite_existing": "false"},
+        files={
+            "file": (
+                "materials.xlsx",
+                buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=admin,
+    )
+    assert import_res.status_code == 200, import_res.text
+    body = import_res.json()
+    assert body.get("created") == 1
+    material_items = body.get("catalogs", {}).get("material") or []
+    saved = next((item for item in material_items if item.get("code") == material_code), None)
+    assert saved is not None
+    assert saved.get("category") == "ابنیه"
+    assert saved.get("main_group") == "سیمان، آهک، گچ و پودرها"
+    assert saved.get("subgroup") == "سیمان"
+    assert saved.get("unit") == "تن"
+
+
 def test_site_log_catalogs_preserve_legacy_free_text_rows() -> None:
     _assert_catalog_schema_ready()
     admin = admin_headers(client)
@@ -584,6 +649,7 @@ def test_site_log_activity_catalog_crud_and_runtime_fallback() -> None:
         activity_type_code="CONC",
         floor="B1",
         wbs_code="1.2.3",
+        work_package="T202-PKG0001",
         default_quantity=125.5,
         default_location="Zone A",
         default_unit="Ton",
@@ -598,16 +664,23 @@ def test_site_log_activity_catalog_crud_and_runtime_fallback() -> None:
         default_unit="m2",
         sort_order=50,
     )
-    org_duplicate = _upsert_activity_catalog_item(
-        admin,
-        project_code=project_code,
-        organization_id=organization_id,
-        activity_code=code_duplicate,
-        activity_title="Organization Duplicate Activity",
-        default_location="Zone O",
-        default_unit="m2",
-        sort_order=20,
+    org_duplicate = client.post(
+        "/api/v1/settings/site-log-activity-catalog/upsert",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "activity_code": code_duplicate,
+            "activity_title": "Organization Duplicate Activity",
+            "default_location": "Zone O",
+            "default_unit": "m2",
+            "sort_order": 20,
+            "is_active": True,
+        },
+        headers=admin,
     )
+    assert org_duplicate.status_code == 409, org_duplicate.text
+    assert code_duplicate in org_duplicate.text
+    assert project_code in org_duplicate.text
     org_only = _upsert_activity_catalog_item(
         admin,
         project_code=project_code,
@@ -634,9 +707,37 @@ def test_site_log_activity_catalog_crud_and_runtime_fallback() -> None:
     assert (project_only.get("item") or {}).get("activity_type_code") == "CONC"
     assert (project_only.get("item") or {}).get("floor") == "B1"
     assert (project_only.get("item") or {}).get("wbs_code") == "1.2.3"
+    assert (project_only.get("item") or {}).get("work_package") == "T202-PKG0001"
     assert (project_only.get("item") or {}).get("default_quantity") == 125.5
     assert (org_only.get("item") or {}).get("scope_code") == "organization"
     assert (contract_only.get("item") or {}).get("scope_code") == "contract"
+
+    unchanged_update = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=code_duplicate,
+        activity_title="Project Duplicate Activity Renamed",
+        default_location="Zone P",
+        default_unit="m2",
+        sort_order=51,
+        item_id=int((duplicate_project.get("item") or {}).get("id") or 0),
+    )
+    assert (unchanged_update.get("item") or {}).get("activity_title") == "Project Duplicate Activity Renamed"
+
+    other_project_code = f"ACTP{uuid4().hex[:5].upper()}"
+    other_project_upsert = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": other_project_code, "name_e": f"Activity Project {other_project_code}", "is_active": True},
+        headers=admin,
+    )
+    assert other_project_upsert.status_code == 200, other_project_upsert.text
+    other_project_activity = _upsert_activity_catalog_item(
+        admin,
+        project_code=other_project_code,
+        activity_code=code_duplicate,
+        activity_title="Same Code In Another Project",
+    )
+    assert (other_project_activity.get("item") or {}).get("project_code") == other_project_code
 
     runtime_res = client.get(
         f"/api/v1/site-logs/activity-options?project_code={project_code}&organization_id={organization_id}&organization_contract_id={organization_contract_id}",
@@ -646,12 +747,30 @@ def test_site_log_activity_catalog_crud_and_runtime_fallback() -> None:
     runtime_body = runtime_res.json()
     runtime_rows = runtime_body.get("data") or []
     runtime_codes = [str(item.get("activity_code") or "") for item in runtime_rows]
-    assert runtime_codes[:4] == [code_contract, code_duplicate, code_org_only, code_project]
+    assert runtime_codes[:4] == [code_contract, code_org_only, code_project, code_duplicate]
     assert runtime_codes.count(code_duplicate) == 1
     runtime_project_row = next(row for row in runtime_rows if row.get("activity_code") == code_project)
     assert runtime_project_row.get("activity_type") == "Concrete"
     assert runtime_project_row.get("wbs_code") == "1.2.3"
+    assert runtime_project_row.get("work_package") == "T202-PKG0001"
     assert runtime_project_row.get("default_quantity") == 125.5
+
+    change_to_existing = client.post(
+        "/api/v1/settings/site-log-activity-catalog/upsert",
+        json={
+            "id": int((org_only.get("item") or {}).get("id") or 0),
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "activity_code": code_project,
+            "activity_title": "Organization Only Activity",
+            "default_location": "Zone O2",
+            "default_unit": "Ton",
+            "sort_order": 30,
+            "is_active": True,
+        },
+        headers=admin,
+    )
+    assert change_to_existing.status_code == 409, change_to_existing.text
 
     delete_contract_item = client.post(
         "/api/v1/settings/site-log-activity-catalog/delete",
@@ -672,8 +791,28 @@ def test_site_log_activity_catalog_crud_and_runtime_fallback() -> None:
     ]
     assert code_contract not in runtime_after_delete_codes
 
+    deactivate_duplicate = client.post(
+        "/api/v1/settings/site-log-activity-catalog/delete",
+        json={"id": int((duplicate_project.get("item") or {}).get("id") or 0)},
+        headers=admin,
+    )
+    assert deactivate_duplicate.status_code == 200, deactivate_duplicate.text
+    inactive_duplicate = client.post(
+        "/api/v1/settings/site-log-activity-catalog/upsert",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "activity_code": code_duplicate,
+            "activity_title": "Duplicate Against Inactive Activity",
+            "sort_order": 90,
+            "is_active": True,
+        },
+        headers=admin,
+    )
+    assert inactive_duplicate.status_code == 409, inactive_duplicate.text
 
-def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None:
+
+def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -> None:
     _assert_catalog_schema_ready()
     admin = admin_headers(client)
     _existing_project_code, discipline_code = ensure_project_discipline(client, admin)
@@ -721,7 +860,7 @@ def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None
     template_workbook = load_workbook(BytesIO(template_res.content), read_only=True, data_only=True)
     try:
         template_sheet = template_workbook.active
-        headers = [template_sheet.cell(row=1, column=index).value for index in range(1, 12)]
+        headers = [template_sheet.cell(row=1, column=index).value for index in range(1, 13)]
         assert headers == [
             "کد فعالیت",
             "عنوان فعالیت",
@@ -729,6 +868,7 @@ def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None
             "کد تیپ",
             "طبقه",
             "WBS",
+            "پکیج کاری",
             "مقدار",
             "محل پیش‌فرض",
             "واحد",
@@ -742,10 +882,10 @@ def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None
     code_two = f"IMP{uuid4().hex[:4].upper()}"
     workbook = Workbook()
     sheet = workbook.active
-    sheet.append(["کد فعالیت", "عنوان فعالیت", "تیپ", "کد تیپ", "طبقه", "WBS", "مقدار", "محل پیش‌فرض", "واحد", "ترتیب", "وضعیت"])
-    sheet.append([code_one, "Imported Activity One", "Concrete", "CONC", "B1", "1.2.3", 42.5, "Block A", "m3", 10, "فعال"])
-    sheet.append([code_two, "Imported Activity Two", "Formwork", "FORM", "GF", "1.2.4", 10, "Block B", "kg", 20, "غیرفعال"])
-    sheet.append(["", "Missing Code", "Steel", "STL", "B2", "1.2.5", 1, "Block C", "m2", 30, "فعال"])
+    sheet.append(["کد فعالیت", "عنوان فعالیت", "تیپ", "کد تیپ", "طبقه", "WBS", "پکیج کاری", "مقدار", "محل پیش‌فرض", "واحد", "ترتیب", "وضعیت"])
+    sheet.append([code_one, "Imported Activity One", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 42.5, "Block A", "m3", 10, "فعال"])
+    sheet.append([code_two, "Imported Activity Two", "Formwork", "FORM", "GF", "1.2.4", "T202-PKG0002", 10, "Block B", "kg", 20, "غیرفعال"])
+    sheet.append(["", "Missing Code", "Steel", "STL", "B2", "1.2.5", "T202-PKG0003", 1, "Block C", "m2", 30, "فعال"])
     buffer = BytesIO()
     workbook.save(buffer)
     workbook.close()
@@ -783,18 +923,22 @@ def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None
     assert row_one.get("activity_type_code") == "CONC"
     assert row_one.get("floor") == "B1"
     assert row_one.get("wbs_code") == "1.2.3"
+    assert row_one.get("work_package") == "T202-PKG0001"
     assert row_one.get("default_quantity") == 42.5
     assert row_one.get("default_location") == "Block A"
     assert row_two.get("is_active") is False
 
-    update_workbook = Workbook()
-    update_sheet = update_workbook.active
-    update_sheet.append(["activity_code", "activity_title", "activity_type", "activity_type_code", "floor", "wbs_code", "default_quantity", "default_location", "default_unit", "sort_order", "is_active"])
-    update_sheet.append([code_one, "Imported Activity One Updated", "Concrete Updated", "CONC-U", "B2", "1.2.3.1", 55, "Block A1", "m3", 15, "yes"])
-    update_buffer = BytesIO()
-    update_workbook.save(update_buffer)
-    update_workbook.close()
-    update_buffer.seek(0)
+    code_three = f"IMP{uuid4().hex[:4].upper()}"
+    second_import_workbook = Workbook()
+    second_import_sheet = second_import_workbook.active
+    second_import_sheet.append(["activity_code", "activity_title", "activity_type", "activity_type_code", "floor", "wbs_code", "work_package", "default_quantity", "default_location", "default_unit", "sort_order", "is_active"])
+    second_import_sheet.append([code_one, "Imported Activity One Updated", "Concrete Updated", "CONC-U", "B2", "1.2.3.1", "T202-PKG0099", 55, "Block A1", "m3", 15, "yes"])
+    second_import_sheet.append([code_three, "Imported Activity Three", "Rebar", "RB", "B3", "1.2.6", "T202-PKG0030", 7, "Block D", "kg", 30, "yes"])
+    second_import_sheet.append([code_three, "Imported Activity Three Duplicate", "Rebar", "RB", "B3", "1.2.6", "T202-PKG0030", 8, "Block E", "kg", 35, "yes"])
+    second_import_buffer = BytesIO()
+    second_import_workbook.save(second_import_buffer)
+    second_import_workbook.close()
+    second_import_buffer.seek(0)
 
     update_res = client.post(
         "/api/v1/settings/site-log-activity-catalog/import",
@@ -806,7 +950,7 @@ def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None
         files={
             "file": (
                 "activity_update.xlsx",
-                update_buffer.getvalue(),
+                second_import_buffer.getvalue(),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         },
@@ -814,15 +958,45 @@ def test_site_log_activity_catalog_excel_import_upserts_selected_scope() -> None
     )
     assert update_res.status_code == 200, update_res.text
     update_body = update_res.json()
-    assert update_body.get("created") == 0
-    assert update_body.get("updated") == 1
-    updated_row = next((row for row in update_body.get("items", []) if row.get("activity_code") == code_one), None)
-    assert updated_row is not None
-    assert updated_row.get("activity_title") == "Imported Activity One Updated"
-    assert updated_row.get("activity_type") == "Concrete Updated"
-    assert updated_row.get("wbs_code") == "1.2.3.1"
-    assert updated_row.get("default_quantity") == 55
-    assert updated_row.get("sort_order") == 15
+    assert update_body.get("created") == 1
+    assert update_body.get("updated") == 0
+    assert update_body.get("skipped") == 2
+    import_errors = update_body.get("errors") or []
+    assert any(error.get("activity_code") == code_one and error.get("duplicate_ids") for error in import_errors)
+    assert any(error.get("activity_code") == code_three and "Excel" in str(error.get("message") or "") for error in import_errors)
+    unchanged_row = next((row for row in update_body.get("items", []) if row.get("activity_code") == code_one), None)
+    created_row = next((row for row in update_body.get("items", []) if row.get("activity_code") == code_three), None)
+    assert unchanged_row is not None
+    assert unchanged_row.get("activity_title") == "Imported Activity One"
+    assert created_row is not None
+    assert created_row.get("activity_title") == "Imported Activity Three"
+
+    duplicate_only_workbook = Workbook()
+    duplicate_only_sheet = duplicate_only_workbook.active
+    duplicate_only_sheet.append(["activity_code", "activity_title"])
+    duplicate_only_sheet.append([code_one, "Existing Activity Again"])
+    duplicate_only_buffer = BytesIO()
+    duplicate_only_workbook.save(duplicate_only_buffer)
+    duplicate_only_workbook.close()
+    duplicate_only_buffer.seek(0)
+    duplicate_only_res = client.post(
+        "/api/v1/settings/site-log-activity-catalog/import",
+        data={
+            "project_code": project_code,
+            "organization_id": str(organization_id),
+            "organization_contract_id": str(organization_contract_id),
+        },
+        files={
+            "file": (
+                "activity_duplicate_only.xlsx",
+                duplicate_only_buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=admin,
+    )
+    assert duplicate_only_res.status_code == 400, duplicate_only_res.text
+    assert code_one in duplicate_only_res.text
 
     runtime_res = client.get(
         f"/api/v1/site-logs/activity-options?project_code={project_code}&organization_id={organization_id}&organization_contract_id={organization_contract_id}",

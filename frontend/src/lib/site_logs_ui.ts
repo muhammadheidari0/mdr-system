@@ -1,5 +1,20 @@
 ﻿// @ts-nocheck
 import { createSiteLogsDataBridge } from "./site_logs_data";
+import {
+  catalogFieldLabel,
+  escHtml,
+  formatFaCount,
+  formatInputNumber,
+  formatNumber,
+  logTypeLabelFa,
+  normalize,
+  searchNeedle,
+  statusLabelFa,
+  textValue,
+  toNumber,
+  upper,
+  workStatusLabelFa,
+} from "./site_logs_display";
 import { createSiteLogsFormBridge } from "./site_logs_form";
 import { createSiteLogsStateBridge } from "./site_logs_state";
 import { formatShamsiDate, formatShamsiDateTime } from "./persian_datetime";
@@ -35,6 +50,7 @@ const detailRowByKey: Record<string, Record<string, unknown>> = {};
 const activityOptionsByKey: Record<string, Record<string, unknown>[]> = {};
 const attachmentOptionsByKey: Record<string, Record<string, unknown>[]> = {};
 const qcSnapshotByKey: Record<string, Record<string, unknown>> = {};
+const cumulativeSnapshotByKey: Record<string, Record<string, Record<string, unknown>>> = {};
 const asyncSyncSeqByKey: Record<string, number> = {};
 const collapsedSectionsByKey: Record<string, boolean> = {};
 
@@ -51,9 +67,12 @@ type SectionFieldDef = {
   type?: string;
   step?: string;
   group: SectionFieldGroup;
+  readonly?: boolean;
   catalog?: string;
   catalogValueKey?: string;
   catalogLabelKey?: string;
+  materialFilter?: "category" | "main_group";
+  options?: { value: string; label: string }[];
   placeholder?: string;
   activityTitle?: boolean;
   detail?: boolean;
@@ -118,7 +137,7 @@ const SECTION_DEFS: Record<
       { key: "unit", label: "واحد", group: "base" },
       { key: "personnel_count", label: "نفرات", type: "number", step: "1", group: "base" },
       { key: "today_quantity", label: "امروز", type: "number", step: "0.01", group: "base" },
-      { key: "cumulative_quantity", label: "تجمیعی", type: "number", step: "0.01", group: "base" },
+      { key: "cumulative_quantity", label: "تجمیعی", type: "number", step: "0.01", group: "base", readonly: true },
       { key: "activity_status", label: "وضعیت", group: "base" },
       { key: "stop_reason", label: "علت توقف", group: "base", detail: true },
       { key: "__files", label: "فایل‌ها", group: "base" },
@@ -128,14 +147,16 @@ const SECTION_DEFS: Record<
   material: {
     title: "مصالح",
     fields: [
-      { key: "material_code", label: "کد", group: "base" },
+      { key: "__material_category", label: "رشته", group: "base", materialFilter: "category" },
+      { key: "__material_main_group", label: "گروه اصلی", group: "base", materialFilter: "main_group" },
       { key: "title", label: "عنوان", group: "base", catalog: "material_catalog", catalogValueKey: "label" },
+      { key: "material_code", label: "کد", group: "base" },
       { key: "consumption_location", label: "محل مصرف", group: "base" },
       { key: "consumption_floor", label: "طبقه مصرف", group: "base" },
       { key: "unit", label: "واحد", group: "base" },
       { key: "incoming_quantity", label: "ورودی", type: "number", step: "0.01", group: "base" },
       { key: "consumed_quantity", label: "مصرف", type: "number", step: "0.01", group: "base" },
-      { key: "cumulative_quantity", label: "تجمیعی", type: "number", step: "0.01", group: "base" },
+      { key: "cumulative_quantity", label: "تجمیعی", type: "number", step: "0.01", group: "base", readonly: true },
       { key: "__files", label: "فایل‌ها", group: "base" },
       { key: "note", label: "توضیح", group: "note", detail: true },
     ],
@@ -150,6 +171,7 @@ const SECTION_DEFS: Record<
       { key: "status", label: "وضعیت", group: "base" },
       { key: "__files", label: "فایل‌ها", group: "base" },
       { key: "note", label: "توضیح", group: "note", detail: true },
+      { key: "review_note", label: "نظر مشاور", group: "verified", detail: true },
     ],
   },
   report_attachment: {
@@ -164,14 +186,6 @@ const SECTION_DEFS: Record<
     ],
   },
 };
-
-function normalize(value: unknown): string {
-  return String(value ?? "").trim().toLowerCase();
-}
-
-function upper(value: unknown): string {
-  return String(value ?? "").trim().toUpperCase();
-}
 
 function keyOf(moduleKey: unknown, tabKey: unknown): string {
   return `${normalize(moduleKey)}-${normalize(tabKey)}`;
@@ -366,10 +380,6 @@ function isMeaningfulSectionRow(section: SectionKind, row: Record<string, unknow
     if (value === null || value === undefined) return false;
     return String(value).trim() !== "";
   });
-}
-
-function formatFaCount(value: number): string {
-  return Number(value || 0).toLocaleString("fa-IR");
 }
 
 function rowActionsHtml(
@@ -853,31 +863,6 @@ function optionHtml(
   return first + legacyCurrent + extraRows;
 }
 
-function logTypeLabelFa(value: unknown): string {
-  const code = upper(value);
-  if (code === "DAILY") return "روزانه";
-  if (code === "WEEKLY") return "هفتگی";
-  if (code === "SAFETY_INCIDENT") return "ایمنی";
-  return code || "-";
-}
-
-function statusLabelFa(value: unknown): string {
-  const code = upper(value);
-  if (code === "DRAFT") return "پیش‌نویس";
-  if (code === "SUBMITTED") return "ارسال‌شده";
-  if (code === "RETURNED") return "برگشت‌شده";
-  if (code === "VERIFIED") return "تاییدشده";
-  return code || "-";
-}
-
-function workStatusLabelFa(value: unknown): string {
-  const code = upper(value) || "ACTIVE";
-  if (code === "ACTIVE") return "فعال";
-  if (code === "HOLIDAY") return "تعطیل";
-  if (code === "INACTIVE") return "غیرفعال";
-  return code || "-";
-}
-
 function workStatusOptions(current = "ACTIVE"): string {
   const rows = optionRowsFromCatalog("work_statuses");
   if (!rows.length) {
@@ -971,20 +956,6 @@ function optionRowsForField(key: string, field: SectionFieldDef): Record<string,
   return field.catalog ? optionRowsFromCatalog(field.catalog) : [];
 }
 
-function searchNeedle(value: unknown): string {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/ي/g, "ی")
-    .replace(/ك/g, "ک")
-    .replace(/\s+/g, " ");
-}
-
-function catalogFieldLabel(row: Record<string, unknown>, valueKey: string, labelKey: string): string {
-  const value = String(row[valueKey] ?? "").trim();
-  return String(row[labelKey] ?? value).trim() || value;
-}
-
 function catalogDatalistOptions(rows: Record<string, unknown>[], valueKey: string, labelKey: string): string {
   return rows
     .map((row) => {
@@ -996,6 +967,164 @@ function catalogDatalistOptions(rows: Record<string, unknown>[], valueKey: strin
     })
     .filter(Boolean)
     .join("");
+}
+
+function materialCatalogRows(): Record<string, unknown>[] {
+  return optionRowsFromCatalog("material_catalog");
+}
+
+function uniqueSortedValues(rows: Record<string, unknown>[], field: string): string[] {
+  const seen = new Map<string, string>();
+  rows.forEach((row) => {
+    const value = String(row[field] ?? "").trim();
+    if (!value) return;
+    const key = searchNeedle(value);
+    if (!seen.has(key)) seen.set(key, value);
+  });
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "fa"));
+}
+
+function materialCatalogMatchForRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  const code = upper(row.material_code);
+  const title = searchNeedle(row.title);
+  if (!code && !title) return null;
+  return (
+    materialCatalogRows().find((item) => {
+      const itemCode = upper(item.code);
+      const itemTitle = searchNeedle(item.label);
+      if (code && itemCode === code) return true;
+      if (title && itemTitle === title) return true;
+      return false;
+    }) || null
+  );
+}
+
+function materialFilterValueForRow(row: Record<string, unknown>, filterKey: "category" | "main_group"): string {
+  const uiKey = filterKey === "category" ? "__material_category" : "__material_main_group";
+  const explicit = String(row[uiKey] ?? "").trim();
+  if (explicit) return explicit;
+  const match = materialCatalogMatchForRow(row);
+  return String(match?.[filterKey] ?? "").trim();
+}
+
+function materialRowsForFilters(category: unknown, mainGroup: unknown): Record<string, unknown>[] {
+  const categoryNeedle = searchNeedle(category);
+  const groupNeedle = searchNeedle(mainGroup);
+  return materialCatalogRows().filter((row) => {
+    if (categoryNeedle && searchNeedle(row.category) !== categoryNeedle) return false;
+    if (groupNeedle && searchNeedle(row.main_group) !== groupNeedle) return false;
+    return true;
+  });
+}
+
+function materialRowsForRow(row: Record<string, unknown>): Record<string, unknown>[] {
+  return materialRowsForFilters(materialFilterValueForRow(row, "category"), materialFilterValueForRow(row, "main_group"));
+}
+
+function materialRowsForRowElement(rowEl: HTMLElement | null): Record<string, unknown>[] {
+  if (!(rowEl instanceof HTMLElement)) return materialCatalogRows();
+  const category = String(
+    rowEl.querySelector<HTMLSelectElement>('select[data-sl-material-filter="category"]')?.value || ""
+  ).trim();
+  const mainGroup = String(
+    rowEl.querySelector<HTMLSelectElement>('select[data-sl-material-filter="main_group"]')?.value || ""
+  ).trim();
+  return materialRowsForFilters(category, mainGroup);
+}
+
+function materialFilterOptionHtml(values: string[], placeholder: string, current = ""): string {
+  const normalizedCurrent = searchNeedle(current);
+  const hasCurrent = normalizedCurrent && values.some((value) => searchNeedle(value) === normalizedCurrent);
+  const legacyCurrent =
+    normalizedCurrent && !hasCurrent
+      ? `<option value="${stateBridge.esc(current)}" selected>${stateBridge.esc(current)} (مقدار قبلی)</option>`
+      : "";
+  return (
+    `<option value="">${stateBridge.esc(placeholder)}</option>` +
+    legacyCurrent +
+    values
+      .map((value) => {
+        const selected = searchNeedle(value) === normalizedCurrent ? " selected" : "";
+        return `<option value="${stateBridge.esc(value)}"${selected}>${stateBridge.esc(value)}</option>`;
+      })
+      .join("")
+  );
+}
+
+function materialFilterSelectHtml(
+  field: SectionFieldDef,
+  row: Record<string, unknown>,
+  disabled: string
+): string {
+  const filterKey = field.materialFilter || "category";
+  const category = materialFilterValueForRow(row, "category");
+  const current = materialFilterValueForRow(row, filterKey);
+  const rows = filterKey === "main_group" ? materialRowsForFilters(category, "") : materialCatalogRows();
+  const values = uniqueSortedValues(rows, filterKey);
+  const placeholder = filterKey === "category" ? "رشته" : "گروه اصلی";
+  return `
+    <select class="module-crud-select sl-row-input" data-sl-field="${stateBridge.esc(field.key)}" data-sl-material-filter="${stateBridge.esc(filterKey)}"${disabled}>
+      ${materialFilterOptionHtml(values, placeholder, current)}
+    </select>
+  `;
+}
+
+function materialTitleDatalistForRowElement(rowEl: HTMLElement | null): string {
+  return catalogDatalistOptions(materialRowsForRowElement(rowEl), "label", "label");
+}
+
+function syncMaterialTitleDatalist(rowEl: HTMLElement | null): void {
+  if (!(rowEl instanceof HTMLElement)) return;
+  const input = rowEl.querySelector<HTMLInputElement>(
+    'input[data-sl-typeahead="catalog"][data-sl-catalog="material_catalog"][data-sl-target-field="title"]'
+  );
+  const listId = input?.getAttribute("list") || "";
+  const list = listId ? getElement(listId) : null;
+  if (list instanceof HTMLDataListElement) {
+    list.innerHTML = materialTitleDatalistForRowElement(rowEl);
+  }
+}
+
+function syncMaterialMainGroupOptions(rowEl: HTMLElement | null): void {
+  if (!(rowEl instanceof HTMLElement)) return;
+  const categorySelect = rowEl.querySelector<HTMLSelectElement>('select[data-sl-material-filter="category"]');
+  const groupSelect = rowEl.querySelector<HTMLSelectElement>('select[data-sl-material-filter="main_group"]');
+  if (!(groupSelect instanceof HTMLSelectElement)) return;
+  const current = String(groupSelect.value || "").trim();
+  const values = uniqueSortedValues(materialRowsForFilters(categorySelect?.value || "", ""), "main_group");
+  groupSelect.innerHTML = materialFilterOptionHtml(values, "گروه اصلی", current);
+  if (current && !values.some((value) => searchNeedle(value) === searchNeedle(current))) {
+    groupSelect.value = "";
+  }
+}
+
+function setMaterialFilterSelectValue(rowEl: HTMLElement | null, filterKey: "category" | "main_group", value: unknown): void {
+  if (!(rowEl instanceof HTMLElement)) return;
+  const select = rowEl.querySelector<HTMLSelectElement>(`select[data-sl-material-filter="${filterKey}"]`);
+  if (select instanceof HTMLSelectElement) {
+    select.value = String(value ?? "").trim();
+  }
+}
+
+function clearMaterialCatalogSelection(rowEl: HTMLElement | null): void {
+  if (!(rowEl instanceof HTMLElement)) return;
+  setRowFieldValue(rowEl, "material_code", "");
+  setRowFieldValue(rowEl, "title", "");
+  setRowFieldValue(rowEl, "unit", "");
+  const titleInput = rowEl.querySelector<HTMLInputElement>(
+    'input[data-sl-typeahead="catalog"][data-sl-catalog="material_catalog"][data-sl-target-field="title"]'
+  );
+  if (titleInput instanceof HTMLInputElement) titleInput.title = "";
+}
+
+function handleMaterialFilterChange(select: HTMLSelectElement): void {
+  const rowEl = select.closest("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
+  if (!(rowEl instanceof HTMLElement)) return;
+  if (String(select.dataset.slMaterialFilter || "") === "category") {
+    syncMaterialMainGroupOptions(rowEl);
+  }
+  clearMaterialCatalogSelection(rowEl);
+  syncMaterialTitleDatalist(rowEl);
 }
 
 function matchCatalogTypeaheadRow(
@@ -1044,12 +1173,13 @@ function activityOptionLabel(row: Record<string, unknown>): string {
   const code = String(row.activity_code ?? "").trim();
   const title = String(row.activity_title ?? "").trim();
   const activityType = String(row.activity_type ?? "").trim();
+  const workPackage = String(row.work_package ?? "").trim();
   const wbsCode = String(row.wbs_code ?? "").trim();
   const floor = String(row.floor ?? "").trim();
   const location = String(row.default_location ?? "").trim();
   const unit = String(row.default_unit ?? "").trim();
   const scopeLabel = String(row.scope_label ?? "").trim();
-  return [code, title, activityType, wbsCode, floor, location, unit, scopeLabel].filter(Boolean).join(" | ");
+  return [code, title, activityType, workPackage, wbsCode, floor, location, unit, scopeLabel].filter(Boolean).join(" | ");
 }
 
 function activityOptionDatalistOptions(key: string): string {
@@ -1085,6 +1215,7 @@ function matchActivityOption(key: string, query: unknown, exactOnly = false): Re
         row.activity_title,
         row.activity_type,
         row.activity_type_code,
+        row.work_package,
         row.floor,
         row.wbs_code,
         row.default_quantity,
@@ -1293,6 +1424,32 @@ function catalogTypeaheadHtml(
         field.key
       )}" type="text" list="${stateBridge.esc(listId)}" value="${stateBridge.esc(display || rawValue)}" data-sl-typeahead="catalog" ${commonAttrs}${disabled} placeholder="${stateBridge.esc(
         placeholder
+  )}">
+      <datalist id="${stateBridge.esc(listId)}">${options}</datalist>
+    </div>
+  `;
+}
+
+function materialTitleTypeaheadHtml(
+  key: string,
+  field: SectionFieldDef,
+  row: Record<string, unknown>,
+  disabled: string,
+  listScope: string
+): string {
+  const rows = materialRowsForRow(row);
+  const rawValue = String(row[field.key] ?? "");
+  const listId = `sl-material-title-list-${key}-${listScope}`;
+  const options = catalogDatalistOptions(rows, "label", "label");
+  const placeholder = materialCatalogRows().length
+    ? "بعد از انتخاب رشته/گروه، عنوان مصالح را جستجو کنید"
+    : "برای مصالح کاتالوگی تعریف نشده است";
+  return `
+    <div class="sl-typeahead-control">
+      <input class="module-crud-input sl-row-input sl-typeahead-input" data-sl-field="title" type="text" list="${stateBridge.esc(
+        listId
+      )}" value="${stateBridge.esc(rawValue)}" data-sl-typeahead="catalog" data-sl-catalog="material_catalog" data-sl-value-key="label" data-sl-label-key="label" data-sl-target-field="title"${disabled} placeholder="${stateBridge.esc(
+        placeholder
       )}">
       <datalist id="${stateBridge.esc(listId)}">${options}</datalist>
     </div>
@@ -1313,17 +1470,33 @@ function rowFieldControlHtml(
   if (field.activityTitle) {
     return activityTitleTypeaheadHtml(key, row, disabled, listScope);
   }
+  if (field.materialFilter) {
+    return materialFilterSelectHtml(field, row, disabled);
+  }
+  if (field.catalog === "material_catalog" && field.key === "title") {
+    return materialTitleTypeaheadHtml(key, field, row, disabled, listScope);
+  }
   if (field.catalog) {
     return catalogTypeaheadHtml(key, field, row, disabled, listScope);
+  }
+  if (field.options?.length) {
+    const options = field.options
+      .map((option) => {
+        const selected = String(option.value) === rawValue ? " selected" : "";
+        return `<option value="${stateBridge.esc(option.value)}"${selected}>${stateBridge.esc(option.label)}</option>`;
+      })
+      .join("");
+    return `<select class="module-crud-select sl-row-input" data-sl-field="${stateBridge.esc(field.key)}"${disabled}>${options}</select>`;
   }
   const type = field.type || (field.detail ? "textarea" : "text");
   const step = field.step ? ` step="${field.step}"` : "";
   const placeholder = field.placeholder ? ` placeholder="${stateBridge.esc(field.placeholder)}"` : "";
+  const readonly = field.readonly ? ' readonly aria-readonly="true" data-sl-readonly="1" tabindex="-1"' : "";
   const value = stateBridge.esc(rawValue);
   if (type === "textarea") {
-    return `<textarea class="module-crud-textarea sl-row-input" data-sl-field="${field.key}"${disabled}${placeholder}>${value}</textarea>`;
+    return `<textarea class="module-crud-textarea sl-row-input" data-sl-field="${field.key}"${disabled}${readonly}${placeholder}>${value}</textarea>`;
   }
-  return `<input class="module-crud-input sl-row-input" data-sl-field="${field.key}" type="${type}" value="${value}"${step}${disabled}${placeholder}>`;
+  return `<input class="module-crud-input sl-row-input" data-sl-field="${field.key}" type="${type}" value="${value}"${step}${disabled}${readonly}${placeholder}>`;
 }
 
 function rowFieldCellHtml(
@@ -1676,10 +1849,37 @@ function readForm(moduleKey: string, tabKey: string): Record<string, unknown> {
   };
 }
 
+function setControlDisabled(id: string, disabled: boolean): void {
+  const el = getElement(id);
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
+    el.disabled = disabled;
+    el.setAttribute("aria-readonly", disabled ? "true" : "false");
+  }
+}
+
+function syncGeneralInfoLock(moduleKey: string, tabKey: string, mode: FormMode): void {
+  const key = keyOf(moduleKey, tabKey);
+  const locked = mode === "verify" || mode === "detail";
+  [
+    `sl-form-project-${key}`,
+    `sl-form-organization-${key}`,
+    `sl-form-contract-subject-${key}`,
+    `sl-form-log-type-${key}`,
+    `sl-form-log-date-${key}`,
+    `sl-form-work-status-${key}`,
+    `sl-form-shift-${key}`,
+    `sl-form-weather-${key}`,
+    `sl-form-current-work-${key}`,
+    `sl-form-next-plan-${key}`,
+  ].forEach((id) => setControlDisabled(id, locked));
+  shamsiRegistryByKey[key]?.syncAll();
+}
+
 function setFormMode(moduleKey: string, tabKey: string, mode: FormMode): void {
   const key = keyOf(moduleKey, tabKey);
   modeByKey[key] = mode;
   setValue(`sl-form-mode-${key}`, mode);
+  syncGeneralInfoLock(moduleKey, tabKey, mode);
   const returnAction = getElement(`sl-return-action-${key}`);
   if (returnAction instanceof HTMLElement) returnAction.hidden = mode !== "verify";
 }
@@ -1791,6 +1991,76 @@ function setRowFieldValue(rowEl: HTMLElement | null, field: string, value: unkno
   if (visibleEl && visibleEl !== fieldEl) visibleEl.value = textValue;
 }
 
+function cumulativeRowKey(section: "activity" | "material", row: Record<string, unknown>): string {
+  const values =
+    section === "activity"
+      ? [row.activity_code, row.pms_step_code, row.location, row.floor, row.unit]
+      : [row.material_code, row.consumption_location, row.consumption_floor, row.unit];
+  return values.map((item) => upper(item)).join("|");
+}
+
+function previousCumulativeForRow(key: string, section: "activity" | "material", row: Record<string, unknown>): number {
+  const lookupKey = cumulativeRowKey(section, row);
+  if (!lookupKey.replace(/\|/g, "")) return 0;
+  const sectionRows = asRecord(cumulativeSnapshotByKey[key]?.[section]);
+  const matched = asRecord(sectionRows[lookupKey]);
+  return toNumber(matched.previous_cumulative_quantity) ?? 0;
+}
+
+function applyAutoCumulativeToRow(moduleKey: string, tabKey: string, section: SectionKind, rowEl: HTMLElement | null, overwrite = true): void {
+  if (section !== "activity" && section !== "material") return;
+  if (!(rowEl instanceof HTMLElement)) return;
+  const key = keyOf(moduleKey, tabKey);
+  const row = rowFieldSnapshot(rowEl);
+  if (!overwrite && String(row.cumulative_quantity ?? "").trim()) return;
+  const dailyField = section === "activity" ? "today_quantity" : "consumed_quantity";
+  const dailyValue = toNumber(row[dailyField]) ?? 0;
+  const previousValue = previousCumulativeForRow(key, section, row);
+  const total = previousValue + dailyValue;
+  setRowFieldValue(rowEl, "cumulative_quantity", total > 0 ? formatInputNumber(total) : "");
+}
+
+function applyAutoCumulativeFromTarget(moduleKey: string, tabKey: string, target: HTMLElement | null): void {
+  if (!(target instanceof HTMLElement)) return;
+  const sectionEl = target.closest<HTMLElement>("[data-sl-section-wrap]");
+  const section = normalize(sectionEl?.dataset.slSectionWrap) as SectionKind;
+  if (section !== "activity" && section !== "material") return;
+  const rowEl = target.closest("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
+  if (!rowEl) return;
+  const field = String((target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).dataset?.slField || "").trim();
+  const targetField = String((target as HTMLInputElement).dataset?.slTargetField || "").trim();
+  const triggerFields =
+    section === "activity"
+      ? ["activity_code", "activity_title", "pms_step_code", "location", "floor", "unit", "today_quantity"]
+      : ["material_code", "title", "consumption_location", "consumption_floor", "unit", "consumed_quantity"];
+  if (!triggerFields.includes(field) && !triggerFields.includes(targetField)) return;
+  applyAutoCumulativeToRow(moduleKey, tabKey, section, rowEl);
+}
+
+function applyAutoCumulativeToVisibleRows(moduleKey: string, tabKey: string): void {
+  const key = keyOf(moduleKey, tabKey);
+  if (currentFormMode(moduleKey, tabKey) !== "create") return;
+  (["activity", "material"] as SectionKind[]).forEach((section) => {
+    const body = getElement(sectionBodyId(section, key));
+    body?.querySelectorAll<HTMLElement>("tr[data-sl-row-index]").forEach((rowEl) => {
+      applyAutoCumulativeToRow(moduleKey, tabKey, section, rowEl, false);
+    });
+  });
+}
+
+function isReadonlySiteLogField(target: EventTarget | null): target is HTMLInputElement | HTMLTextAreaElement {
+  return (
+    (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
+    String(target.dataset.slReadonly || "") === "1"
+  );
+}
+
+function restoreReadonlyCumulativeValue(target: HTMLInputElement | HTMLTextAreaElement): void {
+  const context = contextFromElement(target);
+  if (!context) return;
+  applyAutoCumulativeFromTarget(context.moduleKey, context.tabKey, target);
+}
+
 function applyCatalogMatchSideEffects(
   rowEl: HTMLElement | null,
   catalogKey: string,
@@ -1808,7 +2078,19 @@ function applyCatalogMatchSideEffects(
     setRowFieldValue(rowEl, "material_code", match.code || "");
     if (String(match.unit || "").trim()) {
       setRowFieldValue(rowEl, "unit", match.unit || "");
+    } else {
+      setRowFieldValue(rowEl, "unit", "");
     }
+    if (String(match.category || "").trim()) {
+      setMaterialFilterSelectValue(rowEl, "category", match.category);
+      syncMaterialMainGroupOptions(rowEl);
+    }
+    if (String(match.main_group || "").trim()) {
+      setMaterialFilterSelectValue(rowEl, "main_group", match.main_group);
+    }
+    syncMaterialTitleDatalist(rowEl);
+    const context = contextFromElement(rowEl);
+    if (context) applyAutoCumulativeToRow(context.moduleKey, context.tabKey, "material", rowEl);
   }
 }
 
@@ -1836,9 +2118,12 @@ function applyCatalogTypeaheadValue(input: HTMLInputElement, commit = false): vo
   const valueKey = String(input.dataset.slValueKey || "code").trim();
   const labelKey = String(input.dataset.slLabelKey || "label").trim();
   const targetField = String(input.dataset.slTargetField || input.dataset.slField || "").trim();
-  const rows = optionRowsFromCatalog(catalogKey);
-  const match = matchCatalogTypeaheadRow(rows, input.value, valueKey, labelKey, !commit);
   const rowEl = input.closest("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
+  const rows =
+    catalogKey === "material_catalog" && targetField === "title"
+      ? materialRowsForRowElement(rowEl)
+      : optionRowsFromCatalog(catalogKey);
+  const match = matchCatalogTypeaheadRow(rows, input.value, valueKey, labelKey, !commit);
   const hiddenField = input.parentElement?.querySelector<HTMLInputElement>(`input[type="hidden"][data-sl-field="${targetField}"]`);
 
   if (!String(input.value || "").trim()) {
@@ -1918,6 +2203,7 @@ function applyActivityTitleTypeaheadValue(moduleKey: string, tabKey: string, inp
     setRowFieldValue(rowEl, "pms_step_title", "");
     setRowFieldValue(rowEl, "pms_step_weight_pct", "");
     input.value = title;
+    applyAutoCumulativeToRow(moduleKey, tabKey, "activity", rowEl);
     return true;
   }
 
@@ -2045,6 +2331,7 @@ function resetForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): voi
   attachmentOptionsByKey[key] = [];
   activityOptionsByKey[key] = [];
   qcSnapshotByKey[key] = {};
+  cumulativeSnapshotByKey[key] = {};
   renderSectionRows(moduleKey, tabKey, "manpower", [{}], "create", capabilities);
   renderSectionRows(moduleKey, tabKey, "equipment", [{}], "create", capabilities);
   renderSectionRows(moduleKey, tabKey, "activity", [{}], "create", capabilities);
@@ -2065,6 +2352,7 @@ function fillFormFromLog(moduleKey: string, tabKey: string, row: Record<string, 
   const statusCode = upper(row.status_code);
   const forceMode: FormMode = mode === "edit" && !["DRAFT", "RETURNED"].includes(statusCode) ? "detail" : mode;
   attachmentOptionsByKey[key] = [];
+  cumulativeSnapshotByKey[key] = {};
   setFormMode(moduleKey, tabKey, forceMode);
   setValue(`sl-form-id-${key}`, Number(row.id || 0));
   setValue(`sl-form-log-type-${key}`, row.log_type || "DAILY");
@@ -2109,32 +2397,6 @@ function fillFormFromLog(moduleKey: string, tabKey: string, row: Record<string, 
   showFormMode(moduleKey, tabKey);
   ensureShamsiInputs(moduleKey, tabKey);
   setDrawerDirty(moduleKey, tabKey, false);
-}
-
-function toNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function formatNumber(value: number | null, digits = 1, suffix = ""): string {
-  if (value === null) return "—";
-  const normalized = Math.abs(value % 1) < 0.001 ? value.toFixed(0) : value.toFixed(digits);
-  return `${normalized.replace(/\.0+$/, "")}${suffix}`;
-}
-
-function textValue(value: unknown, fallback = "—"): string {
-  const raw = String(value ?? "").trim();
-  return raw || fallback;
-}
-
-function escHtml(value: unknown): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 function sumRows(rows: Record<string, unknown>[], key: string): number | null {
@@ -2507,8 +2769,8 @@ function buildSiteLogPrintHtml(row: Record<string, unknown>, mode: "summary" | "
 
   const issueTable = buildPrintTableHtml(
     "موانع / ریسک‌ها",
-    "مشکلات، کمبودها و پیگیری‌ها",
-    ["#", "نوع", "شرح", "مسئول", "موعد", "وضعیت", "توضیح"],
+    "مشکلات، کمبودها، پیگیری‌ها و نظر مشاور",
+    ["#", "نوع", "شرح", "مسئول", "موعد", "وضعیت", "توضیح پیمانکار", "نظر مشاور"],
     compactIssueRows
       .map(
         (item, index) => `
@@ -2520,10 +2782,11 @@ function buildSiteLogPrintHtml(row: Record<string, unknown>, mode: "summary" | "
             <td>${escHtml(formatShamsiDate(item.due_date))}</td>
             <td>${escHtml(textValue(item.status))}</td>
             <td>${escHtml(textValue(item.note))}</td>
+            <td>${escHtml(textValue(item.review_note))}</td>
           </tr>
         `
       )
-      .join("") + printOmittedRow(issueRows.length, compactIssueRows.length, 7),
+      .join("") + printOmittedRow(issueRows.length, compactIssueRows.length, 8),
     "موردی برای موانع / ریسک‌ها ثبت نشده است."
   );
 
@@ -3232,6 +3495,7 @@ function renderIssueDetail(rows: Record<string, unknown>[]): string {
             <th>وضعیت</th>
             <th>فایل‌ها</th>
             <th>توضیح</th>
+            <th>نظر مشاور</th>
           </tr>
         </thead>
         <tbody>
@@ -3247,6 +3511,7 @@ function renderIssueDetail(rows: Record<string, unknown>[]): string {
                   <td>${stateBridge.esc(textValue(row.status))}</td>
                   <td>${rowAttachmentFilesDetailHtml(row)}</td>
                   <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
+                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.review_note))}</td>
                 </tr>
               `
             )
@@ -3486,6 +3751,7 @@ async function refreshFormRuntimeData(moduleKey: string, tabKey: string, deps: S
   if (!projectCode) {
     activityOptionsByKey[key] = [];
     qcSnapshotByKey[key] = {};
+    cumulativeSnapshotByKey[key] = {};
     updateActivityPickerUi(moduleKey, tabKey);
     rerenderSection(moduleKey, tabKey, "activity", deps);
     renderQcSnapshot(moduleKey, tabKey);
@@ -3515,8 +3781,32 @@ async function refreshFormRuntimeData(moduleKey: string, tabKey: string, deps: S
 
   if (!logDate) {
     qcSnapshotByKey[key] = {};
+    cumulativeSnapshotByKey[key] = {};
     renderQcSnapshot(moduleKey, tabKey);
     return;
+  }
+
+  try {
+    const cumulativePayload = await dataBridge.cumulativeSnapshot(
+      {
+        project_code: projectCode,
+        organization_id: organizationId,
+        organization_contract_id: organizationContractId,
+        log_date: logDate,
+        exclude_log_id: Number(getValue(`sl-form-id-${key}`) || 0) || undefined,
+      },
+      { fetch: deps.fetch }
+    );
+    if (asyncSyncSeqByKey[key] !== sequence) return;
+    cumulativeSnapshotByKey[key] = {
+      activity: asRecord(cumulativePayload.activity),
+      material: asRecord(cumulativePayload.material),
+    };
+    applyAutoCumulativeToVisibleRows(moduleKey, tabKey);
+  } catch (error) {
+    if (asyncSyncSeqByKey[key] !== sequence) return;
+    cumulativeSnapshotByKey[key] = {};
+    console.warn("siteLogs cumulative snapshot refresh failed:", error);
   }
 
   try {
@@ -3554,7 +3844,13 @@ function addActivityOptionRow(moduleKey: string, tabKey: string, deps: SiteLogsU
     return;
   }
   const rows = collectSectionRows(moduleKey, tabKey, "activity");
-  rows.push(activityRowFromCatalogItem(selected, rows.length));
+  const nextRow = activityRowFromCatalogItem(selected, rows.length);
+  const previousValue = previousCumulativeForRow(key, "activity", nextRow);
+  const todayValue = toNumber(nextRow.today_quantity) ?? 0;
+  if (previousValue || todayValue) {
+    nextRow.cumulative_quantity = formatInputNumber(previousValue + todayValue);
+  }
+  rows.push(nextRow);
   renderSectionRows(moduleKey, tabKey, "activity", rows, currentFormMode(moduleKey, tabKey), boardCapabilities(moduleKey, tabKey, deps));
   focusSectionRow(moduleKey, tabKey, "activity", rows.length - 1);
   picker.value = "";
@@ -4295,6 +4591,11 @@ function bindActions(deps: SiteLogsUiDeps): void {
     const target = event.target as HTMLElement;
     const context = contextFromElement(target || null);
     if (!context) return;
+    if (isReadonlySiteLogField(event.target)) {
+      restoreReadonlyCumulativeValue(event.target);
+      event.preventDefault();
+      return;
+    }
     if (actionEl instanceof HTMLElement && normalize(actionEl.dataset.slAction) === "filter-search") {
       debouncedLoad(context.moduleKey, context.tabKey, deps);
       return;
@@ -4315,6 +4616,7 @@ function bindActions(deps: SiteLogsUiDeps): void {
     if (target instanceof HTMLInputElement && target.dataset.slTypeahead === "pms-step") {
       applyPmsStepTypeaheadValue(context.moduleKey, context.tabKey, target, false);
     }
+    applyAutoCumulativeFromTarget(context.moduleKey, context.tabKey, target);
     if (target?.closest?.(".ci-drawer-body")) {
       setDrawerDirty(context.moduleKey, context.tabKey, true);
       const rowEl = target.closest?.("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
@@ -4328,6 +4630,11 @@ function bindActions(deps: SiteLogsUiDeps): void {
     const actionEl = event.target && (event.target as HTMLElement).closest ? (event.target as HTMLElement).closest("[data-sl-action]") : null;
     const context = contextFromElement((event.target as HTMLElement) || null);
     if (!context) return;
+    if (isReadonlySiteLogField(event.target)) {
+      restoreReadonlyCumulativeValue(event.target);
+      event.preventDefault();
+      return;
+    }
     if (actionEl instanceof HTMLElement) {
       const action = normalize(actionEl.dataset.slAction);
       if (action === "filter-organization") {
@@ -4375,6 +4682,9 @@ function bindActions(deps: SiteLogsUiDeps): void {
       }
       return;
     }
+    if (targetEl instanceof HTMLSelectElement && targetEl.dataset.slMaterialFilter) {
+      handleMaterialFilterChange(targetEl);
+    }
     if (targetEl instanceof HTMLSelectElement && targetEl.dataset.slCatalogSelect === "1") {
       applyCatalogSelectValue(targetEl);
     }
@@ -4389,6 +4699,7 @@ function bindActions(deps: SiteLogsUiDeps): void {
     if (targetEl instanceof HTMLInputElement && targetEl.dataset.slTypeahead === "pms-step") {
       applyPmsStepTypeaheadValue(context.moduleKey, context.tabKey, targetEl, true);
     }
+    applyAutoCumulativeFromTarget(context.moduleKey, context.tabKey, targetEl);
     if (targetEl?.closest?.(".ci-drawer-body")) {
       setDrawerDirty(context.moduleKey, context.tabKey, true);
     }
@@ -4397,6 +4708,11 @@ function bindActions(deps: SiteLogsUiDeps): void {
   document.addEventListener("keydown", (event) => {
     const target = event.target as HTMLElement | null;
     const context = contextFromElement(target || null);
+    if (isReadonlySiteLogField(event.target)) {
+      const allowed = ["Tab", "Shift", "Control", "Alt", "Meta", "Escape"].includes(event.key);
+      if (!allowed) event.preventDefault();
+      return;
+    }
     if (event.key === "Enter" && context && target instanceof HTMLInputElement) {
       const key = keyOf(context.moduleKey, context.tabKey);
       if ((target.id || "") === `sl-activity-picker-${key}`) {
@@ -4415,6 +4731,34 @@ function bindActions(deps: SiteLogsUiDeps): void {
     if (event.key !== "Escape") return;
     closeSiteLogRowMenus();
   });
+
+  document.addEventListener("beforeinput", (event) => {
+    if (isReadonlySiteLogField(event.target)) {
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener("paste", (event) => {
+    if (isReadonlySiteLogField(event.target)) {
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener("drop", (event) => {
+    if (isReadonlySiteLogField(event.target)) {
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener(
+    "wheel",
+    (event) => {
+      if (isReadonlySiteLogField(event.target)) {
+        event.preventDefault();
+      }
+    },
+    { passive: false }
+  );
 
   actionsBound = true;
 }

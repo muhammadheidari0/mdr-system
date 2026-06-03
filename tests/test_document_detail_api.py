@@ -71,26 +71,45 @@ def _ensure_reclassify_lookups(headers: dict[str, str]) -> None:
         assert response.status_code == 200, response.text
 
 
+def _create_preparer_org(headers: dict[str, str], *, prefix: str, org_type: str = "contractor") -> tuple[int, str]:
+    code = f"{prefix}{uuid4().hex[:5].upper()}"
+    response = client.post(
+        "/api/v1/settings/organizations/upsert",
+        json={"code": code, "name": f"Preparer {code}", "org_type": org_type, "is_active": True},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    item = response.json().get("item") or {}
+    org_id = int(item.get("id") or response.json().get("id") or 0)
+    assert org_id > 0
+    return org_id, code
+
+
 def _register_document(
     headers: dict[str, str],
     *,
     project_code: str = PROJECT_CODE,
+    mdr_code: str = "E",
+    phase_code: str = "X",
     discipline_code: str = DISCIPLINE_CODE,
+    package_code: str = "00",
+    block: str = "T",
+    level_code: str = "GEN",
     subject_prefix: str = "DocDetail",
 ) -> tuple[int, str]:
-    doc_number = f"{project_code}-EGN{uuid4().hex[:4].upper()}01-TGEN"
+    doc_number = f"{project_code}-{mdr_code}{discipline_code}{uuid4().hex[:4].upper()}01-{block}{level_code}"
     subject = f"{subject_prefix}-{uuid4().hex[:8]}"
     response = client.post(
         "/api/v1/archive/register-document",
         data={
             "doc_number": doc_number,
             "project_code": project_code,
-            "mdr_code": "E",
-            "phase": "X",
+            "mdr_code": mdr_code,
+            "phase": phase_code,
             "discipline": discipline_code,
-            "package": "00",
-            "block": "T",
-            "level": "GEN",
+            "package": package_code,
+            "block": block,
+            "level": level_code,
             "subject_e": subject,
         },
         headers=headers,
@@ -574,6 +593,129 @@ def test_document_subject_duplicate_guard_and_reclassify_flow() -> None:
     assert invalid_response.status_code == 422, invalid_response.text
 
 
+def test_document_subject_edit_allows_same_subject_in_different_coding_scope() -> None:
+    admin = _admin_headers()
+    _ensure_reclassify_lookups(admin)
+    block_response = client.post(
+        "/api/v1/settings/blocks/upsert",
+        json={"project_code": PROJECT_CODE, "code": "A", "name_e": "Area A", "name_p": "Area A", "is_active": True},
+        headers=admin,
+    )
+    assert block_response.status_code == 200, block_response.text
+
+    source_id, _ = _register_document(admin, block="T", subject_prefix="ScopedSubject")
+    target_id, target_number = _register_document(admin, block="A", subject_prefix="OtherScopedSubject")
+
+    source_detail = client.get(f"/api/v1/archive/documents/{source_id}", headers=admin)
+    assert source_detail.status_code == 200, source_detail.text
+    source_subject = str(source_detail.json().get("document", {}).get("subject") or "").strip()
+    assert source_subject
+
+    update_response = client.put(
+        f"/api/v1/archive/documents/{target_id}",
+        json={"subject": source_subject},
+        headers=admin,
+    )
+    assert update_response.status_code == 200, update_response.text
+    updated = update_response.json().get("document") or {}
+    assert updated.get("subject") == source_subject
+    assert updated.get("doc_number") == target_number
+    assert updated.get("block") == "A"
+    assert source_subject in str(updated.get("doc_title_e") or "")
+
+
+def test_document_preparer_org_prefix_participates_in_identity_scope() -> None:
+    admin = _admin_headers()
+    _ensure_reclassify_lookups(admin)
+    org_a_id, org_a_code = _create_preparer_org(admin, prefix="PRPA")
+    org_b_id, org_b_code = _create_preparer_org(admin, prefix="PRPB", org_type="consultant")
+    subject = f"SharedPreparerSubject-{uuid4().hex[:8]}"
+
+    params = {
+        "project_code": PROJECT_CODE,
+        "mdr_code": "E",
+        "phase": "X",
+        "discipline": DISCIPLINE_CODE,
+        "pkg": "00",
+        "block": "T",
+        "level": "GEN",
+        "subject_e": subject,
+    }
+    next_a = client.get(
+        "/api/v1/archive/next-serial",
+        params={**params, "preparer_org_id": str(org_a_id)},
+        headers=admin,
+    )
+    assert next_a.status_code == 200, next_a.text
+    doc_a_number = str(next_a.json().get("full_doc") or "")
+    assert doc_a_number.startswith(f"{org_a_code}-{PROJECT_CODE}-")
+
+    register_a = client.post(
+        "/api/v1/archive/register-document",
+        data={
+            "doc_number": doc_a_number,
+            "preparer_org_id": str(org_a_id),
+            "project_code": PROJECT_CODE,
+            "mdr_code": "E",
+            "phase": "X",
+            "discipline": DISCIPLINE_CODE,
+            "package": "00",
+            "block": "T",
+            "level": "GEN",
+            "subject_e": subject,
+        },
+        headers=admin,
+    )
+    assert register_a.status_code == 200, register_a.text
+    doc_a_id = int(register_a.json().get("document_id") or 0)
+    assert doc_a_id > 0
+
+    next_b = client.get(
+        "/api/v1/archive/next-serial",
+        params={**params, "preparer_org_id": str(org_b_id)},
+        headers=admin,
+    )
+    assert next_b.status_code == 200, next_b.text
+    payload_b = next_b.json()
+    doc_b_number = str(payload_b.get("full_doc") or "")
+    assert payload_b.get("existing") is False
+    assert doc_b_number.startswith(f"{org_b_code}-{PROJECT_CODE}-")
+    assert doc_b_number != doc_a_number
+
+    register_b = client.post(
+        "/api/v1/archive/register-document",
+        data={
+            "doc_number": doc_b_number,
+            "preparer_org_id": str(org_b_id),
+            "project_code": PROJECT_CODE,
+            "mdr_code": "E",
+            "phase": "X",
+            "discipline": DISCIPLINE_CODE,
+            "package": "00",
+            "block": "T",
+            "level": "GEN",
+            "subject_e": subject,
+        },
+        headers=admin,
+    )
+    assert register_b.status_code == 200, register_b.text
+    assert int(register_b.json().get("document_id") or 0) > 0
+
+    next_a_again = client.get(
+        "/api/v1/archive/next-serial",
+        params={**params, "preparer_org_id": str(org_a_id)},
+        headers=admin,
+    )
+    assert next_a_again.status_code == 200, next_a_again.text
+    assert next_a_again.json().get("existing") is True
+    assert int(next_a_again.json().get("existing_document_id") or 0) == doc_a_id
+
+    status = client.get(f"/api/v1/archive/check-status?doc_code={doc_a_number}", headers=admin)
+    assert status.status_code == 200, status.text
+    parsed = status.json().get("parsed") or {}
+    assert parsed.get("preparer_org_code") == org_a_code
+
+
 def test_replace_archive_file_keeps_revision_and_deletes_old_record() -> None:
     admin = _admin_headers()
     document_id, _ = _register_document(admin, subject_prefix="ReplaceFile")
@@ -656,19 +798,33 @@ def test_add_complementary_file_to_existing_revision_without_new_revision() -> N
     )
     assert duplicate_pdf.status_code == 409, duplicate_pdf.text
 
+    add_second_native = client.post(
+        f"/api/v1/archive/revisions/{revision_id}/files",
+        data={"file_kind": "native", "status": "IFA"},
+        files={"file": ("complementary-native-2.dwg", io.BytesIO(b"AC1018DWG\nnative-2\n"), "application/x-dwg")},
+        headers=admin,
+    )
+    assert add_second_native.status_code == 200, add_second_native.text
+    second_native_file_id = int((add_second_native.json().get("file") or {}).get("id") or 0)
+    assert second_native_file_id > 0
+
     detail_after = client.get(f"/api/v1/archive/documents/{document_id}", headers=admin)
     assert detail_after.status_code == 200, detail_after.text
     revisions_after = detail_after.json().get("revisions") or []
     assert len(revisions_after) == 1
     files_after = revisions_after[0].get("files") or []
     assert {str(file.get("file_kind") or "") for file in files_after} == {"pdf", "native"}
+    assert sum(1 for file in files_after if str(file.get("file_kind") or "") == "native") == 2
 
     with SessionLocal() as db:
         native_row = db.query(ArchiveFile).filter(ArchiveFile.id == native_file_id).first()
+        second_native_row = db.query(ArchiveFile).filter(ArchiveFile.id == second_native_file_id).first()
         pdf_row = db.query(ArchiveFile).filter(ArchiveFile.id == pdf_file_id).first()
         assert native_row is not None and int(native_row.companion_file_id or 0) == pdf_file_id
+        assert second_native_row is not None and int(second_native_row.companion_file_id or 0) == pdf_file_id
         assert pdf_row is not None and int(pdf_row.companion_file_id or 0) == native_file_id
         assert int(native_row.revision_id or 0) == revision_id
+        assert int(second_native_row.revision_id or 0) == revision_id
         assert int(pdf_row.revision_id or 0) == revision_id
 
     pdf_download = client.get(f"/api/v1/archive/download/{pdf_file_id}", headers=admin)
@@ -930,6 +1086,33 @@ def test_archive_public_share_blocks_missing_nextcloud_file(monkeypatch) -> None
     assert "Nextcloud" in str(response.json().get("detail") or "")
     assert adapter.exists_paths == ["/archive/TSEED/missing-remote.pdf"]
     assert adapter.create_calls == []
+
+
+def test_archive_public_share_reports_nextcloud_create_error(monkeypatch) -> None:
+    from app.services import archive_service as archive_service_module
+
+    admin = _admin_headers()
+    _document_id, file_id = _make_archive_file_for_public_share(admin, subject_prefix="ShareCreateError")
+    with SessionLocal() as db:
+        row = db.query(ArchiveFile).filter(ArchiveFile.id == file_id).first()
+        assert row is not None
+        row.stored_path = "webdav://archive/TSEED/share-create-error.pdf"
+        row.storage_backend = "nextcloud"
+        db.commit()
+
+    class _FailingPublicShareAdapter(_FakePublicShareAdapter):
+        def create_public_share(self, **kwargs):  # type: ignore[override]
+            self.create_calls.append(kwargs)
+            raise RuntimeError("Nextcloud OCS create share failed: expiration date exceeds maximum")
+
+    adapter = _FailingPublicShareAdapter()
+    monkeypatch.setattr(archive_service_module, "_nextcloud_adapter", lambda _db: adapter)
+    response = client.post(f"/api/v1/archive/files/{file_id}/public-share", json={}, headers=admin)
+    assert response.status_code == 502, response.text
+    detail = str(response.json().get("detail") or "")
+    assert "expiration date exceeds maximum" in detail
+    assert adapter.exists_paths == ["/archive/TSEED/share-create-error.pdf"]
+    assert adapter.create_calls
 
 
 def test_document_comments_permissions_and_tombstone_behavior() -> None:

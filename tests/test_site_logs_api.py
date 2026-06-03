@@ -30,13 +30,14 @@ def _create_draft(
     organization_contract_id: int | None = None,
     include_rows: bool = True,
     work_status: str = "ACTIVE",
+    log_date: datetime | None = None,
 ) -> dict[str, object]:
     payload = {
         "log_type": "DAILY",
         "project_code": project_code,
         "organization_id": int(organization_id),
         "organization_contract_id": organization_contract_id,
-        "log_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+        "log_date": (log_date or datetime.utcnow()).strftime("%Y-%m-%dT00:00:00"),
         "work_status": work_status,
         "shift": "DAY",
         "weather": "CLEAR",
@@ -683,6 +684,24 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
     verified_data = verify_ok.json().get("data", {})
     assert str(verified_data.get("status_code")) == "VERIFIED"
     assert int(((verified_data.get("equipment_rows") or [{}])[0]).get("verified_count") or 0) == 2
+    assert verified_data.get("project_code") == draft_data.get("project_code")
+    assert verified_data.get("organization_id") == draft_data.get("organization_id")
+    assert verified_data.get("organization_contract_id") == draft_data.get("organization_contract_id")
+    assert verified_data.get("contract_number") == draft_data.get("contract_number")
+    assert verified_data.get("contract_subject") == draft_data.get("contract_subject")
+    assert verified_data.get("contract_block") == draft_data.get("contract_block")
+    assert str(verified_data.get("log_date") or "")[:10] == str(draft_data.get("log_date") or "")[:10]
+    assert verified_data.get("work_status") == draft_data.get("work_status")
+    assert verified_data.get("shift") == draft_data.get("shift")
+    assert verified_data.get("weather") == draft_data.get("weather")
+    assert verified_data.get("current_work_summary") == draft_data.get("current_work_summary")
+    assert verified_data.get("next_plan_summary") == draft_data.get("next_plan_summary")
+    assert (verified_data.get("activity_rows") or [{}])[0].get("today_quantity") == (
+        draft_data.get("activity_rows") or [{}]
+    )[0].get("today_quantity")
+    assert (verified_data.get("material_rows") or [{}])[0].get("consumed_quantity") == (
+        draft_data.get("material_rows") or [{}]
+    )[0].get("consumed_quantity")
 
     contractor_update_after_verify = client.put(
         f"/api/v1/site-logs/{draft_id}",
@@ -690,3 +709,69 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
         headers=contractor_headers,  # type: ignore[arg-type]
     )
     assert contractor_update_after_verify.status_code == 409, contractor_update_after_verify.text
+
+
+def test_site_log_cumulative_snapshot_uses_previous_matching_rows() -> None:
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="site_cumulative",
+        organization_role="manager",
+    )
+    contractor_headers = contractor["headers"]  # type: ignore[assignment]
+    organization_id = int(contractor.get("organization_id") or 0)
+    contract = _ensure_contract(project_code, organization_id)
+    first_log_date = datetime(2026, 6, 10)
+    second_log_date = datetime(2026, 6, 11)
+
+    first_draft = _create_draft(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=discipline_code,
+        organization_id=organization_id,
+        organization_contract_id=int(contract.id),
+        include_rows=True,
+        log_date=first_log_date,
+    )
+    first_id = int(first_draft.get("id") or 0)
+    assert first_id > 0
+
+    snapshot_res = client.get(
+        (
+            "/api/v1/site-logs/cumulative-snapshot"
+            f"?project_code={project_code}"
+            f"&organization_id={organization_id}"
+            f"&organization_contract_id={int(contract.id)}"
+            f"&log_date={second_log_date.strftime('%Y-%m-%dT00:00:00')}"
+        ),
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert snapshot_res.status_code == 200, snapshot_res.text
+    snapshot = snapshot_res.json()
+    activity_key = "CV-101||B-BLOCK|B2|TON"
+    material_key = "MT-22|SLAB B|B3|TON"
+    assert snapshot.get("activity", {}).get(activity_key, {}).get("previous_cumulative_quantity") == 18.2
+    assert snapshot.get("activity", {}).get(activity_key, {}).get("last_log_id") == first_id
+    assert snapshot.get("material", {}).get(material_key, {}).get("previous_cumulative_quantity") == 18.2
+    assert snapshot.get("material", {}).get(material_key, {}).get("last_log_id") == first_id
+
+    excluded_snapshot_res = client.get(
+        (
+            "/api/v1/site-logs/cumulative-snapshot"
+            f"?project_code={project_code}"
+            f"&organization_id={organization_id}"
+            f"&organization_contract_id={int(contract.id)}"
+            f"&log_date={first_log_date.strftime('%Y-%m-%dT00:00:00')}"
+            f"&exclude_log_id={first_id}"
+        ),
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert excluded_snapshot_res.status_code == 200, excluded_snapshot_res.text
+    excluded_snapshot = excluded_snapshot_res.json()
+    assert excluded_snapshot.get("activity", {}) == {}
+    assert excluded_snapshot.get("material", {}) == {}

@@ -14,13 +14,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.dependencies import (
     User,
-    apply_organization_query_filters,
     apply_scope_query_filters,
     enforce_organization_access,
     enforce_scope_access,
+    get_user_accessible_organization_ids,
     get_db,
     require_permission,
 )
+from app.core.organizations import OrganizationType
 from app.db.models import (
     CommItem,
     Discipline,
@@ -40,8 +41,10 @@ from app.db.models import (
     WorkflowStatus,
     WorkflowTransition,
 )
+from app.services.access_control import resolve_effective_access
 from app.services.folder_service import safe_name
 from app.services.nextcloud_adapter import NextcloudAdapter
+from app.services.permit_qc.approval_route_service import approval_route_candidates, dedupe_approval_route_options
 from app.services.storage import StorageManager
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import (
@@ -80,11 +83,29 @@ TERMINAL_BY_TYPE: dict[str, set[str]] = {
     "RFI": {"CLOSED", "SUPERSEDED"},
     "NCR": {"CLOSED"},
 }
+RESPONSE_WAITING_STATUSES = {"SUBMITTED"}
+STATUS_ALIASES_BY_TYPE: dict[str, dict[str, str]] = {
+    "RFI": {
+        "OPEN": "SUBMITTED",
+        "IN_REVIEW": "SUBMITTED",
+        "ANSWERED": "RESPONDED",
+    },
+    "NCR": {
+        "ISSUED": "SUBMITTED",
+        "CONTRACTOR_REPLY": "RESPONDED",
+        "ACCEPTED": "RESPONDED",
+        "REJECTED": "RESPONDED",
+        "RECTIFIED": "RESPONDED",
+        "VERIFIED": "RESPONDED",
+        "REOPENED": "RESPONDED",
+    },
+}
 SENSITIVE_FIELDS = {
     "status_code",
     "response_due_date",
     "assignee_user_id",
     "recipient_org_id",
+    "audience_org_id",
     "claim_notice_required",
     "notice_deadline",
     "contract_clause_ref",
@@ -140,7 +161,7 @@ def _is_open(item_type: str, status_code: str) -> bool:
 
 
 def _calc_aging_days(item: CommItem) -> int | None:
-    if not item.response_due_date or not _is_open(item.item_type, item.status_code):
+    if not item.response_due_date or _upper(item.status_code) not in RESPONSE_WAITING_STATUSES:
         return None
     delta = datetime.utcnow() - item.response_due_date
     return max(0, int(delta.days))
@@ -149,7 +170,219 @@ def _calc_aging_days(item: CommItem) -> int | None:
 def _is_overdue(item: CommItem) -> bool:
     if not item.response_due_date:
         return False
-    return _is_open(item.item_type, item.status_code) and item.response_due_date < datetime.utcnow()
+    return _upper(item.status_code) in RESPONSE_WAITING_STATUSES and item.response_due_date < datetime.utcnow()
+
+
+def _category(user: User) -> str:
+    return str(resolve_effective_access(user).permission_category or "").strip().lower()
+
+
+def _has_full_access(user: User) -> bool:
+    return bool(resolve_effective_access(user).full_access)
+
+
+def _normalize_item_status(item_type: str, status_code: Optional[str], default: Optional[str] = None) -> str:
+    normalized = _upper(status_code) or _upper(default)
+    item_key = _upper(item_type)
+    if not normalized:
+        return ""
+    return STATUS_ALIASES_BY_TYPE.get(item_key, {}).get(normalized, normalized)
+
+
+def _item_party_org_ids(item: CommItem) -> set[int]:
+    values = {
+        item.organization_id,
+        item.recipient_org_id,
+        item.contractor_org_id,
+        item.consultant_org_id,
+    }
+    return {int(value) for value in values if int(value or 0) > 0}
+
+
+def _user_access_org_ids(db: Session, user: User) -> set[int]:
+    allowed = get_user_accessible_organization_ids(db, user)
+    if allowed:
+        return {int(value) for value in allowed if int(value or 0) > 0}
+    org_id = int(getattr(user, "organization_id", 0) or 0)
+    return {org_id} if org_id > 0 else set()
+
+
+def _user_matches_org(db: Session, user: User, org_id: int | None) -> bool:
+    target = int(org_id or 0)
+    if target <= 0:
+        return False
+    return target in _user_access_org_ids(db, user)
+
+
+def _is_sender(db: Session, user: User, item: CommItem) -> bool:
+    return _has_full_access(user) or _user_matches_org(db, user, item.organization_id)
+
+
+def _is_recipient(db: Session, user: User, item: CommItem) -> bool:
+    return _has_full_access(user) or _user_matches_org(db, user, item.recipient_org_id)
+
+
+def _comm_item_approval_routes(
+    db: Session,
+    *,
+    contractor_org_id: int | None,
+    project_code: str | None,
+):
+    return approval_route_candidates(
+        db,
+        contractor_org_id=contractor_org_id,
+        project_code=project_code,
+        organization_contract_id=None,
+        permit_only=False,
+        comm_items_only=True,
+    )
+
+
+def _resolve_comm_item_recipient_org_id(
+    db: Session,
+    user: User,
+    *,
+    contractor_org_id: int | None,
+    project_code: str | None,
+    requested_recipient_org_id: int | None,
+    required: bool,
+) -> int | None:
+    requested = int(requested_recipient_org_id or 0) or None
+    if _has_full_access(user):
+        _check_optional_org(db, requested)
+        if requested:
+            return requested
+        routes = _comm_item_approval_routes(
+            db,
+            contractor_org_id=contractor_org_id,
+            project_code=project_code,
+        )
+        if routes:
+            return int(routes[0].approver_org_id or 0) or None
+        return None
+
+    routes = _comm_item_approval_routes(
+        db,
+        contractor_org_id=contractor_org_id,
+        project_code=project_code,
+    )
+    if requested:
+        _check_optional_org(db, requested)
+        if not routes:
+            raise HTTPException(
+                status_code=400,
+                detail="No RFI/NCR approval route is defined for this contractor/project.",
+            )
+        if not any(int(route.approver_org_id or 0) == requested for route in routes):
+            raise HTTPException(
+                status_code=403,
+                detail="Selected RFI/NCR recipient is not an active approver for this contractor/project.",
+            )
+        return requested
+    if routes:
+        return int(routes[0].approver_org_id or 0) or None
+    if required:
+        raise HTTPException(
+            status_code=400,
+            detail="No RFI/NCR approval route is defined for this contractor/project.",
+        )
+    return None
+
+
+def _apply_party_query_filters(query, db: Session, user: User):
+    if _has_full_access(user):
+        return query
+    category = _category(user)
+    if category not in {OrganizationType.CONTRACTOR.value, OrganizationType.CONSULTANT.value}:
+        return query
+    org_ids = sorted(_user_access_org_ids(db, user))
+    if not org_ids:
+        return query.filter(False)
+    return query.filter(
+        or_(
+            CommItem.organization_id.in_(org_ids),
+            CommItem.recipient_org_id.in_(org_ids),
+            CommItem.contractor_org_id.in_(org_ids),
+            CommItem.consultant_org_id.in_(org_ids),
+        )
+    )
+
+
+def _require_sender(db: Session, user: User, item: CommItem) -> None:
+    if not _is_sender(db, user, item):
+        raise HTTPException(status_code=403, detail="Only the sender organization can perform this action.")
+
+
+def _require_recipient(db: Session, user: User, item: CommItem) -> None:
+    if not _is_recipient(db, user, item):
+        raise HTTPException(status_code=403, detail="Only the recipient organization can perform this action.")
+
+
+def _enforce_sender_editable(db: Session, user: User, item: CommItem) -> None:
+    if _has_full_access(user):
+        return
+    _require_sender(db, user, item)
+    status_code = _upper(item.status_code)
+    if status_code not in {"DRAFT", "RETURNED"}:
+        raise HTTPException(status_code=409, detail="Only DRAFT or RETURNED items can be edited by sender.")
+
+
+def _payload_field_names(payload: BaseModel | None) -> set[str]:
+    if payload is None:
+        return set()
+    return set(
+        getattr(payload, "model_fields_set", None)
+        or getattr(payload, "__fields_set__", None)
+        or set()
+    )
+
+
+def _request_form_forbidden_fields(
+    *,
+    item_type: str,
+    rfi: RfiDetailIn | None,
+    ncr: NcrDetailIn | None,
+) -> list[str]:
+    normalized_type = _upper(item_type)
+    if normalized_type == "RFI":
+        forbidden = {
+            "answer_text": "rfi.answer_text",
+            "answered_at": "rfi.answered_at",
+        }
+        return [label for field, label in forbidden.items() if field in _payload_field_names(rfi)]
+
+    if normalized_type == "NCR":
+        forbidden = {
+            "rectification_method": "ncr.rectification_method",
+            "rectification_due_date": "ncr.rectification_due_date",
+            "root_cause": "ncr.root_cause",
+            "corrective_action": "ncr.corrective_action",
+            "preventive_action": "ncr.preventive_action",
+            "verification_note": "ncr.verification_note",
+            "verified_by_id": "ncr.verified_by_id",
+            "verified_at": "ncr.verified_at",
+        }
+        return [label for field, label in forbidden.items() if field in _payload_field_names(ncr)]
+
+    return []
+
+
+def _enforce_request_form_payload_fields(
+    user: User,
+    *,
+    item_type: str,
+    rfi: RfiDetailIn | None,
+    ncr: NcrDetailIn | None,
+) -> None:
+    if _has_full_access(user):
+        return
+    forbidden = _request_form_forbidden_fields(item_type=item_type, rfi=rfi, ncr=ncr)
+    if forbidden:
+        joined = ", ".join(forbidden)
+        raise HTTPException(
+            status_code=403,
+            detail=f"Request form cannot include response/approval fields: {joined}",
+        )
 
 
 def _load_item_or_404(db: Session, item_id: int) -> CommItem:
@@ -160,6 +393,7 @@ def _load_item_or_404(db: Session, item_id: int) -> CommItem:
             joinedload(CommItem.ncr_detail),
             joinedload(CommItem.tech_detail),
             joinedload(CommItem.recipient_org),
+            joinedload(CommItem.audience_org),
             joinedload(CommItem.organization),
             joinedload(CommItem.assignee_user),
             joinedload(CommItem.created_by),
@@ -179,7 +413,16 @@ def _enforce_item_scope(db: Session, user: User, item: CommItem) -> None:
         project_code=item.project_code,
         discipline_code=item.discipline_code,
     )
-    enforce_organization_access(db, user, organization_id=item.organization_id)
+    if _has_full_access(user):
+        return
+    category = _category(user)
+    if category not in {OrganizationType.CONTRACTOR.value, OrganizationType.CONSULTANT.value}:
+        return
+    user_org_ids = _user_access_org_ids(db, user)
+    if not user_org_ids:
+        return
+    if not (_item_party_org_ids(item) & user_org_ids):
+        raise HTTPException(status_code=403, detail="Communication item access denied.")
 
 
 def _enforce_mutable_item(item: CommItem) -> None:
@@ -341,11 +584,11 @@ def _validate_business_rules(item: CommItem) -> None:
                 raise HTTPException(status_code=400, detail="RFI submit requires question_text (min 20 chars).")
             if not item.response_due_date:
                 raise HTTPException(status_code=400, detail="RFI submit requires response_due_date.")
-        if status_code == "ANSWERED":
+        if status_code == "RESPONDED":
             if not _norm(detail.answer_text):
-                raise HTTPException(status_code=400, detail="RFI ANSWERED requires answer_text.")
+                raise HTTPException(status_code=400, detail="RFI RESPONDED requires answer_text.")
             if not detail.answered_at:
-                raise HTTPException(status_code=400, detail="RFI ANSWERED requires answered_at.")
+                raise HTTPException(status_code=400, detail="RFI RESPONDED requires answered_at.")
         if status_code == "SUPERSEDED":
             if not item.is_superseded or not item.superseded_by_item_id:
                 raise HTTPException(
@@ -359,19 +602,16 @@ def _validate_business_rules(item: CommItem) -> None:
         detail = item.ncr_detail
         if not detail:
             raise HTTPException(status_code=400, detail="NCR details are required.")
-        if status_code == "ISSUED":
+        if status_code == "SUBMITTED":
+            if not item.recipient_org_id:
+                raise HTTPException(status_code=400, detail="NCR submit requires recipient.")
             if len(_norm(detail.nonconformance_text)) < 20:
-                raise HTTPException(status_code=400, detail="NCR ISSUED requires nonconformance_text (min 20 chars).")
+                raise HTTPException(status_code=400, detail="NCR submit requires nonconformance_text (min 20 chars).")
             if not _norm(detail.kind) or not _norm(detail.severity):
-                raise HTTPException(status_code=400, detail="NCR ISSUED requires kind and severity.")
-        if status_code == "CONTRACTOR_REPLY":
+                raise HTTPException(status_code=400, detail="NCR submit requires kind and severity.")
+        if status_code == "RESPONDED":
             if not _norm(detail.rectification_method):
-                raise HTTPException(status_code=400, detail="NCR CONTRACTOR_REPLY requires rectification_method.")
-        if status_code in {"VERIFIED", "CLOSED"}:
-            if not _norm(detail.verification_note):
-                raise HTTPException(status_code=400, detail=f"NCR {status_code} requires verification_note.")
-            if not detail.verified_at:
-                raise HTTPException(status_code=400, detail=f"NCR {status_code} requires verified_at.")
+                raise HTTPException(status_code=400, detail="NCR RESPONDED requires rectification_method.")
 
 
 def _item_storage_dir(db: Session, item: CommItem, file_kind: str, scope_code: str = "GENERAL") -> Path:
@@ -455,7 +695,7 @@ TAB_RULES: dict[tuple[str, str], dict[str, Any]] = {
 
 DEFAULT_STATUS_BY_TYPE = {
     "RFI": "DRAFT",
-    "NCR": "ISSUED",
+    "NCR": "DRAFT",
 }
 
 VALID_PRIORITIES = {"LOW", "NORMAL", "HIGH", "URGENT"}
@@ -521,6 +761,7 @@ class CommItemCreateIn(BaseModel):
     response_due_date: Optional[datetime] = None
     assignee_user_id: Optional[int] = Field(default=None, ge=1)
     recipient_org_id: Optional[int] = Field(default=None, ge=1)
+    audience_org_id: Optional[int] = Field(default=None, ge=1)
     contractor_org_id: Optional[int] = Field(default=None, ge=1)
     consultant_org_id: Optional[int] = Field(default=None, ge=1)
     contract_clause_ref: Optional[str] = Field(default=None, max_length=255)
@@ -554,6 +795,7 @@ class CommItemUpdateIn(BaseModel):
     response_due_date: Optional[datetime] = None
     assignee_user_id: Optional[int] = Field(default=None, ge=1)
     recipient_org_id: Optional[int] = Field(default=None, ge=1)
+    audience_org_id: Optional[int] = Field(default=None, ge=1)
     contractor_org_id: Optional[int] = Field(default=None, ge=1)
     consultant_org_id: Optional[int] = Field(default=None, ge=1)
     contract_clause_ref: Optional[str] = Field(default=None, max_length=255)
@@ -579,7 +821,17 @@ class CommItemUpdateIn(BaseModel):
 class CommItemTransitionIn(BaseModel):
     to_status_code: str = Field(..., min_length=1, max_length=64)
     note: Optional[str] = None
-    superseded_by_item_id: Optional[int] = Field(default=None, ge=1)
+
+
+class CommItemRespondIn(BaseModel):
+    note: Optional[str] = None
+    answer_text: Optional[str] = None
+    answered_at: Optional[datetime] = None
+    rectification_method: Optional[str] = None
+    containment_action: Optional[str] = None
+    root_cause: Optional[str] = None
+    corrective_action: Optional[str] = None
+    preventive_action: Optional[str] = None
 
 
 class CommItemCommentIn(BaseModel):
@@ -689,6 +941,8 @@ def _serialize_item(row: CommItem, *, include_details: bool = True) -> dict[str,
         "assignee_user_name": getattr(getattr(row, "assignee_user", None), "full_name", None),
         "recipient_org_id": row.recipient_org_id,
         "recipient_org_name": getattr(getattr(row, "recipient_org", None), "name", None),
+        "audience_org_id": row.audience_org_id,
+        "audience_org_name": getattr(getattr(row, "audience_org", None), "name", None),
         "contractor_org_id": row.contractor_org_id,
         "consultant_org_id": row.consultant_org_id,
         "contract_clause_ref": row.contract_clause_ref,
@@ -1074,6 +1328,7 @@ def _base_items_query(db: Session, user: User):
         joinedload(CommItem.created_by),
         joinedload(CommItem.assignee_user),
         joinedload(CommItem.recipient_org),
+        joinedload(CommItem.audience_org),
         joinedload(CommItem.organization),
     )
     query = query.filter(CommItem.item_type.in_(sorted(list(VALID_ITEM_TYPES))))
@@ -1084,21 +1339,28 @@ def _base_items_query(db: Session, user: User):
         project_column=CommItem.project_code,
         discipline_column=CommItem.discipline_code,
     )
-    query = apply_organization_query_filters(
-        query,
-        db,
-        user,
-        organization_column=CommItem.organization_id,
-    )
-    return query
+    return _apply_party_query_filters(query, db, user)
 
 
 @router.get("/catalog")
 def get_comm_items_catalog(
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    project_code: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("comm_items:read")),
 ):
-    del user
+    requested_org_id = int(organization_id or 0) or None
+    if requested_org_id:
+        _check_optional_org(db, requested_org_id)
+        if not _has_full_access(user) and not _user_matches_org(db, user, requested_org_id):
+            raise HTTPException(status_code=403, detail="Access denied for organization scope")
+    contractor_org_id = requested_org_id or int(getattr(user, "organization_id", 0) or 0) or None
+    project_filter = _upper(project_code) or None
+    approver_routes = _comm_item_approval_routes(
+        db,
+        contractor_org_id=contractor_org_id,
+        project_code=project_filter,
+    )
     statuses = (
         db.query(WorkflowStatus)
         .filter(WorkflowStatus.item_type.in_(sorted(list(VALID_ITEM_TYPES))), WorkflowStatus.is_active.is_(True))
@@ -1154,6 +1416,12 @@ def get_comm_items_catalog(
             }
             for row in transitions
         ],
+        "approver_organizations": dedupe_approval_route_options(approver_routes),
+        "approval_routes_missing": bool(contractor_org_id and not approver_routes),
+        "approval_routes_context": {
+            "organization_id": contractor_org_id,
+            "project_code": project_filter,
+        },
         "tech_subtypes": [
             {
                 "code": row.code,
@@ -1242,7 +1510,8 @@ def list_comm_items(
     if item_type:
         query = query.filter(CommItem.item_type == _normalize_item_type(item_type))
     if status_code:
-        query = query.filter(CommItem.status_code == _upper(status_code))
+        query_item_type = _normalize_item_type(item_type) if item_type else ""
+        query = query.filter(CommItem.status_code == _normalize_item_status(query_item_type, status_code))
     if priority:
         query = query.filter(CommItem.priority == _normalize_priority(priority))
     if recipient_org_id:
@@ -1313,19 +1582,30 @@ def create_comm_item(
     item_type = _normalize_item_type(payload.item_type)
     project_code = _upper(payload.project_code)
     discipline_code = _upper(payload.discipline_code)
-    status_code = _upper(payload.status_code) or DEFAULT_STATUS_BY_TYPE[item_type]
+    status_code = _normalize_item_status(item_type, payload.status_code, DEFAULT_STATUS_BY_TYPE[item_type])
     priority = _normalize_priority(payload.priority)
     _enforce_detail_payload_match(item_type=item_type, rfi=payload.rfi, ncr=payload.ncr, tech=payload.tech)
+    _enforce_request_form_payload_fields(user, item_type=item_type, rfi=payload.rfi, ncr=payload.ncr)
 
     _require_project_and_discipline(db, project_code, discipline_code)
     _validate_status_exists(db, item_type, status_code)
     enforce_scope_access(db, user, project_code=project_code, discipline_code=discipline_code)
+    if not _has_full_access(user) and status_code != "DRAFT":
+        raise HTTPException(status_code=400, detail="Create is allowed only as DRAFT. Use submit action afterward.")
 
     organization_id = payload.organization_id or getattr(user, "organization_id", None)
     if organization_id:
         _check_optional_org(db, organization_id)
         enforce_organization_access(db, user, organization_id=organization_id)
-    _check_optional_org(db, payload.recipient_org_id)
+    _check_optional_org(db, payload.audience_org_id)
+    recipient_org_id = _resolve_comm_item_recipient_org_id(
+        db,
+        user,
+        contractor_org_id=organization_id,
+        project_code=project_code,
+        requested_recipient_org_id=payload.recipient_org_id,
+        required=status_code == "SUBMITTED",
+    )
     for org_id in [payload.contractor_org_id, payload.consultant_org_id]:
         _check_optional_org(db, org_id)
         if org_id:
@@ -1351,7 +1631,8 @@ def create_comm_item(
         priority=priority,
         response_due_date=payload.response_due_date,
         assignee_user_id=payload.assignee_user_id,
-        recipient_org_id=payload.recipient_org_id,
+        recipient_org_id=recipient_org_id,
+        audience_org_id=payload.audience_org_id,
         contractor_org_id=payload.contractor_org_id,
         consultant_org_id=payload.consultant_org_id,
         contract_clause_ref=_norm(payload.contract_clause_ref) or None,
@@ -1434,9 +1715,12 @@ def update_comm_item(
     item = _load_item_or_404(db, item_id)
     _enforce_item_scope(db, user, item)
     _enforce_mutable_item(item)
+    _enforce_sender_editable(db, user, item)
     changed_by_id = getattr(user, "id", None)
     fields_set = set(getattr(payload, "model_fields_set", set()) or set())
+    recipient_scope_changed = bool({"recipient_org_id", "project_code", "organization_id"} & fields_set)
     _enforce_detail_payload_match(item_type=item.item_type, rfi=payload.rfi, ncr=payload.ncr, tech=payload.tech)
+    _enforce_request_form_payload_fields(user, item_type=item.item_type, rfi=payload.rfi, ncr=payload.ncr)
 
     if "project_code" in fields_set and payload.project_code is not None:
         project_code = _upper(payload.project_code)
@@ -1502,13 +1786,30 @@ def update_comm_item(
             new_value=payload.assignee_user_id,
             changed_by_id=changed_by_id,
         )
-    if "recipient_org_id" in fields_set:
-        _check_optional_org(db, payload.recipient_org_id)
+    if "audience_org_id" in fields_set:
+        _check_optional_org(db, payload.audience_org_id)
+        _set_item_field(
+            db,
+            item=item,
+            field_name="audience_org_id",
+            new_value=payload.audience_org_id,
+            changed_by_id=changed_by_id,
+        )
+    if recipient_scope_changed:
+        requested_recipient_org_id = payload.recipient_org_id if "recipient_org_id" in fields_set else item.recipient_org_id
+        recipient_org_id = _resolve_comm_item_recipient_org_id(
+            db,
+            user,
+            contractor_org_id=item.organization_id,
+            project_code=item.project_code,
+            requested_recipient_org_id=requested_recipient_org_id,
+            required=_upper(item.status_code) == "SUBMITTED",
+        )
         _set_item_field(
             db,
             item=item,
             field_name="recipient_org_id",
-            new_value=payload.recipient_org_id,
+            new_value=recipient_org_id,
             changed_by_id=changed_by_id,
         )
     if "contractor_org_id" in fields_set:
@@ -1659,6 +1960,96 @@ def update_comm_item(
     return {"ok": True, "data": _serialize_item(saved, include_details=True)}
 
 
+def _enforce_transition_actor(
+    db: Session,
+    user: User,
+    item: CommItem,
+    *,
+    from_status: str,
+    to_status: str,
+    note: str | None,
+) -> None:
+    if _has_full_access(user):
+        return
+    if to_status == "SUBMITTED":
+        _require_sender(db, user, item)
+        if from_status not in {"DRAFT", "RETURNED"}:
+            raise HTTPException(status_code=409, detail="Submit is allowed only from DRAFT or RETURNED.")
+        return
+    if to_status == "RETURNED":
+        if not _norm(note):
+            raise HTTPException(status_code=400, detail="Return note is required.")
+        if from_status == "SUBMITTED":
+            _require_recipient(db, user, item)
+            return
+        if from_status == "RESPONDED":
+            _require_sender(db, user, item)
+            return
+        raise HTTPException(status_code=409, detail="Return is allowed only from SUBMITTED or RESPONDED.")
+    if to_status == "RESPONDED":
+        _require_recipient(db, user, item)
+        if from_status != "SUBMITTED":
+            raise HTTPException(status_code=409, detail="Respond is allowed only from SUBMITTED.")
+        return
+    if to_status == "CLOSED":
+        _require_sender(db, user, item)
+        if from_status != "RESPONDED":
+            raise HTTPException(status_code=409, detail="Close is allowed only from RESPONDED.")
+        return
+    raise HTTPException(status_code=409, detail=f"Unsupported workflow action: {from_status} -> {to_status}")
+
+
+def _apply_item_transition(
+    db: Session,
+    *,
+    item: CommItem,
+    user: User,
+    to_status_code: str,
+    note: str | None = None,
+) -> None:
+    from_status = _normalize_item_status(item.item_type, item.status_code)
+    to_status = _normalize_item_status(item.item_type, to_status_code)
+    if from_status == to_status:
+        raise HTTPException(status_code=400, detail="Item already has this status.")
+    if to_status == "SUPERSEDED":
+        raise HTTPException(status_code=400, detail="Supersede action is disabled for RFI/NCR workflow.")
+
+    _validate_status_exists(db, item.item_type, to_status)
+    transition = _validate_transition_exists(db, item.item_type, from_status, to_status)
+    _ensure_positive_note_if_required(note, transition)
+    _enforce_transition_actor(db, user, item, from_status=from_status, to_status=to_status, note=note)
+
+    changed_by_id = getattr(user, "id", None)
+    if to_status == "SUBMITTED":
+        recipient_org_id = _resolve_comm_item_recipient_org_id(
+            db,
+            user,
+            contractor_org_id=item.organization_id,
+            project_code=item.project_code,
+            requested_recipient_org_id=item.recipient_org_id,
+            required=True,
+        )
+        _set_item_field(
+            db,
+            item=item,
+            field_name="recipient_org_id",
+            new_value=recipient_org_id,
+            changed_by_id=changed_by_id,
+        )
+    _set_item_field(db, item=item, field_name="status_code", new_value=to_status, changed_by_id=changed_by_id)
+
+    item.updated_at = datetime.utcnow()
+    _validate_business_rules(item)
+    _record_status_log(
+        db,
+        item_id=item.id,
+        from_status_code=from_status,
+        to_status_code=to_status,
+        changed_by_id=changed_by_id,
+        note=_norm(note) or None,
+    )
+
+
 @router.post("/{item_id}/transition")
 def transition_comm_item(
     item_id: int,
@@ -1669,56 +2060,60 @@ def transition_comm_item(
     item = _load_item_or_404(db, item_id)
     _enforce_item_scope(db, user, item)
     _enforce_mutable_item(item)
-
-    from_status = _upper(item.status_code)
-    to_status = _upper(payload.to_status_code)
-    if from_status == to_status:
-        raise HTTPException(status_code=400, detail="Item already has this status.")
-
-    _validate_status_exists(db, item.item_type, to_status)
-    transition = _validate_transition_exists(db, item.item_type, from_status, to_status)
-    _ensure_positive_note_if_required(payload.note, transition)
-    if to_status == "REOPENED" and not _norm(payload.note):
-        raise HTTPException(status_code=400, detail="NCR REOPENED requires transition note.")
-
-    changed_by_id = getattr(user, "id", None)
-    _set_item_field(db, item=item, field_name="status_code", new_value=to_status, changed_by_id=changed_by_id)
-
-    if to_status == "SUPERSEDED":
-        superseded_by = payload.superseded_by_item_id or item.superseded_by_item_id
-        if not superseded_by:
-            raise HTTPException(status_code=400, detail="RFI SUPERSEDED requires superseded_by_item_id.")
-        target = db.query(CommItem.id).filter(CommItem.id == superseded_by).first()
-        if not target:
-            raise HTTPException(status_code=404, detail="superseded_by_item_id not found.")
-        _set_item_field(db, item=item, field_name="is_superseded", new_value=True, changed_by_id=changed_by_id)
-        _set_item_field(
-            db,
-            item=item,
-            field_name="superseded_by_item_id",
-            new_value=int(superseded_by),
-            changed_by_id=changed_by_id,
-        )
-        relation = ItemRelation(
-            from_item_id=item.id,
-            to_item_id=int(superseded_by),
-            relation_type="SUPERSEDES",
-            note=_norm(payload.note) or "Auto-linked on supersede transition",
-            created_by_id=changed_by_id,
-            created_at=datetime.utcnow(),
-        )
-        db.add(relation)
-
-    item.updated_at = datetime.utcnow()
-    _validate_business_rules(item)
-    _record_status_log(
+    _apply_item_transition(
         db,
-        item_id=item.id,
-        from_status_code=from_status,
-        to_status_code=to_status,
-        changed_by_id=changed_by_id,
-        note=_norm(payload.note) or None,
+        item=item,
+        user=user,
+        to_status_code=payload.to_status_code,
+        note=payload.note,
     )
+    db.commit()
+    saved = _load_item_or_404(db, item.id)
+    return {"ok": True, "data": _serialize_item(saved, include_details=True)}
+
+
+@router.post("/{item_id}/respond")
+def respond_comm_item(
+    item_id: int,
+    payload: CommItemRespondIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("comm_items:transition")),
+):
+    item = _load_item_or_404(db, item_id)
+    _enforce_item_scope(db, user, item)
+    _enforce_mutable_item(item)
+    _require_recipient(db, user, item)
+    if _upper(item.status_code) != "SUBMITTED":
+        raise HTTPException(status_code=409, detail="Only SUBMITTED items can be responded.")
+
+    item_type = _upper(item.item_type)
+    if item_type == "RFI":
+        if not item.rfi_detail:
+            raise HTTPException(status_code=400, detail="RFI details are required.")
+        answer_text = _norm(payload.answer_text)
+        if not answer_text:
+            raise HTTPException(status_code=400, detail="RFI response text is required.")
+        item.rfi_detail.answer_text = answer_text
+        item.rfi_detail.answered_at = payload.answered_at or datetime.utcnow()
+    elif item_type == "NCR":
+        if not item.ncr_detail:
+            raise HTTPException(status_code=400, detail="NCR details are required.")
+        rectification_method = _norm(payload.rectification_method)
+        if not rectification_method:
+            raise HTTPException(status_code=400, detail="NCR rectification method is required.")
+        item.ncr_detail.rectification_method = rectification_method
+        if payload.containment_action is not None:
+            item.ncr_detail.containment_action = _norm(payload.containment_action) or None
+        if payload.root_cause is not None:
+            item.ncr_detail.root_cause = _norm(payload.root_cause) or None
+        if payload.corrective_action is not None:
+            item.ncr_detail.corrective_action = _norm(payload.corrective_action) or None
+        if payload.preventive_action is not None:
+            item.ncr_detail.preventive_action = _norm(payload.preventive_action) or None
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported item type.")
+
+    _apply_item_transition(db, item=item, user=user, to_status_code="RESPONDED", note=payload.note)
     db.commit()
     saved = _load_item_or_404(db, item.id)
     return {"ok": True, "data": _serialize_item(saved, include_details=True)}

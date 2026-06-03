@@ -2,7 +2,7 @@
 (() => {
     const API_BASE = '/api/v1/settings/organizations';
     const BLOCKS_API = '/api/v1/settings/blocks';
-    const TABLE_COLSPAN = 10;
+    const TABLE_COLSPAN = 11;
     const SEARCH_DEBOUNCE_MS = 180;
     const DEFAULT_PAGE_SIZE = 20;
 
@@ -398,6 +398,229 @@
         }).filter(Boolean);
     }
 
+    function approvalRouteCandidateOrgs(selectedId = '') {
+        const selected = normId(selectedId);
+        const currentOrgId = normId(document.getElementById('organizationId')?.value || '');
+        const allowedTypes = new Set(['consultant', 'employer']);
+        return state.items
+            .filter((item) => {
+                const itemId = normId(item && item.id);
+                if (!itemId || itemId === currentOrgId) return false;
+                if (!Boolean(item && item.is_active) && itemId !== selected) return false;
+                const itemType = norm(item && item.org_type).toLowerCase();
+                return allowedTypes.has(itemType) || itemId === selected;
+            })
+            .sort((left, right) => {
+                const leftLabel = `${norm(left && left.name)} ${norm(left && left.code)}`.toLowerCase();
+                const rightLabel = `${norm(right && right.name)} ${norm(right && right.code)}`.toLowerCase();
+                return leftLabel.localeCompare(rightLabel);
+            });
+    }
+
+    function currentContractOptionRows() {
+        return Array.from(document.querySelectorAll('#organizationContractsList [data-org-contract-row]'))
+            .map((row) => {
+                const id = normId(row.querySelector('[data-contract-field="id"]')?.value || '');
+                const number = norm(row.querySelector('[data-contract-field="contract_number"]')?.value || '');
+                const subject = norm(row.querySelector('[data-contract-field="subject"]')?.value || '');
+                if (!id) return null;
+                return {
+                    id,
+                    label: [number, subject].filter(Boolean).join(' - ') || `Contract ${id}`,
+                };
+            })
+            .filter(Boolean);
+    }
+
+    function approvalRouteRowHtml(route = {}) {
+        const routeId = normId(route && route.id);
+        const selectedApproverId = normId(route && route.approver_org_id);
+        const selectedContractId = normId(route && route.organization_contract_id);
+        const approverRows = approvalRouteCandidateOrgs(selectedApproverId);
+        const hasSelectedApprover = approverRows.some((item) => normId(item && item.id) === selectedApproverId);
+        const approverFallback = selectedApproverId && !hasSelectedApprover
+            ? `<option value="${esc(selectedApproverId)}" selected>${esc(route.approver_org_name || route.approver_org_code || `Organization ${selectedApproverId}`)}</option>`
+            : '';
+        const approverOptions = approverRows.map((item) => {
+            const itemId = normId(item && item.id);
+            const label = [norm(item && item.name), norm(item && item.code), typeLabel(item && item.org_type)].filter(Boolean).join(' - ');
+            return `<option value="${esc(itemId)}" ${itemId === selectedApproverId ? 'selected' : ''}>${esc(label)}</option>`;
+        }).join('');
+
+        const contractRows = currentContractOptionRows();
+        const hasSelectedContract = contractRows.some((item) => normId(item && item.id) === selectedContractId);
+        const contractFallback = selectedContractId && !hasSelectedContract
+            ? `<option value="${esc(selectedContractId)}" selected>${esc(route.contract_number || `Contract ${selectedContractId}`)}</option>`
+            : '';
+        const contractOptions = contractRows.map((item) =>
+            `<option value="${esc(item.id)}" ${item.id === selectedContractId ? 'selected' : ''}>${esc(item.label)}</option>`
+        ).join('');
+
+        return `
+            <div class="organization-approval-route-card" data-org-approval-route-row>
+                <input type="hidden" data-route-field="id" value="${esc(routeId)}">
+                <div class="organization-approval-route-grid">
+                    <div class="form-group">
+                        <label class="form-label-sm">سازمان تاییدکننده</label>
+                        <select class="form-input" data-route-field="approver_org_id">
+                            <option value="">- انتخاب مشاور / کارفرما -</option>
+                            ${approverFallback}
+                            ${approverOptions}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label-sm">قرارداد مرتبط</label>
+                        <select class="form-input" data-route-field="organization_contract_id">
+                            <option value="">همه قراردادهای این سازمان</option>
+                            ${contractFallback}
+                            ${contractOptions}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label-sm">پروژه</label>
+                        <input type="text" class="form-input" data-route-field="project_code" value="${esc(route && route.project_code)}" placeholder="همه پروژه‌ها">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label-sm">ترتیب</label>
+                        <input type="number" class="form-input" data-route-field="sort_order" value="${esc(route && route.sort_order != null ? route.sort_order : 0)}">
+                    </div>
+                </div>
+                <div class="organization-approval-route-flags">
+                    <label class="checkbox-label compact">
+                        <input type="checkbox" data-route-field="applies_to_permit_qc" ${route.applies_to_permit_qc === false ? '' : 'checked'}>
+                        <span class="checkmark"></span>
+                        Permit / درخواست مصالح
+                    </label>
+                    <label class="checkbox-label compact">
+                        <input type="checkbox" data-route-field="applies_to_site_log" ${route.applies_to_site_log === false ? '' : 'checked'}>
+                        <span class="checkmark"></span>
+                        گزارش کارگاهی
+                    </label>
+                    <label class="checkbox-label compact">
+                        <input type="checkbox" data-route-field="applies_to_comm_items" ${route.applies_to_comm_items === false ? '' : 'checked'}>
+                        <span class="checkmark"></span>
+                        RFI / NCR
+                    </label>
+                    <label class="checkbox-label compact">
+                        <input type="checkbox" data-route-field="is_default" ${route.is_default ? 'checked' : ''}>
+                        <span class="checkmark"></span>
+                        پیش‌فرض
+                    </label>
+                    <label class="checkbox-label compact">
+                        <input type="checkbox" data-route-field="is_active" ${route.is_active === false ? '' : 'checked'}>
+                        <span class="checkmark"></span>
+                        فعال
+                    </label>
+                    <button type="button" class="btn-archive-icon" data-org-action="remove-approval-route-row">
+                        <span class="material-icons-round">delete</span>
+                        حذف مسیر
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderApprovalRouteRows(routes = []) {
+        const list = document.getElementById('organizationApprovalRoutesList');
+        if (!list) return;
+        const rows = Array.isArray(routes) ? routes.filter(Boolean) : [];
+        if (!rows.length) {
+            list.innerHTML = `
+                <div class="organization-approval-route-empty">
+                    هنوز تاییدکننده‌ای برای این سازمان ثبت نشده است.
+                </div>
+            `;
+            return;
+        }
+        list.innerHTML = rows.map((item) => approvalRouteRowHtml(item)).join('');
+    }
+
+    function refreshApprovalRouteContractOptions() {
+        const rows = Array.from(document.querySelectorAll('#organizationApprovalRoutesList [data-org-approval-route-row]'));
+        rows.forEach((row) => {
+            const data = {
+                id: row.querySelector('[data-route-field="id"]')?.value || '',
+                approver_org_id: row.querySelector('[data-route-field="approver_org_id"]')?.value || '',
+                project_code: row.querySelector('[data-route-field="project_code"]')?.value || '',
+                organization_contract_id: row.querySelector('[data-route-field="organization_contract_id"]')?.value || '',
+                applies_to_permit_qc: Boolean(row.querySelector('[data-route-field="applies_to_permit_qc"]')?.checked),
+                applies_to_site_log: Boolean(row.querySelector('[data-route-field="applies_to_site_log"]')?.checked),
+                applies_to_comm_items: Boolean(row.querySelector('[data-route-field="applies_to_comm_items"]')?.checked),
+                is_default: Boolean(row.querySelector('[data-route-field="is_default"]')?.checked),
+                is_active: Boolean(row.querySelector('[data-route-field="is_active"]')?.checked),
+                sort_order: row.querySelector('[data-route-field="sort_order"]')?.value || 0,
+            };
+            row.outerHTML = approvalRouteRowHtml(data);
+        });
+    }
+
+    function addApprovalRouteRow(route = {}) {
+        const list = document.getElementById('organizationApprovalRoutesList');
+        if (!list) return;
+        if (list.querySelector('.organization-approval-route-empty')) {
+            list.innerHTML = '';
+        }
+        const nextSort = list.querySelectorAll('[data-org-approval-route-row]').length * 10;
+        list.insertAdjacentHTML('beforeend', approvalRouteRowHtml({
+            applies_to_permit_qc: true,
+            applies_to_site_log: true,
+            applies_to_comm_items: true,
+            is_active: true,
+            sort_order: nextSort,
+            ...route,
+        }));
+    }
+
+    function removeApprovalRouteRow(buttonEl) {
+        const row = buttonEl && buttonEl.closest ? buttonEl.closest('[data-org-approval-route-row]') : null;
+        if (row && row.parentNode) {
+            row.parentNode.removeChild(row);
+        }
+        const list = document.getElementById('organizationApprovalRoutesList');
+        if (list && !list.querySelector('[data-org-approval-route-row]')) {
+            renderApprovalRouteRows([]);
+        }
+    }
+
+    function collectOrganizationApprovalRoutes() {
+        const orgType = norm(document.getElementById('organizationType')?.value || '').toLowerCase();
+        if (orgType !== 'contractor') return [];
+        const rows = Array.from(document.querySelectorAll('#organizationApprovalRoutesList [data-org-approval-route-row]'));
+        return rows.map((row, index) => {
+            const id = normId(row.querySelector('[data-route-field="id"]')?.value || '');
+            const approverOrgId = normId(row.querySelector('[data-route-field="approver_org_id"]')?.value || '');
+            const projectCode = normUpper(row.querySelector('[data-route-field="project_code"]')?.value || '');
+            const contractId = normId(row.querySelector('[data-route-field="organization_contract_id"]')?.value || '');
+            const sortOrder = Number(row.querySelector('[data-route-field="sort_order"]')?.value || index * 10);
+
+            if (!approverOrgId && !projectCode && !contractId) return null;
+            if (!approverOrgId) {
+                throw new Error('Approver organization is required for each approval route.');
+            }
+
+            return {
+                id: id ? Number(id) : null,
+                approver_org_id: Number(approverOrgId),
+                project_code: projectCode || null,
+                organization_contract_id: contractId ? Number(contractId) : null,
+                applies_to_permit_qc: Boolean(row.querySelector('[data-route-field="applies_to_permit_qc"]')?.checked),
+                applies_to_site_log: Boolean(row.querySelector('[data-route-field="applies_to_site_log"]')?.checked),
+                applies_to_comm_items: Boolean(row.querySelector('[data-route-field="applies_to_comm_items"]')?.checked),
+                is_default: Boolean(row.querySelector('[data-route-field="is_default"]')?.checked),
+                is_active: Boolean(row.querySelector('[data-route-field="is_active"]')?.checked),
+                sort_order: Number.isFinite(sortOrder) ? sortOrder : index * 10,
+            };
+        }).filter(Boolean);
+    }
+
+    function syncApprovalRoutesVisibility() {
+        const section = document.querySelector('#organizationForm .organization-approval-routes-section');
+        const orgType = norm(document.getElementById('organizationType')?.value || '').toLowerCase();
+        if (section) {
+            section.hidden = orgType !== 'contractor';
+        }
+    }
+
     function closeAllOrganizationActionMenus() {
         const root = document.getElementById('settingsOrganizationsTabRoot');
         if (!root || !root.querySelectorAll) return;
@@ -572,6 +795,49 @@
         `;
     }
 
+    function buildOrganizationApprovalRoutesSummary(item) {
+        const routes = Array.isArray(item && item.approval_routes) ? item.approval_routes.filter(Boolean) : [];
+        const organizationId = Number(item && item.id ? item.id : 0);
+        const activeRoutes = routes.filter((route) => route && route.is_active !== false);
+        if (!routes.length) {
+            return `
+                <button type="button" class="org-contract-trigger is-empty" data-org-action="open-organization-approvers" data-org-id="${organizationId}">
+                    <div class="org-contract-cell is-empty">بدون تاییدکننده</div>
+                </button>
+            `;
+        }
+        const previewRows = routes.slice(0, 2).map((route) => {
+            const title = [norm(route && route.approver_org_name), norm(route && route.approver_org_code)].filter(Boolean).join(' - ') || 'سازمان تاییدکننده';
+            const flags = [
+                route.applies_to_permit_qc === false ? '' : 'Permit / درخواست مصالح',
+                route.applies_to_site_log === false ? '' : 'گزارش',
+                route.is_default ? 'پیش‌فرض' : '',
+                route.applies_to_comm_items === false ? '' : 'RFI / NCR',
+            ].filter(Boolean).join(' / ');
+            return `
+                <div class="org-contract-preview-row">
+                    <span class="org-contract-preview-title">${esc(title)}</span>
+                    ${flags ? `<span class="org-contract-preview-meta">${esc(flags)}</span>` : ''}
+                </div>
+            `;
+        }).join('');
+        const moreCount = Math.max(0, routes.length - 2);
+        const moreText = moreCount > 0
+            ? `<span class="org-contract-preview-more">+${moreCount} تاییدکننده دیگر</span>`
+            : '';
+        return `
+            <button type="button" class="org-contract-trigger" data-org-action="open-organization-approvers" data-org-id="${organizationId}">
+                <div class="org-contract-cell">
+                    <span class="org-contract-count">${activeRoutes.length}/${routes.length} فعال</span>
+                    <div class="org-contract-preview-list">
+                        ${previewRows}
+                    </div>
+                    ${moreText}
+                </div>
+            </button>
+        `;
+    }
+
     function renderOrganizationsTable() {
         const body = document.getElementById('organizationsTableBody');
         const meta = document.getElementById('organizationsTableMeta');
@@ -607,6 +873,7 @@
                             </div>
                         </td>
                         <td>${buildOrganizationContractsSummary(item)}</td>
+                        <td>${buildOrganizationApprovalRoutesSummary(item)}</td>
                         <td>${esc(typeLabel(item.org_type))}</td>
                         <td>${esc(item.parent_name || item.parent_code || '-')}</td>
                         <td>${Number(item.users_count || 0)}</td>
@@ -717,6 +984,8 @@
         if (titleEl) titleEl.textContent = 'Ø§ÛŒØ¬Ø§Ø¯ Ø³Ø§Ø²Ù…Ø§Ù† Ø¬Ø¯ÛŒØ¯';
         renderParentOptions('', '');
         renderContractRows([]);
+        renderApprovalRouteRows([]);
+        syncApprovalRoutesVisibility();
     }
 
     function openOrganizationModal() {
@@ -728,6 +997,19 @@
         window.setTimeout(() => {
             const section = document.querySelector('#organizationForm .organization-contracts-section');
             const firstInput = document.querySelector('#organizationContractsList [data-contract-field="contract_number"]');
+            if (section && typeof section.scrollIntoView === 'function') {
+                section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            if (firstInput && typeof firstInput.focus === 'function') {
+                firstInput.focus();
+            }
+        }, 60);
+    }
+
+    function focusOrganizationApprovalRoutesSection() {
+        window.setTimeout(() => {
+            const section = document.querySelector('#organizationForm .organization-approval-routes-section');
+            const firstInput = document.querySelector('#organizationApprovalRoutesList [data-route-field="approver_org_id"]');
             if (section && typeof section.scrollIntoView === 'function') {
                 section.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
@@ -751,6 +1033,7 @@
         const parentId = normId(document.getElementById('organizationParentId')?.value || '');
         const isActive = Boolean(document.getElementById('organizationIsActive')?.checked);
         const contracts = collectOrganizationContracts();
+        const approvalRoutes = collectOrganizationApprovalRoutes();
 
         if (!code) throw new Error('Ú©Ø¯ Ø³Ø§Ø²Ù…Ø§Ù† Ø§Ù„Ø²Ø§Ù…ÛŒ Ø§Ø³Øª');
         if (!name) throw new Error('Ù†Ø§Ù… Ø³Ø§Ø²Ù…Ø§Ù† Ø§Ù„Ø²Ø§Ù…ÛŒ Ø§Ø³Øª');
@@ -764,6 +1047,7 @@
             parent_id: parentId ? Number(parentId) : null,
             is_active: isActive,
             contracts,
+            approval_routes: approvalRoutes,
         };
     }
 
@@ -874,9 +1158,14 @@
         if (titleEl) titleEl.textContent = `ÙˆÛŒØ±Ø§ÛŒØ´ Ø³Ø§Ø²Ù…Ø§Ù† ${row.code || ''}`;
         renderParentOptions(normId(row.parent_id), normId(row.id));
         renderContractRows(Array.isArray(row.contracts) ? row.contracts : []);
+        renderApprovalRouteRows(Array.isArray(row.approval_routes) ? row.approval_routes : []);
+        syncApprovalRoutesVisibility();
         openOrganizationModal();
         if (options && options.focusContracts) {
             focusOrganizationContractsSection();
+        }
+        if (options && options.focusApprovers) {
+            focusOrganizationApprovalRoutesSection();
         }
     }
 
@@ -976,9 +1265,17 @@
                     break;
                 case 'add-contract-row':
                     addContractRow();
+                    refreshApprovalRouteContractOptions();
                     break;
                 case 'remove-contract-row':
                     removeContractRow(actionEl);
+                    refreshApprovalRouteContractOptions();
+                    break;
+                case 'add-approval-route-row':
+                    addApprovalRouteRow();
+                    break;
+                case 'remove-approval-route-row':
+                    removeApprovalRouteRow(actionEl);
                     break;
                 case 'toggle-organization-action-menu':
                     toggleOrganizationActionMenu(event, actionEl.dataset.orgId || 0);
@@ -990,6 +1287,10 @@
                 case 'open-organization-contracts':
                     closeAllOrganizationActionMenus();
                     void openEditOrganizationModal(Number(actionEl.dataset.orgId || 0), { focusContracts: true });
+                    break;
+                case 'open-organization-approvers':
+                    closeAllOrganizationActionMenus();
+                    void openEditOrganizationModal(Number(actionEl.dataset.orgId || 0), { focusApprovers: true });
                     break;
                 case 'deactivate-organization':
                     closeAllOrganizationActionMenus();
@@ -1005,6 +1306,20 @@
                     break;
                 default:
                     break;
+            }
+        });
+
+        document.addEventListener('change', (event) => {
+            const target = event && event.target;
+            if (!target || !target.closest) return;
+            const form = document.getElementById('organizationForm');
+            if (!form || !form.contains(target)) return;
+            if (target.id === 'organizationType') {
+                syncApprovalRoutesVisibility();
+                return;
+            }
+            if (target.closest('#organizationContractsList')) {
+                refreshApprovalRouteContractOptions();
             }
         });
 

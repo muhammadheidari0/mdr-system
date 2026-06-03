@@ -30,6 +30,73 @@ def _new_log_payload(project_code: str, discipline_code: str, organization_id: i
     }
 
 
+def test_site_log_issue_rows_can_be_reviewed_by_consultant() -> None:
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="wf_issue_contractor",
+        organization_role="manager",
+    )
+    consultant = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="consultant",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="wf_issue_consultant",
+        organization_role="manager",
+    )
+
+    contractor_headers = contractor["headers"]  # type: ignore[assignment]
+    consultant_headers = consultant["headers"]  # type: ignore[assignment]
+    payload = _new_log_payload(project_code, discipline_code, int(contractor.get("organization_id") or 0))
+    payload["issue_rows"] = [
+        {
+            "issue_type": "MATERIAL",
+            "description": "Material delivery is blocking slab work",
+            "responsible_party": "Contractor",
+            "due_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+            "status": "OPEN",
+            "note": "Contractor follow-up required",
+            "sort_order": 0,
+        }
+    ]
+
+    create_res = client.post("/api/v1/site-logs/create", json=payload, headers=contractor_headers)  # type: ignore[arg-type]
+    assert create_res.status_code == 200, create_res.text
+    log_id = int(create_res.json().get("data", {}).get("id") or 0)
+    assert log_id > 0
+
+    submit_res = client.post(f"/api/v1/site-logs/{log_id}/submit", json={"note": "submitted"}, headers=contractor_headers)  # type: ignore[arg-type]
+    assert submit_res.status_code == 200, submit_res.text
+
+    verify_res = client.post(
+        f"/api/v1/site-logs/{log_id}/verify",
+        json={
+            "issue_rows": [
+                {
+                    "sort_order": 0,
+                    "review_note": "Delivery date needs a recovery plan from contractor.",
+                }
+            ],
+            "note": "issue reviewed",
+        },
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert verify_res.status_code == 200, verify_res.text
+    data = verify_res.json().get("data", {})
+    assert str(data.get("status_code")) == "VERIFIED"
+    issue = (data.get("issue_rows") or [{}])[0]
+    assert str(issue.get("review_note") or "").startswith("Delivery date")
+    assert int(issue.get("reviewed_by_user_id") or 0) > 0
+
+
 def test_site_logs_workflow_status_constraints_and_read_only_after_verify() -> None:
     admin = admin_headers(client)
     project_code, discipline_code = ensure_project_discipline(client, admin)

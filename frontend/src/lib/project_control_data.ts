@@ -88,6 +88,24 @@ export async function transitionMeasurement(
   );
 }
 
+export async function patchActivityQcFeedback(
+  rowId: number,
+  payload: Record<string, unknown>,
+  deps: ProjectControlHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(
+    await requestJson(
+      `/api/v1/project-control/activity-measurements/${Number(rowId || 0)}/qc-feedback`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
+}
+
 export async function getSourceReport(rowId: number, deps: ProjectControlHttpDeps): Promise<Record<string, unknown>> {
   return asRecord(
     await requestJson(`/api/v1/project-control/activity-measurements/${Number(rowId || 0)}/source-report`, undefined, deps)

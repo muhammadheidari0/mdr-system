@@ -84,7 +84,7 @@ def test_comm_items_reports_return_expected_candidates_and_cycles() -> None:
         "project_code": project_code,
         "discipline_code": discipline_code,
         "title": f"RFI answered {uuid4().hex[:6]}",
-        "status_code": "ANSWERED",
+        "status_code": "RESPONDED",
         "recipient_org_id": org_id,
         "response_due_date": (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%dT00:00:00"),
         "rfi": {

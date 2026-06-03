@@ -4,7 +4,9 @@ from datetime import datetime, timedelta
 import html
 import json
 import os
+import re
 from typing import Any, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -35,6 +37,7 @@ from app.db.models import (
     LocalSyncManifest,
     MdrCategory,
     MdrDocument,
+    Organization,
     Package,
     Phase,
     Project,
@@ -56,6 +59,23 @@ from app.services.site_cache import (
 )
 
 router = APIRouter(prefix="/archive", tags=["Archive"])
+
+
+def _content_disposition_header(disposition: str, filename: str | None) -> str:
+    clean_disposition = "inline" if str(disposition or "").strip().lower() == "inline" else "attachment"
+    clean_filename = str(filename or "file").strip() or "file"
+    clean_filename = clean_filename.replace("/", "_").replace("\\", "_")
+    clean_filename = re.sub(r'[\r\n"\\;]+', "_", clean_filename).strip(" ._") or "file"
+    ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii")
+    ascii_fallback = re.sub(r'[\r\n"\\;]+', "_", ascii_fallback).strip(" ._")
+    _, extension = os.path.splitext(clean_filename)
+    ascii_extension = extension if extension and extension.isascii() else ""
+    if not ascii_fallback or ascii_fallback.startswith(".") or ascii_fallback == ascii_extension.lstrip("."):
+        ascii_fallback = f"file{ascii_extension}"
+    encoded_filename = quote(clean_filename, safe="")
+    if encoded_filename == ascii_fallback:
+        return f'{clean_disposition}; filename="{ascii_fallback}"'
+    return f'{clean_disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_filename}'
 
 
 def _archive_openproject_status_map(db: Session, file_ids: list[int]) -> tuple[dict[tuple[str, int], dict], str]:
@@ -85,6 +105,91 @@ def _archive_openproject_payload(status_map: dict[tuple[str, int], dict], fallba
 def _file_kind(value: str | None) -> str:
     kind = str(value or "").strip().lower()
     return kind if kind in {"pdf", "native"} else "pdf"
+
+
+def _combined_upload_files(primary: UploadFile | None, extra: list[UploadFile] | None) -> list[UploadFile]:
+    uploads: list[UploadFile] = []
+    if primary is not None:
+        uploads.append(primary)
+    uploads.extend([item for item in (extra or []) if item is not None])
+    return uploads
+
+
+def _archive_upload_error_detail(exc: Exception, *, context: str) -> tuple[int, str]:
+    raw = " ".join(str(exc or "").strip().split())
+    lower = raw.lower()
+    technical = raw or exc.__class__.__name__
+
+    if "cannot relativize" in lower or "not under root" in lower or "outside of webdav root" in lower:
+        return (
+            400,
+            (
+                "Archive storage path is outside the configured Nextcloud WebDAV Root Path. "
+                "Check Root Path and MDR storage path. "
+                f"Context: {context}. Technical: {technical}"
+            ),
+        )
+    if "nextcloud_base_url is empty" in lower or "nextcloud_username is empty" in lower or "nextcloud_app_password is empty" in lower:
+        return (
+            400,
+            (
+                "Nextcloud configuration is incomplete. Check Base URL, Username, and App Password. "
+                f"Context: {context}. Technical: {technical}"
+            ),
+        )
+    if "webdav storage not configured" in lower:
+        return (
+            400,
+            (
+                "Nextcloud WebDAV storage is not configured or not active. "
+                f"Context: {context}. Technical: {technical}"
+            ),
+        )
+    if "certificate" in lower or "ssl" in lower or "tls" in lower:
+        return (
+            502,
+            (
+                "Nextcloud SSL/TLS connection failed. Check certificate settings or Ignore SSL errors. "
+                f"Context: {context}. Technical: {technical}"
+            ),
+        )
+    if "failed to establish" in lower or "connection" in lower or "timeout" in lower or "name resolution" in lower:
+        return (
+            502,
+            (
+                "Nextcloud connection failed. Check Base URL, network access, and firewall. "
+                f"Context: {context}. Technical: {technical}"
+            ),
+        )
+    if "nextcloud path ensure failed" in lower:
+        if "http 401" in lower or "http 403" in lower:
+            hint = "Nextcloud cannot create the target folder. Check App Password and write permission on Root Path."
+        elif "http 404" in lower:
+            hint = "Nextcloud Root Path was not found. Check Root Path."
+        elif "http 409" in lower:
+            hint = "Nextcloud rejected folder creation because a parent path is missing or inaccessible."
+        else:
+            hint = "Nextcloud could not create the target folder."
+        return 502, f"{hint} Context: {context}. Technical: {technical}"
+    if "nextcloud upload failed" in lower:
+        if "http 401" in lower or "http 403" in lower:
+            hint = "Nextcloud rejected the file upload. Check App Password and write permission."
+        elif "http 404" in lower:
+            hint = "Nextcloud upload path was not found. Check Root Path and MDR storage path."
+        elif "http 507" in lower:
+            hint = "Nextcloud storage is full or quota was exceeded."
+        else:
+            hint = "Nextcloud rejected the file upload."
+        return 502, f"{hint} Context: {context}. Technical: {technical}"
+    if "target archive file already exists" in lower:
+        return 409, f"Archive target file already exists. Context: {context}. Technical: {technical}"
+
+    return 400, f"Archive upload failed. Context: {context}. Technical: {technical}"
+
+
+def _raise_archive_upload_error(exc: Exception, *, context: str) -> None:
+    status_code, detail = _archive_upload_error_detail(exc, context=context)
+    raise HTTPException(status_code=status_code, detail=detail)
 
 
 def _ensure_active_mdr_category(db: Session, mdr_code: str | None) -> str:
@@ -120,6 +225,30 @@ def _revision_file_meta(
             pdf_id = item.id
             pdf_name = item.original_name
     return pdf_id, pdf_name, native_id, native_name
+
+
+def _revision_file_collections(revision: DocumentRevision | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not revision:
+        return [], []
+    pdf_files: list[dict[str, Any]] = []
+    native_files: list[dict[str, Any]] = []
+    for item in revision.archive_files or []:
+        if item.deleted_at is not None:
+            continue
+        kind = _file_kind(item.file_kind)
+        payload = {
+            "id": int(item.id or 0),
+            "name": item.original_name,
+            "relative_path": build_archive_relative_path(item),
+            "size": item.size_bytes,
+            "file_kind": kind,
+            "is_primary": True if item.is_primary is None else bool(item.is_primary),
+        }
+        if kind == "native":
+            native_files.append(payload)
+        else:
+            pdf_files.append(payload)
+    return pdf_files, native_files
 
 
 def _parse_filter_date(value: str | None, field_name: str) -> datetime | None:
@@ -175,17 +304,9 @@ def _serialize_archive_list_file_row(
     document_row = revision_row.document if revision_row else None
     doc_num = document_row.doc_number if document_row else "Unknown"
     pdf_file_id, pdf_file_name, native_file_id, native_file_name = _revision_file_meta(revision_row)
-    pdf_relative_path = None
-    native_relative_path = None
-    if revision_row:
-        for item in revision_row.archive_files or []:
-            kind = _file_kind(item.file_kind)
-            rel_path = build_archive_relative_path(item)
-            if kind == "native":
-                if native_relative_path is None:
-                    native_relative_path = rel_path
-            elif pdf_relative_path is None:
-                pdf_relative_path = rel_path
+    pdf_files, native_files = _revision_file_collections(revision_row)
+    pdf_relative_path = pdf_files[0].get("relative_path") if pdf_files else None
+    native_relative_path = native_files[0].get("relative_path") if native_files else None
     op_payload = _archive_openproject_payload(status_map, fallback_status, int(row.id or 0))
     project_name, discipline_name, package_name = _archive_document_names(document_row)
     return {
@@ -195,6 +316,11 @@ def _serialize_archive_list_file_row(
         "document_id": document_row.id if document_row else None,
         "doc_title_e": document_row.doc_title_e if document_row else None,
         "doc_title_p": document_row.doc_title_p if document_row else None,
+        "preparer_org_id": int(document_row.preparer_org_id or 0) if document_row else None,
+        "preparer_org_code": document_row.preparer_org_code if document_row else None,
+        "preparer_org_name": getattr(getattr(document_row, "preparer_organization", None), "name", None)
+        if document_row
+        else None,
         "project_code": document_row.project_code if document_row else None,
         "project_name": project_name,
         "discipline_code": document_row.discipline_code if document_row else None,
@@ -223,9 +349,11 @@ def _serialize_archive_list_file_row(
         "pdf_file_id": pdf_file_id,
         "pdf_file_name": pdf_file_name,
         "pdf_relative_path": pdf_relative_path,
+        "pdf_files": pdf_files,
         "native_file_id": native_file_id,
         "native_file_name": native_file_name,
         "native_relative_path": native_relative_path,
+        "native_files": native_files,
         "site_relative_path": build_archive_relative_path(row),
         "site_pinned": bool(int(row.id or 0) in pinned_ids) if site_scope else None,
         "site_scope": site_scope or None,
@@ -260,6 +388,9 @@ def _serialize_archive_list_mdr_only_row(document: MdrDocument) -> dict[str, Any
         "document_id": int(document.id or 0),
         "doc_title_e": document.doc_title_e,
         "doc_title_p": document.doc_title_p,
+        "preparer_org_id": int(document.preparer_org_id or 0) or None,
+        "preparer_org_code": document.preparer_org_code,
+        "preparer_org_name": getattr(getattr(document, "preparer_organization", None), "name", None),
         "project_code": document.project_code,
         "project_name": project_name,
         "discipline_code": document.discipline_code,
@@ -288,9 +419,11 @@ def _serialize_archive_list_mdr_only_row(document: MdrDocument) -> dict[str, Any
         "pdf_file_id": None,
         "pdf_file_name": None,
         "pdf_relative_path": None,
+        "pdf_files": [],
         "native_file_id": None,
         "native_file_name": None,
         "native_relative_path": None,
+        "native_files": [],
         "site_relative_path": None,
         "site_pinned": None,
         "site_scope": None,
@@ -349,6 +482,62 @@ def _resolve_single_subject(subject_e: str | None, subject_p: str | None) -> str
 def _subject_key_for_coding(subject_e: str | None, subject_p: str | None) -> str:
     # Single-subject policy: if subject_p is empty, fallback to subject_e.
     return _resolve_single_subject(subject_e, subject_p)
+
+
+def _normal_org_code(value: str | None) -> str:
+    return str(value or "").strip().upper()
+
+
+def _preparer_code_from_doc_number(doc_number: str | None) -> str:
+    parts = str(doc_number or "").strip().upper().split("-")
+    return parts[0].strip() if len(parts) >= 4 else ""
+
+
+def _serialize_preparer_org(row: Organization) -> dict[str, Any]:
+    return {
+        "id": int(row.id or 0),
+        "code": row.code,
+        "name": row.name,
+        "org_type": row.org_type,
+    }
+
+
+def _resolve_preparer_org(
+    db: Session,
+    *,
+    preparer_org_id: int | None = None,
+    preparer_org_code: str | None = None,
+    doc_number: str | None = None,
+) -> tuple[int | None, str | None]:
+    org_id = int(preparer_org_id or 0) or None
+    code = _normal_org_code(preparer_org_code) or _preparer_code_from_doc_number(doc_number)
+    row = None
+    if org_id:
+        row = db.query(Organization).filter(Organization.id == org_id).first()
+    elif code:
+        row = db.query(Organization).filter(Organization.code == code).first()
+
+    if not row:
+        if org_id or code:
+            raise HTTPException(status_code=422, detail="Selected preparer organization was not found.")
+        return None, None
+    if not row.is_active:
+        raise HTTPException(status_code=422, detail="Selected preparer organization is inactive.")
+    if str(row.org_type or "").strip().lower() == "system":
+        raise HTTPException(status_code=422, detail="System organization cannot be used as document preparer.")
+    resolved_code = _normal_org_code(row.code)
+    if "-" in resolved_code:
+        raise HTTPException(status_code=422, detail="Preparer organization code cannot contain '-' for document numbering.")
+    return int(row.id or 0), resolved_code
+
+
+def _validate_preparer_prefix(doc_number: str, preparer_org_code: str | None) -> None:
+    code = _normal_org_code(preparer_org_code)
+    if code and not str(doc_number or "").strip().upper().startswith(f"{code}-"):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Document number must start with preparer organization code: {code}-",
+        )
 
 
 class DocumentMetadataUpdateIn(BaseModel):
@@ -431,6 +620,9 @@ def _serialize_document_payload(document: MdrDocument) -> dict[str, Any]:
         "doc_title_e": document.doc_title_e,
         "doc_title_p": document.doc_title_p,
         "subject": document.subject,
+        "preparer_org_id": int(document.preparer_org_id or 0) or None,
+        "preparer_org_code": document.preparer_org_code,
+        "preparer_org_name": getattr(getattr(document, "preparer_organization", None), "name", None),
         "project_code": document.project_code,
         "phase_code": document.phase_code,
         "discipline_code": document.discipline_code,
@@ -547,28 +739,32 @@ def _build_comment_tree(rows: list[DocumentComment]) -> list[dict[str, Any]]:
 def _print_comment_rows(rows: list[DocumentComment]) -> str:
     visible_rows = [row for row in rows if not row.deleted_at]
     if not visible_rows:
-        return '<div class="empty">کامنتی برای چاپ وجود ندارد.</div>'
+        return '<tr><td colspan="5" class="empty-row">کامنتی برای چاپ وجود ندارد.</td></tr>'
     items: list[str] = []
     for index, row in enumerate(visible_rows, start=1):
         author = html.escape(str(row.author_name or row.author_email or "کاربر نامشخص"))
-        created_at = html.escape(row.created_at.isoformat(sep=" ", timespec="minutes") if row.created_at else "-")
+        created_at = html.escape(
+            f"{row.created_at.isoformat(sep=' ', timespec='minutes')} UTC" if row.created_at else "-"
+        )
         revision_label = html.escape(_comment_revision_label(getattr(row, "revision", None)))
         body = html.escape(str(row.body or "")).replace("\n", "<br>")
         parent_note = (
-            f'<span class="parent">پاسخ به کامنت #{int(row.parent_id or 0)}</span>'
+            f'<span class="parent">پاسخ به #{int(row.parent_id or 0)}</span>'
             if int(row.parent_id or 0) > 0
             else ""
         )
         items.append(
             f"""
-            <article class="comment">
-              <div class="comment-head">
-                <strong>#{index} - {author}</strong>
-                <span>{created_at}</span>
-              </div>
-              <div class="comment-meta"><span>{revision_label}</span>{parent_note}</div>
-              <p>{body}</p>
-            </article>
+            <tr>
+              <td class="row-index">{index}</td>
+              <td class="comment-meta-cell">
+                <strong>{author}</strong>
+                <span class="ltr">{created_at}</span>
+              </td>
+              <td><span class="status-pill">{revision_label}</span></td>
+              <td class="comment-body">{body}</td>
+              <td class="parent-cell">{parent_note or "-"}</td>
+            </tr>
             """
         )
     return "\n".join(items)
@@ -608,53 +804,292 @@ def _document_comments_print_html(
             selected_label = _comment_revision_label(revision)
             selected_status = str(getattr(revision, "status", "") or "-")
 
+    visible_count = len([row for row in rows if not row.deleted_at])
     printed_at = datetime.utcnow().isoformat(sep=" ", timespec="minutes")
     title = document.doc_title_e or document.doc_title_p or document.subject or document.doc_number
+    package_label = getattr(document, "package_code", None) or "-"
+    block_label = getattr(document, "block", None) or "-"
+    mdr_label = getattr(document, "mdr_code", None) or "-"
     return f"""<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
   <meta charset="utf-8">
   <title>Document Comments - {esc_text(document.doc_number)}</title>
   <style>
-    @page {{ size: A4; margin: 14mm; }}
+    @page {{ size: A4; margin: 12mm; }}
     * {{ box-sizing: border-box; }}
-    body {{ margin: 0; color: #0f172a; font-family: Tahoma, Arial, sans-serif; font-size: 12px; line-height: 1.7; background: #fff; }}
-    .page {{ max-width: 190mm; margin: 0 auto; }}
-    header {{ border-bottom: 2px solid #0f6f9f; padding-bottom: 10px; margin-bottom: 14px; }}
-    h1 {{ margin: 0 0 6px; font-size: 18px; }}
-    .subtitle {{ color: #475569; font-size: 11px; }}
-    .meta {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; direction: ltr; text-align: left; }}
-    .meta div {{ border: 1px solid #dbe2ea; border-radius: 6px; padding: 6px 8px; min-height: 42px; }}
-    .meta span {{ display: block; color: #64748b; font-size: 10px; }}
-    .meta strong {{ display: block; color: #0f172a; font-size: 12px; overflow-wrap: anywhere; }}
-    .comment {{ border: 1px solid #dbe2ea; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; break-inside: avoid; }}
-    .comment-head {{ display: flex; justify-content: space-between; gap: 10px; direction: ltr; text-align: left; color: #334155; }}
-    .comment-meta {{ display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; color: #0369a1; font-weight: 700; }}
-    .comment-meta span {{ border: 1px solid #bae6fd; border-radius: 999px; background: #f0f9ff; padding: 1px 8px; }}
-    .comment p {{ margin: 0; white-space: normal; overflow-wrap: anywhere; }}
-    .empty {{ border: 1px dashed #cbd5e1; border-radius: 8px; padding: 24px; color: #64748b; text-align: center; }}
-    footer {{ margin-top: 14px; padding-top: 8px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 10px; display: flex; justify-content: space-between; direction: ltr; }}
-    @media print {{ body {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }} }}
+    html, body {{ min-height: 100%; }}
+    body {{
+      margin: 0;
+      color: #0f172a;
+      font-family: Tahoma, Arial, sans-serif;
+      font-size: 11px;
+      line-height: 1.55;
+      background: #e5e7eb;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }}
+    table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
+    th, td {{ border: 1px solid #cbd5e1; padding: 5px 7px; vertical-align: top; }}
+    th {{ background: #eaf2fb; color: #0f2f56; font-weight: 900; text-align: center; }}
+    .sheet {{
+      width: 186mm;
+      min-height: 273mm;
+      margin: 0 auto;
+      padding: 0;
+      background: #fff;
+      box-shadow: 0 1px 8px rgba(15, 23, 42, .18);
+      display: flex;
+      flex-direction: column;
+    }}
+    .print-header {{ flex: 0 0 auto; }}
+    .brand-strip {{
+      display: grid;
+      grid-template-columns: 40mm 1fr 43mm;
+      border: 1px solid #b6c8dd;
+      border-bottom: 0;
+      background: #f8fbff;
+    }}
+    .brand-box, .title-cell, .meta-panel {{
+      min-height: 26mm;
+      padding: 6px 8px;
+      border-left: 1px solid #b6c8dd;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }}
+    .brand-box {{ text-align: center; color: #0f2f56; }}
+    .brand-mark {{ font-weight: 900; font-size: 13px; letter-spacing: 0; }}
+    .brand-subtitle {{ margin-top: 3px; color: #64748b; font-size: 9px; font-weight: 800; }}
+    .title-cell {{ text-align: center; }}
+    .title-fa {{ font-size: 18px; font-weight: 900; color: #0f172a; }}
+    .title-en {{ margin-top: 3px; font-size: 10px; font-weight: 900; color: #075985; }}
+    .subtitle {{
+      margin-top: 4px;
+      color: #475569;
+      font-size: 10px;
+      font-weight: 700;
+      overflow-wrap: anywhere;
+    }}
+    .meta-panel {{
+      border-left: 0;
+      display: grid;
+      grid-template-columns: 16mm 1fr;
+      gap: 0;
+      padding: 0;
+    }}
+    .meta-panel span, .meta-panel strong {{
+      display: flex;
+      align-items: center;
+      min-height: 8.6mm;
+      border-bottom: 1px solid #d7e0ec;
+      padding: 3px 6px;
+    }}
+    .meta-panel span {{
+      color: #334155;
+      background: #eef5ff;
+      font-size: 9px;
+      font-weight: 900;
+      justify-content: center;
+    }}
+    .meta-panel strong {{
+      color: #0f172a;
+      font-size: 9.4px;
+      font-weight: 900;
+      justify-content: center;
+      overflow-wrap: anywhere;
+    }}
+    .summary-bar {{
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border: 1px solid #b6c8dd;
+      background: #f8fafc;
+    }}
+    .summary-item {{
+      min-height: 10mm;
+      padding: 4px 7px;
+      border-left: 1px solid #d7e0ec;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }}
+    .summary-item:last-child {{ border-left: 0; }}
+    .summary-item span {{ color: #64748b; font-size: 9px; font-weight: 900; }}
+    .summary-item strong {{ color: #0f172a; font-size: 10px; font-weight: 900; }}
+    .content {{ flex: 1 1 auto; padding-top: 4mm; }}
+    .section-title {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-bottom: 0;
+      margin-top: 4mm;
+      padding: 5px 8px;
+      font-weight: 900;
+      color: #0f2f56;
+    }}
+    .section-title small {{
+      color: #64748b;
+      font-size: 9px;
+      font-weight: 800;
+    }}
+    .info td:nth-child(odd) {{
+      width: 25mm;
+      text-align: center;
+      background: #f8fafc;
+      color: #334155;
+      font-weight: 900;
+    }}
+    .info td:nth-child(even) {{
+      text-align: right;
+      color: #0f172a;
+      font-weight: 800;
+      overflow-wrap: anywhere;
+    }}
+    .comments th {{ font-size: 9.4px; }}
+    .comments td {{ font-size: 9.3px; color: #111827; }}
+    .comments tbody tr {{ break-inside: avoid; }}
+    .comments tbody tr:nth-child(even) {{ background: #fbfdff; }}
+    .row-index {{
+      width: 9mm;
+      text-align: center;
+      color: #64748b;
+      font-weight: 900;
+    }}
+    .comment-meta-cell strong {{
+      display: block;
+      color: #0f2f56;
+      font-weight: 900;
+      overflow-wrap: anywhere;
+    }}
+    .comment-meta-cell span {{
+      display: block;
+      margin-top: 2px;
+      color: #64748b;
+      font-size: 8.8px;
+    }}
+    .status-pill {{
+      display: inline-block;
+      min-width: 20mm;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #e0f2fe;
+      color: #075985;
+      border: 1px solid #bae6fd;
+      font-weight: 900;
+      text-align: center;
+    }}
+    .comment-body {{
+      text-align: right;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.8;
+    }}
+    .parent-cell {{
+      text-align: center;
+      color: #64748b;
+      font-size: 9px;
+      font-weight: 800;
+    }}
+    .parent {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f8fafc;
+      border: 1px solid #d7e0ec;
+      color: #334155;
+    }}
+    .empty-row {{
+      height: 24mm;
+      text-align: center;
+      color: #64748b;
+      font-weight: 800;
+    }}
+    .footer-note {{
+      flex: 0 0 auto;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 3mm;
+      border-top: 1px solid #e2e8f0;
+      color: #64748b;
+      font-size: 9px;
+      font-weight: 700;
+      direction: ltr;
+    }}
+    .ltr {{ direction: ltr; unicode-bidi: embed; }}
+    @media print {{
+      body {{ background: #fff; }}
+      .sheet {{
+        width: auto;
+        min-height: auto;
+        margin: 0;
+        box-shadow: none;
+      }}
+      .print-header, .section-title, .info, .comments {{ break-inside: avoid; }}
+    }}
   </style>
 </head>
 <body>
-  <main class="page">
-    <header>
-      <h1>گزارش کامنت‌های مدرک</h1>
-      <div class="subtitle">{esc_text(title)}</div>
+  <main class="sheet">
+    <header class="print-header">
+      <div class="brand-strip">
+        <div class="brand-box">
+          <div class="brand-mark">MDR / EDMS</div>
+          <div class="brand-subtitle">Engineering Document Control</div>
+        </div>
+        <div class="title-cell">
+          <div class="title-fa">گزارش کامنت‌های مدرک</div>
+          <div class="title-en">DOCUMENT COMMENTS REPORT</div>
+          <div class="subtitle">{esc_text(title)}</div>
+        </div>
+        <div class="meta-panel">
+          <span>شماره</span><strong class="ltr">{esc_text(document.doc_number)}</strong>
+          <span>فیلتر</span><strong>{esc_text(selected_label)}</strong>
+          <span>تاریخ چاپ</span><strong class="ltr">{html.escape(printed_at)} UTC</strong>
+        </div>
+      </div>
+      <div class="summary-bar">
+        <div class="summary-item"><span>Project</span><strong class="ltr">{esc_text(document.project_code)}</strong></div>
+        <div class="summary-item"><span>Discipline</span><strong class="ltr">{esc_text(document.discipline_code)}</strong></div>
+        <div class="summary-item"><span>Status</span><strong class="ltr">{esc_text(selected_status)}</strong></div>
+        <div class="summary-item"><span>Comments</span><strong>{visible_count}</strong></div>
+      </div>
     </header>
-    <section class="meta">
-      <div><span>Document No.</span><strong>{esc_text(document.doc_number)}</strong></div>
-      <div><span>Project</span><strong>{esc_text(document.project_code)}</strong></div>
-      <div><span>Discipline</span><strong>{esc_text(document.discipline_code)}</strong></div>
-      <div><span>Revision Filter</span><strong>{esc_text(selected_label)}</strong></div>
-      <div><span>Status</span><strong>{esc_text(selected_status)}</strong></div>
-      <div><span>Printed At</span><strong>{html.escape(printed_at)} UTC</strong></div>
+
+    <section class="content">
+      <div class="section-title"><span>مشخصات مدرک</span><small>Document Details</small></div>
+      <table class="info">
+        <tr><td>Document No.</td><td class="ltr">{esc_text(document.doc_number)}</td><td>Project</td><td class="ltr">{esc_text(document.project_code)}</td></tr>
+        <tr><td>Discipline</td><td class="ltr">{esc_text(document.discipline_code)}</td><td>MDR Code</td><td class="ltr">{esc_text(mdr_label)}</td></tr>
+        <tr><td>Package</td><td class="ltr">{esc_text(package_label)}</td><td>Block</td><td class="ltr">{esc_text(block_label)}</td></tr>
+        <tr><td>Revision Filter</td><td>{esc_text(selected_label)}</td><td>Status</td><td class="ltr">{esc_text(selected_status)}</td></tr>
+        <tr><td>Title</td><td colspan="3">{esc_text(title)}</td></tr>
+        <tr><td>Printed At</td><td class="ltr">{html.escape(printed_at)} UTC</td><td>Comments</td><td>{visible_count}</td></tr>
+      </table>
+
+      <div class="section-title"><span>لیست کامنت‌ها</span><small>Comments Register</small></div>
+      <table class="comments">
+        <thead>
+          <tr>
+            <th style="width: 9mm;">#</th>
+            <th style="width: 39mm;">ثبت‌کننده / تاریخ</th>
+            <th style="width: 25mm;">Revision</th>
+            <th>متن کامنت</th>
+            <th style="width: 26mm;">ارجاع</th>
+          </tr>
+        </thead>
+        <tbody>{_print_comment_rows(rows)}</tbody>
+      </table>
     </section>
-    {_print_comment_rows(rows)}
-    <footer>
+
+    <footer class="footer-note">
       <span>Printed at: {html.escape(printed_at)} UTC</span>
-      <span>Comments: {len([row for row in rows if not row.deleted_at])}</span>
+      <span>Document Comments - {esc_text(document.doc_number)}</span>
+      <span>Comments: {visible_count}</span>
     </footer>
   </main>
 </body>
@@ -865,6 +1300,8 @@ async def register_document_only(
     level: Optional[str] = Form(None),
     subject_e: Optional[str] = Form(None),
     subject_p: Optional[str] = Form(None),
+    preparer_org_id: Optional[int] = Form(None),
+    preparer_org_code: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("documents:create")),
 ):
@@ -882,6 +1319,13 @@ async def register_document_only(
     )
 
     normalized_doc_number = str(doc_number or "").strip().upper()
+    resolved_preparer_org_id, resolved_preparer_org_code = _resolve_preparer_org(
+        db,
+        preparer_org_id=preparer_org_id,
+        preparer_org_code=preparer_org_code,
+        doc_number=normalized_doc_number,
+    )
+    _validate_preparer_prefix(normalized_doc_number, resolved_preparer_org_code)
     subject_value = _resolve_single_subject(subject_e, subject_p)
     subject_key = _subject_key_for_coding(subject_e, subject_p)
     existing_meta_doc = None
@@ -896,6 +1340,7 @@ async def register_document_only(
             block=str(block or "").strip().upper(),
             level_code=str(level or "GEN").strip().upper() or "GEN",
             subject=subject_key,
+            preparer_org_code=resolved_preparer_org_code,
         )
     if existing_meta_doc:
         status_info = archive_service.get_document_status_info(db, existing_meta_doc.doc_number)
@@ -923,6 +1368,8 @@ async def register_document_only(
         "level": str(level or "GEN").strip().upper() or "GEN",
         "subject_e": subject_value,
         "subject_p": subject_value,
+        "preparer_org_id": resolved_preparer_org_id,
+        "preparer_org_code": resolved_preparer_org_code,
     }
 
     try:
@@ -955,7 +1402,8 @@ async def upload_file(
     status: str = Form("IFA"),
     file_kind: str = Form("pdf"),
     openproject_work_package_id: Optional[int] = Form(None),
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("archive:update")),
 ):
@@ -970,35 +1418,61 @@ async def upload_file(
         discipline_code=document.discipline_code,
     )
     try:
-        result = archive_service.save_upload_file(
-            db=db,
-            file=file,
-            document_id=document_id,
-            revision_code=revision,
-            status_code=status,
-            file_kind=file_kind,
-            openproject_work_package_id=openproject_work_package_id,
-            is_admin=user.role == "admin",
-            actor=user,
+        upload_files = _combined_upload_files(file, files)
+        if not upload_files:
+            raise HTTPException(status_code=400, detail="No upload file was provided.")
+        normalized_kind = _file_kind(file_kind)
+        if len(upload_files) > 1 and normalized_kind != "native":
+            raise HTTPException(status_code=400, detail="Multiple files are supported for Native uploads only.")
+
+        if normalized_kind == "native":
+            results = archive_service.save_native_upload_files(
+                db=db,
+                files=upload_files,
+                document_id=document_id,
+                revision_code=revision,
+                status_code=status,
+                openproject_work_package_id=openproject_work_package_id,
+                is_admin=user.role == "admin",
+                actor=user,
+            )
+        else:
+            result = archive_service.save_upload_file(
+                db=db,
+                file=upload_files[0],
+                document_id=document_id,
+                revision_code=revision,
+                status_code=status,
+                file_kind=normalized_kind,
+                openproject_work_package_id=openproject_work_package_id,
+                is_admin=user.role == "admin",
+                actor=user,
+            )
+            results = [result]
+
+        first_result = results[0]
+        status_map, fallback_status = _archive_openproject_status_map(
+            db, [int(result.id or 0) for result in results]
         )
-        status_map, fallback_status = _archive_openproject_status_map(db, [int(result.id or 0)])
         return {
             "ok": True,
             "message": "???? ?? ?????? ????? ??.",
-            "file_id": result.id,
-            "new_name": result.original_name,
-            "revision": result.revision,
-            "sha256": result.sha256,
-            "detected_mime": result.detected_mime,
-            "validation_status": result.validation_status,
-            "mirror_status": result.mirror_status,
-            **_archive_openproject_payload(status_map, fallback_status, int(result.id or 0)),
+            "file_id": first_result.id,
+            "file_ids": [result.id for result in results],
+            "new_name": first_result.original_name,
+            "names": [result.original_name for result in results],
+            "revision": first_result.revision,
+            "sha256": first_result.sha256,
+            "detected_mime": first_result.detected_mime,
+            "validation_status": first_result.validation_status,
+            "mirror_status": first_result.mirror_status,
+            **_archive_openproject_payload(status_map, fallback_status, int(first_result.id or 0)),
         }
     except HTTPException:
         raise
     except Exception as e:
         print(f"Upload Error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        _raise_archive_upload_error(e, context="archive upload")
 
 
 @router.post("/upload-dual")
@@ -1008,7 +1482,8 @@ async def upload_dual_files(
     status: str = Form("IFA"),
     openproject_work_package_id: Optional[int] = Form(None),
     pdf_file: UploadFile = File(...),
-    native_file: UploadFile = File(...),
+    native_file: UploadFile | None = File(default=None),
+    native_files: list[UploadFile] | None = File(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("archive:update")),
 ):
@@ -1023,10 +1498,13 @@ async def upload_dual_files(
         discipline_code=document.discipline_code,
     )
     try:
-        pdf_entry, native_entry = archive_service.save_dual_upload_files(
+        native_uploads = _combined_upload_files(native_file, native_files)
+        if not native_uploads:
+            raise HTTPException(status_code=400, detail="At least one Native file is required.")
+        pdf_entry, native_entries = archive_service.save_dual_upload_files_multi(
             db=db,
             pdf_file=pdf_file,
-            native_file=native_file,
+            native_files=native_uploads,
             document_id=document_id,
             revision_code=revision,
             status_code=status,
@@ -1034,8 +1512,9 @@ async def upload_dual_files(
             is_admin=user.role == "admin",
             actor=user,
         )
+        native_entry = native_entries[0]
         status_map, fallback_status = _archive_openproject_status_map(
-            db, [int(pdf_entry.id or 0), int(native_entry.id or 0)]
+            db, [int(pdf_entry.id or 0), *[int(row.id or 0) for row in native_entries]]
         )
         return {
             "ok": True,
@@ -1044,15 +1523,20 @@ async def upload_dual_files(
             "revision": revision,
             "pdf_file_id": pdf_entry.id,
             "native_file_id": native_entry.id,
+            "native_file_ids": [row.id for row in native_entries],
             "pdf_name": pdf_entry.original_name,
             "native_name": native_entry.original_name,
+            "native_names": [row.original_name for row in native_entries],
             "pdf_sha256": pdf_entry.sha256,
             "native_sha256": native_entry.sha256,
+            "native_sha256s": [row.sha256 for row in native_entries],
             "pdf_validation_status": pdf_entry.validation_status,
             "native_validation_status": native_entry.validation_status,
+            "native_validation_statuses": [row.validation_status for row in native_entries],
             "mirror_status": {
                 "pdf": pdf_entry.mirror_status,
                 "native": native_entry.mirror_status,
+                "native_files": [row.mirror_status for row in native_entries],
             },
             "openproject_sync_status": {
                 "pdf": _archive_openproject_payload(status_map, fallback_status, int(pdf_entry.id or 0))[
@@ -1067,7 +1551,7 @@ async def upload_dual_files(
         raise
     except Exception as e:
         print(f"Dual Upload Error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        _raise_archive_upload_error(e, context="archive dual upload")
 
 
 @router.post("/register-and-upload")
@@ -1087,6 +1571,8 @@ async def register_and_upload(
     level: Optional[str] = Form(None),
     subject_e: Optional[str] = Form(None),
     subject_p: Optional[str] = Form(None),
+    preparer_org_id: Optional[int] = Form(None),
+    preparer_org_code: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("archive:update")),
 ):
@@ -1104,9 +1590,17 @@ async def register_and_upload(
     )
 
     try:
+        normalized_doc_number = str(doc_number or "").strip().upper()
+        resolved_preparer_org_id, resolved_preparer_org_code = _resolve_preparer_org(
+            db,
+            preparer_org_id=preparer_org_id,
+            preparer_org_code=preparer_org_code,
+            doc_number=normalized_doc_number,
+        )
+        _validate_preparer_prefix(normalized_doc_number, resolved_preparer_org_code)
         active_mdr_code = _ensure_active_mdr_category(db, mdr_code or "X")
         meta_data = {
-            "doc_number": doc_number,
+            "doc_number": normalized_doc_number,
             "project_code": project_code,
             "mdr_code": active_mdr_code,
             "phase": phase or "X",
@@ -1116,6 +1610,8 @@ async def register_and_upload(
             "level": level or "XX",
             "subject_e": _resolve_single_subject(subject_e, subject_p),
             "subject_p": _resolve_single_subject(subject_e, subject_p),
+            "preparer_org_id": resolved_preparer_org_id,
+            "preparer_org_code": resolved_preparer_org_code,
         }
 
         result = archive_service.register_and_upload_document(
@@ -1146,13 +1642,14 @@ async def register_and_upload(
         raise
     except Exception as e:
         print(f"Full Register Error: {e}")
-        raise HTTPException(status_code=400, detail=f"??? ?? ??? ???: {str(e)}")
+        _raise_archive_upload_error(e, context="archive register and upload")
 
 
 @router.post("/register-and-upload-dual")
 async def register_and_upload_dual(
     pdf_file: UploadFile = File(...),
-    native_file: UploadFile = File(...),
+    native_file: UploadFile | None = File(default=None),
+    native_files: list[UploadFile] | None = File(default=None),
     revision: str = Form(...),
     status: str = Form("IFA"),
     openproject_work_package_id: Optional[int] = Form(None),
@@ -1166,6 +1663,8 @@ async def register_and_upload_dual(
     level: Optional[str] = Form(None),
     subject_e: Optional[str] = Form(None),
     subject_p: Optional[str] = Form(None),
+    preparer_org_id: Optional[int] = Form(None),
+    preparer_org_code: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("archive:update")),
 ):
@@ -1181,9 +1680,17 @@ async def register_and_upload_dual(
         discipline_code=discipline,
     )
     try:
+        normalized_doc_number = str(doc_number or "").strip().upper()
+        resolved_preparer_org_id, resolved_preparer_org_code = _resolve_preparer_org(
+            db,
+            preparer_org_id=preparer_org_id,
+            preparer_org_code=preparer_org_code,
+            doc_number=normalized_doc_number,
+        )
+        _validate_preparer_prefix(normalized_doc_number, resolved_preparer_org_code)
         active_mdr_code = _ensure_active_mdr_category(db, mdr_code or "X")
         meta_data = {
-            "doc_number": doc_number,
+            "doc_number": normalized_doc_number,
             "project_code": project_code,
             "mdr_code": active_mdr_code,
             "phase": phase or "X",
@@ -1193,12 +1700,17 @@ async def register_and_upload_dual(
             "level": level or "XX",
             "subject_e": _resolve_single_subject(subject_e, subject_p),
             "subject_p": _resolve_single_subject(subject_e, subject_p),
+            "preparer_org_id": resolved_preparer_org_id,
+            "preparer_org_code": resolved_preparer_org_code,
         }
 
-        pdf_entry, native_entry = archive_service.register_and_upload_dual_document(
+        native_uploads = _combined_upload_files(native_file, native_files)
+        if not native_uploads:
+            raise HTTPException(status_code=400, detail="At least one Native file is required.")
+        pdf_entry, native_entries = archive_service.register_and_upload_dual_document_multi(
             db=db,
             pdf_file=pdf_file,
-            native_file=native_file,
+            native_files=native_uploads,
             meta_data=meta_data,
             revision_code=revision,
             status_code=status,
@@ -1206,8 +1718,9 @@ async def register_and_upload_dual(
             is_admin=user.role == "admin",
             actor=user,
         )
+        native_entry = native_entries[0]
         status_map, fallback_status = _archive_openproject_status_map(
-            db, [int(pdf_entry.id or 0), int(native_entry.id or 0)]
+            db, [int(pdf_entry.id or 0), *[int(row.id or 0) for row in native_entries]]
         )
 
         return {
@@ -1217,13 +1730,17 @@ async def register_and_upload_dual(
             "revision": revision,
             "pdf_file_id": pdf_entry.id,
             "native_file_id": native_entry.id,
+            "native_file_ids": [row.id for row in native_entries],
             "pdf_sha256": pdf_entry.sha256,
             "native_sha256": native_entry.sha256,
+            "native_sha256s": [row.sha256 for row in native_entries],
             "pdf_validation_status": pdf_entry.validation_status,
             "native_validation_status": native_entry.validation_status,
+            "native_validation_statuses": [row.validation_status for row in native_entries],
             "mirror_status": {
                 "pdf": pdf_entry.mirror_status,
                 "native": native_entry.mirror_status,
+                "native_files": [row.mirror_status for row in native_entries],
             },
             "openproject_sync_status": {
                 "pdf": _archive_openproject_payload(status_map, fallback_status, int(pdf_entry.id or 0))[
@@ -1238,7 +1755,7 @@ async def register_and_upload_dual(
         raise
     except Exception as e:
         print(f"Full Dual Register Error: {e}")
-        raise HTTPException(status_code=400, detail=f"??? ?? ??? ???: {str(e)}")
+        _raise_archive_upload_error(e, context="archive register and dual upload")
 
 
 @router.get("/list")
@@ -1272,6 +1789,9 @@ async def list_archives(
             joinedload(ArchiveFile.document_revision)
             .joinedload(DocumentRevision.document)
             .joinedload(MdrDocument.package),
+            joinedload(ArchiveFile.document_revision)
+            .joinedload(DocumentRevision.document)
+            .joinedload(MdrDocument.preparer_organization),
             joinedload(ArchiveFile.document_revision).joinedload(DocumentRevision.archive_files),
         )
         .join(DocumentRevision)
@@ -1365,6 +1885,7 @@ async def list_archives(
             joinedload(MdrDocument.project),
             joinedload(MdrDocument.discipline),
             joinedload(MdrDocument.package),
+            joinedload(MdrDocument.preparer_organization),
             joinedload(MdrDocument.revisions).joinedload(DocumentRevision.archive_files),
         )
         .filter(MdrDocument.deleted_at.is_(None))
@@ -1552,7 +2073,7 @@ def _stream_from_webdav(
     )
 
     # Strip "webdav://" prefix
-    remote_path = stored_path.replace("webdav://", "")
+    remote_path = stored_path.replace("webdav://", "", 1)
 
     # Check if file exists
     if not adapter.file_exists(remote_path):
@@ -1563,7 +2084,10 @@ def _stream_from_webdav(
         adapter.download_file_stream(remote_path),
         media_type=file_record.mime_type or "application/octet-stream",
         headers={
-            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{file_record.original_name}"'
+            "Content-Disposition": _content_disposition_header(
+                "inline" if inline else "attachment",
+                file_record.original_name,
+            )
         },
     )
 
@@ -1863,11 +2387,15 @@ async def stream_document_preview(
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Preview file not found")
     media_type = str(preview_file.mime_type or preview_file.detected_mime or "application/octet-stream")
-    filename = str(preview_file.original_name or f"document_{document_id}").replace('"', "")
     return FileResponse(
         path=file_path,
         media_type=media_type,
-        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        headers={
+            "Content-Disposition": _content_disposition_header(
+                "inline",
+                preview_file.original_name or f"document_{document_id}",
+            )
+        },
     )
 
 
@@ -2154,6 +2682,16 @@ def get_archive_form_data(
             if (not projects_restricted) or b.project_code in allowed_projects
         ],
         "levels": [l.code for l in db.query(Level.code).order_by(Level.code).all()],
+        "organizations": [
+            _serialize_preparer_org(row)
+            for row in (
+                db.query(Organization)
+                .filter(Organization.is_active == True)
+                .filter(Organization.org_type != "system")
+                .order_by(Organization.name.asc(), Organization.code.asc())
+                .all()
+            )
+        ],
     }
     return data
 
@@ -2169,6 +2707,8 @@ def get_next_serial_preview(
     level: str,
     subject_e: Optional[str] = None,
     subject_p: Optional[str] = None,
+    preparer_org_id: Optional[int] = Query(None),
+    preparer_org_code: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("archive:read")),
 ):
@@ -2181,6 +2721,11 @@ def get_next_serial_preview(
     )
     _ensure_active_mdr_category(db, mdr_code)
     try:
+        resolved_preparer_org_id, resolved_preparer_org_code = _resolve_preparer_org(
+            db,
+            preparer_org_id=preparer_org_id,
+            preparer_org_code=preparer_org_code,
+        )
         subject_key = _subject_key_for_coding(subject_e, subject_p)
         if not subject_key:
             subjectless_doc = mdr_service.find_subjectless_document_by_scope(
@@ -2192,6 +2737,7 @@ def get_next_serial_preview(
                 package_code=str(pkg or "").strip().upper(),
                 block=str(block or "").strip().upper(),
                 level_code=str(level or "").strip().upper(),
+                preparer_org_code=resolved_preparer_org_code,
             )
             if subjectless_doc:
                 prefix, suffix = docnum_service.build_doc_number_parts(
@@ -2202,6 +2748,7 @@ def get_next_serial_preview(
                     pkg_code=pkg,
                     block=block,
                     level=level,
+                    preparer_org_code=resolved_preparer_org_code,
                 )
                 serial = _extract_serial_from_doc_number(subjectless_doc.doc_number, prefix, suffix) or "01"
                 return {
@@ -2209,6 +2756,8 @@ def get_next_serial_preview(
                     "full_doc": subjectless_doc.doc_number,
                     "existing": True,
                     "existing_document_id": subjectless_doc.id,
+                    "preparer_org_id": resolved_preparer_org_id,
+                    "preparer_org_code": resolved_preparer_org_code,
                 }
 
             doc_num, serial = docnum_service.generate_subjectless_doc_number(
@@ -2221,12 +2770,15 @@ def get_next_serial_preview(
                 block=block,
                 level=level,
                 start_serial=1,
+                preparer_org_code=resolved_preparer_org_code,
             )
             return {
                 "serial": serial,
                 "full_doc": doc_num,
                 "existing": False,
                 "existing_document_id": None,
+                "preparer_org_id": resolved_preparer_org_id,
+                "preparer_org_code": resolved_preparer_org_code,
             }
 
         existing_meta_doc = None
@@ -2241,6 +2793,7 @@ def get_next_serial_preview(
                 block=str(block or "").strip().upper(),
                 level_code=str(level or "").strip().upper(),
                 subject=subject_key,
+                preparer_org_code=resolved_preparer_org_code,
             )
         if existing_meta_doc:
             prefix, suffix = docnum_service.build_doc_number_parts(
@@ -2251,6 +2804,7 @@ def get_next_serial_preview(
                 pkg_code=pkg,
                 block=block,
                 level=level,
+                preparer_org_code=resolved_preparer_org_code,
             )
             serial = _extract_serial_from_doc_number(existing_meta_doc.doc_number, prefix, suffix) or ""
             return {
@@ -2258,6 +2812,8 @@ def get_next_serial_preview(
                 "full_doc": existing_meta_doc.doc_number,
                 "existing": True,
                 "existing_document_id": existing_meta_doc.id,
+                "preparer_org_id": resolved_preparer_org_id,
+                "preparer_org_code": resolved_preparer_org_code,
             }
 
         doc_num, serial = docnum_service.generate_next_doc_number(
@@ -2270,13 +2826,18 @@ def get_next_serial_preview(
             block=block,
             level=level,
             subject_p=subject_key,
+            preparer_org_code=resolved_preparer_org_code,
         )
         return {
             "serial": serial,
             "full_doc": doc_num,
             "existing": False,
             "existing_document_id": None,
+            "preparer_org_id": resolved_preparer_org_id,
+            "preparer_org_code": resolved_preparer_org_code,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Serial Error: {e}")
         return {"serial": "01", "full_doc": "", "existing": False, "existing_document_id": None}

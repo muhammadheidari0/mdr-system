@@ -12,8 +12,8 @@ import traceback  # ✅ برای لاگ خطاهای دقیق
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy import func, inspect
+from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 from sqlalchemy.exc import IntegrityError
 
 from app.api.dependencies import _load_allowed_permissions, get_db, require_permission
@@ -37,7 +37,7 @@ from app.core.permission_catalog import feature_catalog, permission_keys, permis
 from app.db.models import (
     Project, Phase, Discipline, Package, Level,
     SettingsKV, Block, MdrCategory, DocStatus, User as DbUser, Organization, WorkboardItem,
-    OrganizationContract,
+    OrganizationApprovalRoute, OrganizationContract,
     RoleCategoryDisciplineScope, RoleCategoryPermission, RoleCategoryProjectScope,
     RolePermission, RoleProjectScope, RoleDisciplineScope,
     UserProjectScope, UserDisciplineScope,
@@ -354,6 +354,19 @@ class OrganizationContractIn(BaseModel):
     block_id: Optional[int] = Field(default=None, ge=1)
 
 
+class OrganizationApprovalRouteIn(BaseModel):
+    id: Optional[int] = Field(default=None, ge=1)
+    approver_org_id: int = Field(..., ge=1)
+    project_code: Optional[str] = Field(default=None, max_length=50)
+    organization_contract_id: Optional[int] = Field(default=None, ge=1)
+    applies_to_permit_qc: bool = True
+    applies_to_site_log: bool = True
+    applies_to_comm_items: bool = True
+    is_default: bool = False
+    is_active: bool = True
+    sort_order: int = 0
+
+
 class OrganizationIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     code: str = Field(..., min_length=1, max_length=64)
@@ -362,6 +375,7 @@ class OrganizationIn(BaseModel):
     parent_id: Optional[int] = Field(default=None, ge=1)
     is_active: bool = True
     contracts: Optional[List[OrganizationContractIn]] = None
+    approval_routes: Optional[List[OrganizationApprovalRouteIn]] = None
 
 
 class OrganizationDeleteIn(BaseModel):
@@ -389,6 +403,10 @@ class SiteLogCatalogUpsertIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     code: str = Field(..., min_length=1, max_length=32)
     label: str = Field(..., min_length=1, max_length=255)
+    category: Optional[str] = Field(default=None, max_length=128)
+    main_group: Optional[str] = Field(default=None, max_length=255)
+    subgroup: Optional[str] = Field(default=None, max_length=255)
+    unit: Optional[str] = Field(default=None, max_length=64)
     sort_order: int = 0
     is_active: bool = True
 
@@ -396,6 +414,10 @@ class SiteLogCatalogUpsertIn(BaseModel):
 class SiteLogCatalogBulkItemIn(BaseModel):
     code: Optional[str] = Field(default=None, max_length=128)
     label: str = Field(..., min_length=1, max_length=255)
+    category: Optional[str] = Field(default=None, max_length=128)
+    main_group: Optional[str] = Field(default=None, max_length=255)
+    subgroup: Optional[str] = Field(default=None, max_length=255)
+    unit: Optional[str] = Field(default=None, max_length=64)
     sort_order: Optional[int] = None
     is_active: bool = True
 
@@ -422,6 +444,7 @@ class SiteLogActivityCatalogUpsertIn(BaseModel):
     activity_type_code: Optional[str] = Field(default=None, max_length=64)
     floor: Optional[str] = Field(default=None, max_length=64)
     wbs_code: Optional[str] = Field(default=None, max_length=64)
+    work_package: Optional[str] = Field(default=None, max_length=64)
     default_quantity: Optional[float] = Field(default=None, ge=0)
     default_location: Optional[str] = Field(default=None, max_length=255)
     default_unit: Optional[str] = Field(default=None, max_length=64)
@@ -482,6 +505,13 @@ def _upper(s: Any) -> str:
     return _norm(s).upper()
 
 
+def _db_has_table(db: Session, table_name: str) -> bool:
+    try:
+        return bool(inspect(db.get_bind()).has_table(table_name))
+    except Exception:
+        return False
+
+
 SITE_LOG_CATALOG_MODELS: Dict[str, Any] = {
     "role": SiteLogRoleCatalog,
     "work_section": SiteLogWorkSectionCatalog,
@@ -530,6 +560,61 @@ def _site_log_catalog_model(catalog_type: str):
     return SITE_LOG_CATALOG_MODELS[_normalize_site_log_catalog_type_or_400(catalog_type)]
 
 
+SITE_LOG_MATERIAL_EXTRA_COLUMNS = ("category", "main_group", "subgroup", "unit")
+
+
+def _site_log_catalog_column_names(db: Session, catalog_type: str) -> set[str]:
+    model = _site_log_catalog_model(catalog_type)
+    try:
+        return {column["name"] for column in inspect(db.get_bind()).get_columns(model.__tablename__)}
+    except Exception:
+        return set()
+
+
+def _site_log_catalog_supports_material_meta(db: Session, catalog_type: str) -> bool:
+    if _normalize_site_log_catalog_type_or_400(catalog_type) != "material":
+        return False
+    column_names = _site_log_catalog_column_names(db, "material")
+    return all(name in column_names for name in SITE_LOG_MATERIAL_EXTRA_COLUMNS)
+
+
+def _site_log_catalog_query(db: Session, catalog_type: str):
+    model = _site_log_catalog_model(catalog_type)
+    if catalog_type == "material" and not _site_log_catalog_supports_material_meta(db, catalog_type):
+        return db.query(model).options(
+            load_only(model.id, model.code, model.label, model.sort_order, model.is_active)
+        )
+    return db.query(model)
+
+
+def _apply_material_catalog_meta(row: Any, payload: Any, *, enabled: bool) -> None:
+    if not enabled:
+        return
+    provided_fields = set(getattr(payload, "__fields_set__", set()) or getattr(payload, "model_fields_set", set()) or set())
+    for field_name in SITE_LOG_MATERIAL_EXTRA_COLUMNS:
+        if field_name not in provided_fields:
+            continue
+        setattr(row, field_name, _norm(getattr(payload, field_name, None)) or None)
+
+
+def _new_site_log_catalog_row(db: Session, catalog_type: str, code: str):
+    model = _site_log_catalog_model(catalog_type)
+    if catalog_type == "material" and not _site_log_catalog_supports_material_meta(db, catalog_type):
+        db.execute(
+            model.__table__.insert().values(
+                code=code,
+                label=code,
+                sort_order=0,
+                is_active=True,
+            )
+        )
+        db.flush()
+        return _site_log_catalog_query(db, catalog_type).filter(func.upper(model.code) == code).order_by(model.id.desc()).first()
+    row = model(code=code)
+    db.add(row)
+    return row
+
+
 def _next_site_log_bulk_code(db: Session, model: Any, prefix: str, used_codes: set[str]) -> str:
     prefix_value = _upper(prefix) or "CAT"
     max_number = 0
@@ -549,10 +634,15 @@ def _next_site_log_bulk_code(db: Session, model: Any, prefix: str, used_codes: s
 
 
 def _serialize_site_log_catalog_row(row: Any) -> Dict[str, Any]:
+    loaded = getattr(row, "__dict__", {}) or {}
     return {
         "id": int(getattr(row, "id", 0) or 0),
         "code": _upper(getattr(row, "code", None)),
         "label": _norm(getattr(row, "label", None)),
+        "category": _norm(loaded.get("category")) or None,
+        "main_group": _norm(loaded.get("main_group")) or None,
+        "subgroup": _norm(loaded.get("subgroup")) or None,
+        "unit": _norm(loaded.get("unit")) or None,
         "sort_order": int(getattr(row, "sort_order", 0) or 0),
         "is_active": bool(getattr(row, "is_active", False)),
     }
@@ -561,7 +651,7 @@ def _serialize_site_log_catalog_row(row: Any) -> Dict[str, Any]:
 def _load_site_log_catalog_items(db: Session, catalog_type: str) -> List[Dict[str, Any]]:
     model = _site_log_catalog_model(catalog_type)
     rows = (
-        db.query(model)
+        _site_log_catalog_query(db, catalog_type)
         .order_by(model.sort_order.asc(), model.code.asc(), model.id.asc())
         .all()
     )
@@ -575,13 +665,17 @@ def _load_site_log_catalogs_payload(db: Session) -> Dict[str, List[Dict[str, Any
     }
 
 
+def _activity_scope_code(organization_id: int | None, organization_contract_id: int | None) -> str:
+    if organization_contract_id:
+        return "contract"
+    if organization_id:
+        return "organization"
+    return "project"
+
+
 def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dict[str, Any]:
     contract = row.organization_contract
-    scope_code = "project"
-    if row.organization_contract_id:
-        scope_code = "contract"
-    elif row.organization_id:
-        scope_code = "organization"
+    scope_code = _activity_scope_code(row.organization_id, row.organization_contract_id)
     pms_payload = _serialize_activity_pms_summary(getattr(row, "pms_mapping", None))
     return {
         "id": int(row.id or 0),
@@ -600,6 +694,7 @@ def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dic
         "activity_type_code": _norm(row.activity_type_code) or None,
         "floor": _norm(row.floor) or None,
         "wbs_code": _norm(row.wbs_code) or None,
+        "work_package": _norm(row.work_package) or None,
         "default_quantity": float(row.default_quantity) if row.default_quantity is not None else None,
         "default_location": _norm(row.default_location) or None,
         "default_unit": _norm(row.default_unit) or None,
@@ -827,6 +922,83 @@ def _activity_catalog_scope_query(
     return query
 
 
+def _find_activity_catalog_duplicates(
+    db: Session,
+    *,
+    project_code: str,
+    activity_code: str,
+    exclude_id: int | None = None,
+) -> List[SiteLogActivityCatalog]:
+    query = db.query(SiteLogActivityCatalog).filter(
+        SiteLogActivityCatalog.project_code == project_code,
+        func.upper(SiteLogActivityCatalog.activity_code) == _upper(activity_code),
+    )
+    if exclude_id:
+        query = query.filter(SiteLogActivityCatalog.id != int(exclude_id))
+    return query.order_by(SiteLogActivityCatalog.id.asc()).limit(25).all()
+
+
+def _activity_duplicate_message(
+    *,
+    project_code: str,
+    activity_code: str,
+    duplicates: List[SiteLogActivityCatalog],
+) -> str:
+    duplicate_ids = ", ".join(str(int(row.id or 0)) for row in duplicates if row.id) or "-"
+    return f"کد فعالیت {activity_code} در پروژه {project_code} قبلاً ثبت شده است. شناسه رکوردهای موجود: {duplicate_ids}"
+
+
+def _load_activity_catalog_duplicate_codes(
+    db: Session,
+    *,
+    project_code: str | None = None,
+) -> List[Dict[str, Any]]:
+    query = db.query(SiteLogActivityCatalog).options(
+        joinedload(SiteLogActivityCatalog.organization),
+        joinedload(SiteLogActivityCatalog.organization_contract),
+    )
+    if project_code:
+        query = query.filter(SiteLogActivityCatalog.project_code == project_code)
+    groups: Dict[tuple[str, str], List[SiteLogActivityCatalog]] = {}
+    for row in query.order_by(
+        SiteLogActivityCatalog.project_code.asc(),
+        SiteLogActivityCatalog.activity_code.asc(),
+        SiteLogActivityCatalog.id.asc(),
+    ).all():
+        code = _upper(row.activity_code)
+        project = _upper(row.project_code)
+        if not project or not code:
+            continue
+        groups.setdefault((project, code), []).append(row)
+
+    duplicate_groups: List[Dict[str, Any]] = []
+    for (group_project, group_code), rows in groups.items():
+        if len(rows) < 2:
+            continue
+        duplicate_groups.append(
+            {
+                "project_code": group_project,
+                "activity_code": group_code,
+                "count": len(rows),
+                "ids": [int(row.id or 0) for row in rows if row.id],
+                "items": [
+                    {
+                        "id": int(row.id or 0),
+                        "activity_title": row.activity_title,
+                        "scope_code": _activity_scope_code(row.organization_id, row.organization_contract_id),
+                        "organization_id": row.organization_id,
+                        "organization_name": getattr(getattr(row, "organization", None), "name", None),
+                        "organization_contract_id": row.organization_contract_id,
+                        "contract_number": getattr(getattr(row, "organization_contract", None), "contract_number", None),
+                        "is_active": bool(row.is_active),
+                    }
+                    for row in rows
+                ],
+            }
+        )
+    return duplicate_groups
+
+
 def _load_site_log_activity_catalog_payload(
     db: Session,
     *,
@@ -885,6 +1057,7 @@ def _load_site_log_activity_catalog_payload(
                     _norm(item.activity_type_code),
                     _norm(item.floor),
                     _norm(item.wbs_code),
+                    _norm(item.work_package),
                     _upper(item.project_code),
                 ]
             ).lower()
@@ -911,6 +1084,7 @@ def _load_site_log_activity_catalog_payload(
     )
     return {
         "items": [_serialize_site_log_activity_catalog_row(row) for row in rows],
+        "duplicate_activity_codes": _load_activity_catalog_duplicate_codes(db, project_code=project_code),
         "pms_summary": pms_summary,
         "pms_templates": [_serialize_pms_template(row) for row in _load_pms_templates(db)],
         "projects": [{"code": row.code, "name": row.name_e or row.name_p or row.code} for row in projects],
@@ -958,6 +1132,15 @@ _ACTIVITY_IMPORT_HEADER_ALIASES: Dict[str, str] = {
     "wbscode": "wbs_code",
     "کدwbs": "wbs_code",
     "کدساختارشکستکار": "wbs_code",
+    "workpackage": "work_package",
+    "workpkg": "work_package",
+    "package": "work_package",
+    "pkg": "work_package",
+    "پکیجکاری": "work_package",
+    "پکیچکاری": "work_package",
+    "پکیج": "work_package",
+    "پکیجکار": "work_package",
+    "پکیچ": "work_package",
     "defaultquantity": "default_quantity",
     "quantity": "default_quantity",
     "qty": "default_quantity",
@@ -1067,19 +1250,11 @@ def _find_activity_catalog_by_scope_code(
     organization_contract_id: int | None,
     activity_code: str,
 ) -> SiteLogActivityCatalog | None:
-    query = db.query(SiteLogActivityCatalog).filter(
+    del organization_id, organization_contract_id
+    return db.query(SiteLogActivityCatalog).filter(
         SiteLogActivityCatalog.project_code == project_code,
         func.upper(SiteLogActivityCatalog.activity_code) == _upper(activity_code),
-    )
-    if organization_id is None:
-        query = query.filter(SiteLogActivityCatalog.organization_id.is_(None))
-    else:
-        query = query.filter(SiteLogActivityCatalog.organization_id == int(organization_id))
-    if organization_contract_id is None:
-        query = query.filter(SiteLogActivityCatalog.organization_contract_id.is_(None))
-    else:
-        query = query.filter(SiteLogActivityCatalog.organization_contract_id == int(organization_contract_id))
-    return query.first()
+    ).order_by(SiteLogActivityCatalog.id.asc()).first()
 
 
 def _parse_site_log_activity_catalog_import(content: bytes, filename: str) -> List[Dict[str, Any]]:
@@ -1148,6 +1323,7 @@ def _site_log_activity_catalog_template_bytes() -> bytes:
         "کد تیپ",
         "طبقه",
         "WBS",
+        "پکیج کاری",
         "مقدار",
         "محل پیش‌فرض",
         "واحد",
@@ -1155,12 +1331,115 @@ def _site_log_activity_catalog_template_bytes() -> bytes:
         "وضعیت",
     ]
     sheet.append(headers)
-    sheet.append(["CV-101", "آرماتوربندی فونداسیون", "Concrete", "CONC", "B1", "1.2.3", 120, "بلوک B", "تن", 10, "فعال"])
-    sheet.append(["CV-118", "قالب بندی دیوار حائل", "Formwork", "FORM", "GF", "1.2.4", 85, "ضلع شمالی", "مترمربع", 20, "فعال"])
+    sheet.append(["CV-101", "آرماتوربندی فونداسیون", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 120, "بلوک B", "تن", 10, "فعال"])
+    sheet.append(["CV-118", "قالب بندی دیوار حائل", "Formwork", "FORM", "GF", "1.2.4", "T202-PKG0001", 85, "ضلع شمالی", "مترمربع", 20, "فعال"])
     sheet.freeze_panes = "A2"
-    widths = [18, 34, 18, 16, 14, 18, 14, 24, 14, 12, 14]
+    widths = [18, 34, 18, 16, 14, 18, 18, 14, 24, 14, 12, 14]
     header_fill = PatternFill("solid", fgColor="EAF2FF")
     header_font = Font(bold=True, color="0B3A7A")
+    for col_index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[sheet.cell(row=1, column=col_index).column_letter].width = width
+        cell = sheet.cell(row=1, column=col_index)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    return buffer.getvalue()
+
+
+_MATERIAL_IMPORT_HEADER_ALIASES: Dict[str, str] = {
+    _activity_import_header_key(raw): key
+    for key, aliases in {
+        "sort_order": ["sort_order", "row", "no", "#", "ردیف", "ترتیب"],
+        "code": ["code", "material_code", "material code", "کد", "کد مصالح"],
+        "category": ["category", "class", "رسته"],
+        "main_group": ["main_group", "main group", "group", "گروه اصلی"],
+        "subgroup": ["subgroup", "sub group", "زیرگروه", "زیر گروه"],
+        "label": ["label", "title", "description", "material description", "شرح مصالح", "عنوان", "عنوان مصالح"],
+        "unit": ["unit", "واحد"],
+        "is_active": ["is_active", "active", "status", "وضعیت", "فعال"],
+    }.items()
+    for raw in aliases
+}
+
+
+def _parse_site_log_material_catalog_import(content: bytes, filename: str) -> List[Dict[str, Any]]:
+    if not content:
+        raise HTTPException(status_code=400, detail="Import file is empty")
+    name = _norm(filename).lower()
+    if not name.endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Only .xlsx files are supported for material catalog import")
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel parser dependency is not installed") from exc
+
+    try:
+        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid Excel file: {exc}") from exc
+    try:
+        sheet = workbook.active
+        buffered_rows = list(sheet.iter_rows(values_only=True))
+        header_map: Dict[int, str] = {}
+        header_row_no = 0
+        for row_no, row in enumerate(buffered_rows, start=1):
+            candidate: Dict[int, str] = {}
+            for index, cell in enumerate(row):
+                alias = _MATERIAL_IMPORT_HEADER_ALIASES.get(_activity_import_header_key(cell))
+                if alias:
+                    candidate[index] = alias
+            if "code" in candidate.values() and "label" in candidate.values():
+                header_map = candidate
+                header_row_no = row_no
+                break
+        if not header_map:
+            raise HTTPException(status_code=400, detail="Excel header must include material code and material description columns.")
+
+        parsed: List[Dict[str, Any]] = []
+        for row_no, row in enumerate(buffered_rows[header_row_no:], start=header_row_no + 1):
+            if not any(_activity_import_cell_text(cell) for cell in row):
+                continue
+            item: Dict[str, Any] = {"row_no": row_no}
+            for index, key in header_map.items():
+                item[key] = _activity_import_cell_text(row[index] if index < len(row) else None)
+            parsed.append(item)
+        return parsed
+    finally:
+        workbook.close()
+
+
+def _site_log_material_catalog_template_bytes() -> bytes:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel writer dependency is not installed") from exc
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Material Catalog"
+    sheet.sheet_view.rightToLeft = True
+    headers = ["ردیف", "کد", "رسته", "گروه اصلی", "زیرگروه", "شرح مصالح", "واحد", "وضعیت"]
+    sample_rows = [
+        [1, "ABN-01-001", "ابنیه", "سیمان، آهک، گچ و پودرها", "سیمان", "سیمان پرتلند تیپ 1", "تن", "فعال"],
+        [2, "ABN-01-002", "ابنیه", "سیمان، آهک، گچ و پودرها", "سیمان", "سیمان پرتلند تیپ 2", "تن", "فعال"],
+        [3, "ABN-01-011", "ابنیه", "سیمان، آهک، گچ و پودرها", "گچ", "گچ ساختمانی معمولی", "کیلوگرم", "فعال"],
+    ]
+    sheet.append(headers)
+    for row in sample_rows:
+        sheet.append(row)
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = f"A1:H{len(sample_rows) + 1}"
+    widths = [10, 18, 18, 32, 22, 36, 14, 14]
+    header_fill = PatternFill("solid", fgColor="0F766E")
+    header_font = Font(bold=True, color="FFFFFF")
     for col_index, width in enumerate(widths, start=1):
         sheet.column_dimensions[sheet.cell(row=1, column=col_index).column_letter].width = width
         cell = sheet.cell(row=1, column=col_index)
@@ -1254,6 +1533,7 @@ def _site_log_pms_mapping_workbook_bytes(rows: List[Dict[str, Any]] | None = Non
         "activity_type_code",
         "floor",
         "wbs_code",
+        "work_package",
         "default_quantity",
         "default_location",
         "default_unit",
@@ -1274,6 +1554,7 @@ def _site_log_pms_mapping_workbook_bytes(rows: List[Dict[str, Any]] | None = Non
                     row.get("activity_type_code") or "",
                     row.get("floor") or "",
                     row.get("wbs_code") or "",
+                    row.get("work_package") or "",
                     row.get("default_quantity") if row.get("default_quantity") is not None else "",
                     row.get("default_location") or "",
                     row.get("default_unit") or "",
@@ -1285,11 +1566,11 @@ def _site_log_pms_mapping_workbook_bytes(rows: List[Dict[str, Any]] | None = Non
                 ]
             )
     else:
-        sheet.append(["CV-101", "Concrete work", "Concrete", "CONC", "B1", "1.2.3", 120, "Block A", "m3", "Contract A", "CONC", "Concrete PMS", "", ""])
+        sheet.append(["CV-101", "Concrete work", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 120, "Block A", "m3", "Contract A", "CONC", "Concrete PMS", "", ""])
     sheet.freeze_panes = "A2"
     header_fill = PatternFill("solid", fgColor="EAF2FF")
     header_font = Font(bold=True, color="0B3A7A")
-    widths = [18, 34, 18, 16, 14, 18, 14, 24, 14, 24, 22, 32, 16, 14]
+    widths = [18, 34, 18, 16, 14, 18, 18, 14, 24, 14, 24, 22, 32, 16, 14]
     for col_index, width in enumerate(widths, start=1):
         sheet.column_dimensions[sheet.cell(row=1, column=col_index).column_letter].width = width
         cell = sheet.cell(row=1, column=col_index)
@@ -2063,6 +2344,30 @@ def _serialize_organization_contract(row: OrganizationContract) -> Dict[str, Any
     }
 
 
+def _serialize_organization_approval_route(row: OrganizationApprovalRoute) -> Dict[str, Any]:
+    approver = row.approver_org
+    contract = row.organization_contract
+    return {
+        "id": int(row.id or 0),
+        "contractor_org_id": int(row.contractor_org_id or 0),
+        "approver_org_id": int(row.approver_org_id or 0),
+        "approver_org_code": _norm(getattr(approver, "code", None)) or None,
+        "approver_org_name": _norm(getattr(approver, "name", None)) or None,
+        "approver_org_type": _norm(getattr(approver, "org_type", None)) or None,
+        "project_code": _upper(row.project_code) or None,
+        "organization_contract_id": int(row.organization_contract_id or 0) or None,
+        "contract_number": _norm(getattr(contract, "contract_number", None)) or None,
+        "applies_to_permit_qc": bool(row.applies_to_permit_qc),
+        "applies_to_site_log": bool(row.applies_to_site_log),
+        "applies_to_comm_items": bool(row.applies_to_comm_items),
+        "is_default": bool(row.is_default),
+        "is_active": bool(row.is_active),
+        "sort_order": int(row.sort_order or 0),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
 def _serialize_organization_snapshot(row: Organization | None) -> Dict[str, Any] | None:
     if row is None:
         return None
@@ -2071,6 +2376,13 @@ def _serialize_organization_snapshot(row: Organization | None) -> Dict[str, Any]
         for contract in sorted(
             list(row.contracts or []),
             key=lambda item: (int(item.sort_order or 0), int(item.id or 0)),
+        )
+    ]
+    approval_routes = [
+        _serialize_organization_approval_route(route)
+        for route in sorted(
+            list(row.__dict__.get("approval_routes_as_contractor", []) or []),
+            key=lambda item: (not bool(item.is_active), int(item.sort_order or 0), int(item.id or 0)),
         )
     ]
     return {
@@ -2082,6 +2394,8 @@ def _serialize_organization_snapshot(row: Organization | None) -> Dict[str, Any]
         "is_active": bool(row.is_active),
         "contracts": contracts,
         "contracts_count": len(contracts),
+        "approval_routes": approval_routes,
+        "approval_routes_count": len(approval_routes),
     }
 
 
@@ -2194,6 +2508,134 @@ def _sync_organization_contracts(
     row.contracts[:] = next_contracts
 
 
+def _normalize_organization_approval_routes_or_400(
+    payload_routes: Optional[List[OrganizationApprovalRouteIn]],
+    db: Session,
+) -> List[Dict[str, Any]]:
+    normalized: List[Dict[str, Any]] = []
+    project_codes: set[str] = set()
+    approver_ids: set[int] = set()
+    contract_ids: set[int] = set()
+
+    for index, item in enumerate(payload_routes or []):
+        approver_org_id = int(item.approver_org_id or 0)
+        if approver_org_id <= 0:
+            raise HTTPException(status_code=400, detail=f"Approval route #{index + 1}: approver_org_id is required")
+        project_code = _upper(item.project_code) or None
+        contract_id = int(item.organization_contract_id or 0) or None
+        if project_code:
+            project_codes.add(project_code)
+        if contract_id:
+            contract_ids.add(contract_id)
+        approver_ids.add(approver_org_id)
+        normalized.append(
+            {
+                "id": int(item.id) if item.id is not None else None,
+                "approver_org_id": approver_org_id,
+                "project_code": project_code,
+                "organization_contract_id": contract_id,
+                "applies_to_permit_qc": bool(item.applies_to_permit_qc),
+                "applies_to_site_log": bool(item.applies_to_site_log),
+                "applies_to_comm_items": bool(item.applies_to_comm_items),
+                "is_default": bool(item.is_default),
+                "is_active": bool(item.is_active),
+                "sort_order": int(item.sort_order or index),
+            }
+        )
+
+    if project_codes:
+        existing = {_upper(code) for (code,) in db.query(Project.code).filter(Project.code.in_(sorted(project_codes))).all()}
+        missing = sorted(project_codes - existing)
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Project not found for approval route(s): {', '.join(missing)}")
+
+    if approver_ids:
+        existing = {int(org_id) for (org_id,) in db.query(Organization.id).filter(Organization.id.in_(sorted(approver_ids))).all()}
+        missing = sorted(approver_ids - existing)
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Approver organization not found for route(s): {', '.join(str(item) for item in missing)}",
+            )
+
+    if contract_ids:
+        existing = {
+            int(contract_id)
+            for (contract_id,) in db.query(OrganizationContract.id)
+            .filter(OrganizationContract.id.in_(sorted(contract_ids)))
+            .all()
+        }
+        missing = sorted(contract_ids - existing)
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Organization contract not found for approval route(s): {', '.join(str(item) for item in missing)}",
+            )
+
+    return normalized
+
+
+def _sync_organization_approval_routes(
+    row: Organization,
+    *,
+    routes_payload: List[Dict[str, Any]],
+) -> None:
+    row_id = int(row.id or 0)
+    if row_id <= 0:
+        raise HTTPException(status_code=400, detail="Organization must be saved before approval routes can be synced")
+
+    contract_ids_for_org = {
+        int(contract.id)
+        for contract in list(getattr(row, "contracts", []) or [])
+        if contract.id is not None
+    }
+    existing_by_id = {
+        int(route.id): route
+        for route in list(getattr(row, "approval_routes_as_contractor", []) or [])
+        if route.id is not None
+    }
+    next_routes: List[OrganizationApprovalRoute] = []
+    seen_scope: set[tuple[int, str, int]] = set()
+
+    for item in routes_payload:
+        contract_id = int(item.get("organization_contract_id") or 0) or None
+        if contract_id is not None and contract_id not in contract_ids_for_org:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Approval route contract does not belong to organization: {contract_id}",
+            )
+        scope = (
+            int(item["approver_org_id"]),
+            _upper(item.get("project_code")) or "",
+            int(contract_id or 0),
+        )
+        if scope in seen_scope:
+            raise HTTPException(status_code=409, detail="Duplicate approval route scope in payload")
+        seen_scope.add(scope)
+
+        route_id = item.get("id")
+        route = existing_by_id.get(int(route_id)) if route_id is not None else None
+        if route_id is not None and route is None:
+            raise HTTPException(status_code=400, detail=f"Approval route not found: {route_id}")
+        if route is None:
+            route = OrganizationApprovalRoute(contractor_org_id=row_id, created_at=datetime.utcnow())
+
+        route.contractor_org_id = row_id
+        route.approver_org_id = int(item["approver_org_id"])
+        route.project_code = _upper(item.get("project_code")) or None
+        route.organization_contract_id = contract_id
+        route.applies_to_permit_qc = bool(item.get("applies_to_permit_qc"))
+        route.applies_to_site_log = bool(item.get("applies_to_site_log"))
+        route.applies_to_comm_items = bool(item.get("applies_to_comm_items"))
+        route.is_default = bool(item.get("is_default"))
+        route.is_active = bool(item.get("is_active"))
+        route.sort_order = int(item.get("sort_order") or 0)
+        route.updated_at = datetime.utcnow()
+        next_routes.append(route)
+
+    row.approval_routes_as_contractor[:] = next_routes
+
+
 # -----------------------------
 # Endpoints
 # -----------------------------
@@ -2287,12 +2729,13 @@ def list_organizations_settings(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("organizations:read")),
 ):
-    all_rows = (
-        db.query(Organization)
-        .options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-        .order_by(Organization.id.asc())
-        .all()
-    )
+    org_query = db.query(Organization).options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
+    if _db_has_table(db, "organization_approval_routes"):
+        org_query = org_query.options(
+            selectinload(Organization.approval_routes_as_contractor).joinedload(OrganizationApprovalRoute.approver_org),
+            selectinload(Organization.approval_routes_as_contractor).joinedload(OrganizationApprovalRoute.organization_contract),
+        )
+    all_rows = org_query.order_by(Organization.id.asc()).all()
     parent_lookup = {int(row.id): row for row in all_rows}
     rows = [row for row in all_rows if include_inactive or bool(row.is_active)]
 
@@ -2351,7 +2794,9 @@ def upsert_organization_settings(
     parent_id = int(payload.parent_id) if payload.parent_id is not None else None
     payload_fields = payload.model_fields_set if hasattr(payload, "model_fields_set") else getattr(payload, "__fields_set__", set())
     contracts_provided = "contracts" in payload_fields
+    approval_routes_provided = "approval_routes" in payload_fields
     contracts_payload: Optional[List[Dict[str, Any]]] = None
+    approval_routes_payload: Optional[List[Dict[str, Any]]] = None
     block_lookup: Dict[int, Block] = {}
 
     if not code:
@@ -2360,6 +2805,13 @@ def upsert_organization_settings(
         raise HTTPException(status_code=400, detail="name is required")
     if contracts_provided:
         contracts_payload, block_lookup = _normalize_organization_contracts_or_400(payload.contracts, db)
+    if approval_routes_provided:
+        if not _db_has_table(db, "organization_approval_routes"):
+            if payload.approval_routes:
+                raise HTTPException(status_code=503, detail="Approval routes table is not migrated yet.")
+            approval_routes_provided = False
+        else:
+            approval_routes_payload = _normalize_organization_approval_routes_or_400(payload.approval_routes, db)
 
     row = None
     if payload.id is not None:
@@ -2434,6 +2886,9 @@ def upsert_organization_settings(
         )
 
     db.flush()
+    if approval_routes_payload is not None:
+        _sync_organization_approval_routes(row, routes_payload=approval_routes_payload)
+        db.flush()
     after = _serialize_organization_snapshot(row)
     _audit_log(
         db,
@@ -4192,14 +4647,15 @@ def upsert_site_log_catalog(
     if not label:
         raise HTTPException(status_code=400, detail="label is required")
 
+    material_meta_enabled = _site_log_catalog_supports_material_meta(db, catalog_type)
     row = None
     if payload.id:
-        row = db.query(model).filter(model.id == payload.id).first()
+        row = _site_log_catalog_query(db, catalog_type).filter(model.id == payload.id).first()
         if not row:
             raise HTTPException(status_code=404, detail="Catalog item not found")
 
     duplicate = (
-        db.query(model)
+        _site_log_catalog_query(db, catalog_type)
         .filter(func.upper(model.code) == code)
         .first()
     )
@@ -4208,11 +4664,13 @@ def upsert_site_log_catalog(
 
     before = _serialize_site_log_catalog_row(row) if row else None
     if not row:
-        row = model(code=code)
-        db.add(row)
+        row = _new_site_log_catalog_row(db, catalog_type, code)
+        if row is None:
+            raise HTTPException(status_code=500, detail="Failed to create catalog item")
 
     row.code = code
     row.label = label
+    _apply_material_catalog_meta(row, payload, enabled=material_meta_enabled)
     row.sort_order = int(payload.sort_order or 0)
     row.is_active = bool(payload.is_active)
 
@@ -4247,10 +4705,11 @@ def bulk_upsert_site_log_catalog(
         raise HTTPException(status_code=400, detail="Bulk add is only supported for material and equipment catalogs")
 
     model = _site_log_catalog_model(catalog_type)
+    material_meta_enabled = _site_log_catalog_supports_material_meta(db, catalog_type)
     overwrite_existing = bool(payload.overwrite_existing)
     existing_by_code = {
         _upper(row.code): row
-        for row in db.query(model).all()
+        for row in _site_log_catalog_query(db, catalog_type).all()
         if _upper(row.code)
     }
     used_codes = set(existing_by_code.keys())
@@ -4286,11 +4745,14 @@ def bulk_upsert_site_log_catalog(
 
         before = _serialize_site_log_catalog_row(row) if row else None
         if row is None:
-            row = model(code=code)
-            db.add(row)
+            row = _new_site_log_catalog_row(db, catalog_type, code)
+            if row is None:
+                skipped.append({"row": index, "code": code, "label": label, "reason": "create_failed"})
+                continue
 
         row.code = code
         row.label = label
+        _apply_material_catalog_meta(row, item, enabled=material_meta_enabled)
         row.sort_order = int(item.sort_order if item.sort_order is not None else index * 10)
         row.is_active = bool(item.is_active)
         db.flush()
@@ -4329,6 +4791,114 @@ def bulk_upsert_site_log_catalog(
     }
 
 
+@router.get("/site-log-catalogs/material/template")
+def download_site_log_material_catalog_template(
+    _: DbUser = Depends(require_permission("settings:read")),
+):
+    return Response(
+        content=_site_log_material_catalog_template_bytes(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="site_log_material_catalog_template.xlsx"'},
+    )
+
+
+@router.post("/site-log-catalogs/material/import")
+async def import_site_log_material_catalog(
+    file: UploadFile = File(...),
+    overwrite_existing: bool = Form(default=False),
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    catalog_type = "material"
+    model = _site_log_catalog_model(catalog_type)
+    material_meta_enabled = _site_log_catalog_supports_material_meta(db, catalog_type)
+    rows = _parse_site_log_material_catalog_import(await file.read(), str(file.filename or "materials.xlsx"))
+    if not rows:
+        raise HTTPException(status_code=400, detail="No material rows found in the Excel file")
+
+    existing_by_code = {
+        _upper(row.code): row
+        for row in _site_log_catalog_query(db, catalog_type).all()
+        if _upper(row.code)
+    }
+    used_codes = set(existing_by_code.keys())
+    seen_payload_codes: set[str] = set()
+    created: List[Dict[str, Any]] = []
+    updated: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    touched_rows: List[Any] = []
+
+    for index, raw_row in enumerate(rows, start=1):
+        row_no = int(raw_row.get("row_no") or index)
+        label = _norm(raw_row.get("label"))
+        code = _upper(raw_row.get("code"))
+        if not label:
+            skipped.append({"row_no": row_no, "code": code, "message": "Material description is required."})
+            continue
+        if not code:
+            code = _next_site_log_bulk_code(db, model, SITE_LOG_BULK_CATALOG_PREFIXES[catalog_type], used_codes)
+        elif code in seen_payload_codes:
+            skipped.append({"row_no": row_no, "code": code, "label": label, "message": "Duplicate material code in Excel file; row skipped."})
+            continue
+        elif len(code) > 32:
+            skipped.append({"row_no": row_no, "code": code, "label": label, "message": "Material code is longer than 32 characters."})
+            continue
+        else:
+            used_codes.add(code)
+
+        seen_payload_codes.add(code)
+        row = existing_by_code.get(code)
+        if row and not overwrite_existing:
+            skipped.append({"row_no": row_no, "code": code, "label": label, "duplicate_id": int(row.id or 0), "message": "Material code already exists; row skipped."})
+            continue
+
+        before = _serialize_site_log_catalog_row(row) if row else None
+        if row is None:
+            row = _new_site_log_catalog_row(db, catalog_type, code)
+            if row is None:
+                skipped.append({"row_no": row_no, "code": code, "label": label, "message": "Failed to create material row."})
+                continue
+
+        row.code = code
+        row.label = label
+        if material_meta_enabled:
+            row.category = _norm(raw_row.get("category")) or None
+            row.main_group = _norm(raw_row.get("main_group")) or None
+            row.subgroup = _norm(raw_row.get("subgroup")) or None
+            row.unit = _norm(raw_row.get("unit")) or None
+        row.sort_order = _activity_import_int(raw_row.get("sort_order"), index * 10)
+        row.is_active = _activity_import_bool(raw_row.get("is_active"), True)
+        db.flush()
+
+        after = _serialize_site_log_catalog_row(row)
+        touched_rows.append(row)
+        if before:
+            updated.append(after)
+        else:
+            created.append(after)
+
+    _audit_log(
+        db,
+        actor=current_user,
+        action="site_log_catalog.material_import",
+        target_type="site_log_catalog.material",
+        target_key=None,
+        before=None,
+        after={"created": created, "updated": updated, "skipped": skipped},
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "catalog_type": catalog_type,
+        "created": len(created),
+        "updated": len(updated),
+        "skipped": len(skipped),
+        "items": [_serialize_site_log_catalog_row(row) for row in touched_rows],
+        "errors": skipped,
+        "catalogs": _load_site_log_catalogs_payload(db),
+    }
+
+
 @router.post("/site-log-catalogs/delete")
 def delete_site_log_catalog(
     payload: SiteLogCatalogDeleteIn,
@@ -4337,7 +4907,7 @@ def delete_site_log_catalog(
 ):
     catalog_type = _normalize_site_log_catalog_type_or_400(payload.catalog_type)
     model = _site_log_catalog_model(catalog_type)
-    row = db.query(model).filter(model.id == payload.id).first()
+    row = _site_log_catalog_query(db, catalog_type).filter(model.id == payload.id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Catalog item not found")
 
@@ -4445,21 +5015,21 @@ def upsert_site_log_activity_catalog(
         if not row:
             raise HTTPException(status_code=404, detail="Activity catalog item not found")
 
-    duplicate_query = db.query(SiteLogActivityCatalog).filter(
-        SiteLogActivityCatalog.project_code == project_value,
-        func.upper(SiteLogActivityCatalog.activity_code) == activity_code,
+    duplicates = _find_activity_catalog_duplicates(
+        db,
+        project_code=project_value,
+        activity_code=activity_code,
+        exclude_id=int(row.id) if row else None,
     )
-    if organization_value is None:
-        duplicate_query = duplicate_query.filter(SiteLogActivityCatalog.organization_id.is_(None))
-    else:
-        duplicate_query = duplicate_query.filter(SiteLogActivityCatalog.organization_id == organization_value)
-    if contract is None:
-        duplicate_query = duplicate_query.filter(SiteLogActivityCatalog.organization_contract_id.is_(None))
-    else:
-        duplicate_query = duplicate_query.filter(SiteLogActivityCatalog.organization_contract_id == int(contract.id))
-    duplicate = duplicate_query.first()
-    if duplicate and (not row or int(duplicate.id) != int(row.id)):
-        raise HTTPException(status_code=409, detail="Activity code already exists in the selected scope.")
+    if duplicates:
+        raise HTTPException(
+            status_code=409,
+            detail=_activity_duplicate_message(
+                project_code=project_value,
+                activity_code=activity_code,
+                duplicates=duplicates,
+            ),
+        )
 
     before = _serialize_site_log_activity_catalog_row(_load_site_log_activity_catalog_row_or_404(db, int(row.id))) if row else None
     if not row:
@@ -4475,13 +5045,31 @@ def upsert_site_log_activity_catalog(
     row.activity_type_code = _norm(payload.activity_type_code) or None
     row.floor = _norm(payload.floor) or None
     row.wbs_code = _norm(payload.wbs_code) or None
+    row.work_package = _norm(payload.work_package) or None
     row.default_quantity = float(payload.default_quantity) if payload.default_quantity is not None else None
     row.default_location = _norm(payload.default_location) or None
     row.default_unit = _norm(payload.default_unit) or None
     row.sort_order = int(payload.sort_order or 0)
     row.is_active = bool(payload.is_active)
 
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        duplicates = _find_activity_catalog_duplicates(
+            db,
+            project_code=project_value,
+            activity_code=activity_code,
+            exclude_id=int(payload.id or 0) or None,
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=_activity_duplicate_message(
+                project_code=project_value,
+                activity_code=activity_code,
+                duplicates=duplicates,
+            ),
+        ) from exc
     after_row = _load_site_log_activity_catalog_row_or_404(db, int(row.id))
     after = _serialize_site_log_activity_catalog_row(after_row)
     _audit_log(
@@ -4557,6 +5145,15 @@ async def import_site_log_activity_catalog(
     skipped = 0
     errors: List[Dict[str, Any]] = []
     imported_ids: List[int] = []
+    existing_by_code: Dict[str, List[SiteLogActivityCatalog]] = {}
+    for existing in (
+        db.query(SiteLogActivityCatalog)
+        .filter(SiteLogActivityCatalog.project_code == project_value)
+        .order_by(SiteLogActivityCatalog.id.asc())
+        .all()
+    ):
+        existing_by_code.setdefault(_upper(existing.activity_code), []).append(existing)
+    seen_file_codes: Dict[str, int] = {}
 
     for index, raw_row in enumerate(rows, start=1):
         row_no = int(raw_row.get("row_no") or index)
@@ -4567,50 +5164,91 @@ async def import_site_log_activity_catalog(
             errors.append(
                 {
                     "row_no": row_no,
+                    "project_code": project_value,
+                    "activity_code": activity_code,
                     "message": "activity_code and activity_title are required",
                 }
             )
             continue
 
-        row = _find_activity_catalog_by_scope_code(
-            db,
-            project_code=project_value,
-            organization_id=organization_value,
-            organization_contract_id=scope_contract_id,
-            activity_code=activity_code,
-        )
-        is_new = row is None
-        if row is None:
-            row = SiteLogActivityCatalog(project_code=project_value, activity_code=activity_code)
-            db.add(row)
-            created += 1
-        else:
-            updated += 1
+        first_row_no = seen_file_codes.get(activity_code)
+        if first_row_no:
+            skipped += 1
+            errors.append(
+                {
+                    "row_no": row_no,
+                    "project_code": project_value,
+                    "activity_code": activity_code,
+                    "message": f"Duplicate activity_code in Excel file; first occurrence is row {first_row_no}",
+                }
+            )
+            continue
+        seen_file_codes[activity_code] = row_no
 
-        row.project_code = project_value
-        row.organization_id = organization_value
-        row.organization_contract_id = scope_contract_id
-        row.activity_code = activity_code
-        row.activity_title = activity_title
-        row.activity_type = _norm(raw_row.get("activity_type")) or None
-        row.activity_type_code = _norm(raw_row.get("activity_type_code")) or None
-        row.floor = _norm(raw_row.get("floor")) or None
-        row.wbs_code = _norm(raw_row.get("wbs_code")) or None
-        row.default_quantity = _activity_import_float(raw_row.get("default_quantity"))
-        row.default_location = _norm(raw_row.get("default_location")) or None
-        row.default_unit = _norm(raw_row.get("default_unit")) or None
-        row.sort_order = _activity_import_int(raw_row.get("sort_order"), max_sort_order + (index * 10))
-        row.is_active = _activity_import_bool(raw_row.get("is_active"), True)
-        db.flush()
+        existing_rows = existing_by_code.get(activity_code) or []
+        if existing_rows:
+            skipped += 1
+            errors.append(
+                {
+                    "row_no": row_no,
+                    "project_code": project_value,
+                    "activity_code": activity_code,
+                    "duplicate_ids": [int(item.id or 0) for item in existing_rows if item.id],
+                    "message": "Activity code already exists in this project; row skipped.",
+                }
+            )
+            continue
+
+        row = SiteLogActivityCatalog(project_code=project_value, activity_code=activity_code)
+        try:
+            with db.begin_nested():
+                db.add(row)
+                created += 1
+                row.project_code = project_value
+                row.organization_id = organization_value
+                row.organization_contract_id = scope_contract_id
+                row.activity_code = activity_code
+                row.activity_title = activity_title
+                row.activity_type = _norm(raw_row.get("activity_type")) or None
+                row.activity_type_code = _norm(raw_row.get("activity_type_code")) or None
+                row.floor = _norm(raw_row.get("floor")) or None
+                row.wbs_code = _norm(raw_row.get("wbs_code")) or None
+                row.work_package = _norm(raw_row.get("work_package")) or None
+                row.default_quantity = _activity_import_float(raw_row.get("default_quantity"))
+                row.default_location = _norm(raw_row.get("default_location")) or None
+                row.default_unit = _norm(raw_row.get("default_unit")) or None
+                row.sort_order = _activity_import_int(raw_row.get("sort_order"), max_sort_order + (index * 10))
+                row.is_active = _activity_import_bool(raw_row.get("is_active"), True)
+                db.flush()
+        except IntegrityError as exc:
+            skipped += 1
+            created = max(created - 1, 0)
+            duplicates = _find_activity_catalog_duplicates(
+                db,
+                project_code=project_value,
+                activity_code=activity_code,
+            )
+            errors.append(
+                {
+                    "row_no": row_no,
+                    "project_code": project_value,
+                    "activity_code": activity_code,
+                    "duplicate_ids": [int(item.id or 0) for item in duplicates if item.id],
+                    "message": "Activity code already exists in this project; row skipped.",
+                }
+            )
+            continue
         imported_ids.append(int(row.id or 0))
-        if is_new:
-            max_sort_order = max(max_sort_order, int(row.sort_order or 0))
+        max_sort_order = max(max_sort_order, int(row.sort_order or 0))
 
     if not imported_ids:
         first_error = _norm(errors[0].get("message")) if errors else ""
+        first_error_code = _upper(errors[0].get("activity_code")) if errors else ""
         detail = "No valid activity rows were imported"
         if first_error:
             detail = f"{detail}: {first_error}"
+        if first_error_code:
+            detail = f"{detail} ({first_error_code})"
         raise HTTPException(status_code=400, detail=detail)
 
     _audit_log(

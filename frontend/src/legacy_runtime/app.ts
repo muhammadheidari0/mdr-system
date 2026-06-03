@@ -43,6 +43,7 @@ const TS_VIEW_LOADER = requireBridge(APP_RUNTIME?.viewLoader, 'View loader');
 const TS_APP_DATA = requireBridge(APP_RUNTIME?.appData, 'App data');
 const TS_COMM_ITEMS_UI = requireBridge(APP_RUNTIME?.commItemsUi, 'Comm items UI');
 const TS_SITE_LOGS_UI = requireBridge(APP_RUNTIME?.siteLogsUi, 'Site logs UI');
+const TS_MATERIAL_REQUESTS_UI = requireBridge(APP_RUNTIME?.materialRequestsUi, 'Material requests UI');
 const TS_PERMIT_QC_UI = requireBridge(APP_RUNTIME?.permitQcUi, 'Permit QC UI');
 const TS_WORK_INSTRUCTIONS_UI = requireBridge(APP_RUNTIME?.workInstructionsUi, 'Work instructions UI');
 const TS_PROJECT_CONTROL_UI = requireBridge(APP_RUNTIME?.projectControlUi, 'Project control UI');
@@ -86,12 +87,14 @@ let DEFAULT_HUB = 'dashboard';
 let CONTRACTOR_TAB_VISIBILITY = {
     execution: true,
     requests: true,
+    'material-requests': true,
     'permit-qc': true,
 };
 
 let CONSULTANT_TAB_VISIBILITY = {
     inspection: true,
     defects: true,
+    'material-requests': true,
     instructions: true,
     control: true,
     'permit-qc': true,
@@ -127,12 +130,14 @@ const EDMS_VIEW_TO_TAB = {
 const CONTRACTOR_TAB_TO_PANEL = {
     execution: 'contractor-panel-execution',
     requests: 'contractor-panel-requests',
+    'material-requests': 'contractor-panel-material-requests',
     'permit-qc': 'contractor-panel-permit-qc',
 };
 
 const CONSULTANT_TAB_TO_PANEL = {
     inspection: 'consultant-panel-inspection',
     defects: 'consultant-panel-defects',
+    'material-requests': 'consultant-panel-material-requests',
     instructions: 'consultant-panel-instructions',
     control: 'consultant-panel-control',
     'permit-qc': 'consultant-panel-permit-qc',
@@ -161,9 +166,20 @@ const WORKBOARD_STATE = {
 };
 
 function buildCommItemsUiDeps() {
+    const canUseCommItems = () => {
+        if (typeof window.hasCapability !== 'function') return moduleBoardCanEdit();
+        return [
+            'comm_items:create',
+            'comm_items:update',
+            'comm_items:transition',
+            'comm_items:comment_create',
+            'comm_items:attachment_upload',
+            'comm_items:relation_manage',
+        ].some((capability) => window.hasCapability(capability));
+    };
     return {
         fetch: async (url, init = undefined) => window.fetchWithAuth(url, init),
-        canEdit: () => moduleBoardCanEdit(),
+        canEdit: () => canUseCommItems(),
         showToast: (message, type = 'info') => showToast(message, type),
         cache: window.CACHE || {},
     };
@@ -799,7 +815,7 @@ function isContractorTabVisible(tabName) {
 }
 
 function getFirstVisibleContractorTab() {
-    const order = ['execution', 'requests', 'permit-qc'];
+    const order = ['execution', 'requests', 'material-requests', 'permit-qc'];
     return order.find((tab) => isContractorTabVisible(tab)) || '';
 }
 
@@ -810,7 +826,7 @@ function isConsultantTabVisible(tabName) {
 }
 
 function getFirstVisibleConsultantTab() {
-    const order = ['inspection', 'defects', 'instructions', 'control', 'permit-qc'];
+    const order = ['inspection', 'defects', 'material-requests', 'instructions', 'control', 'permit-qc'];
     return order.find((tab) => isConsultantTabVisible(tab)) || '';
 }
 
@@ -936,12 +952,14 @@ function applyNavigationPayload(payload) {
     CONTRACTOR_TAB_VISIBILITY = {
         execution: contractorModules.execution !== false,
         requests: contractorModules.requests !== false,
+        'material-requests': contractorModules.material_requests !== false,
         'permit-qc': contractorModules.permit_qc !== false,
     };
 
     CONSULTANT_TAB_VISIBILITY = {
         inspection: consultantModules.inspection !== false,
         defects: consultantModules.defects !== false,
+        'material-requests': consultantModules.material_requests !== false,
         instructions: consultantModules.instructions !== false,
         control: consultantModules.control !== false,
         'permit-qc': consultantModules.permit_qc !== false,
@@ -1558,6 +1576,39 @@ function initPermitQcModule(moduleKey) {
     });
 }
 
+function hasMaterialRequestsRoots(moduleKey, tabKey = null) {
+    const normalized = String(moduleKey || '').trim().toLowerCase();
+    if (!normalized) return false;
+    const tab = String(tabKey || '').trim().toLowerCase();
+    try {
+        const selector = tab
+            ? `.material-requests-root[data-module="${normalized}"][data-tab="${tab}"]`
+            : `.material-requests-root[data-module="${normalized}"][data-tab]`;
+        return !!document.querySelector(selector);
+    } catch (error) {
+        return false;
+    }
+}
+
+function onMaterialRequestsTabOpened(moduleKey, tabKey) {
+    if (!(TS_MATERIAL_REQUESTS_UI?.onTabOpened) || !hasMaterialRequestsRoots(moduleKey, tabKey)) return false;
+    Promise.resolve(
+        TS_MATERIAL_REQUESTS_UI.onTabOpened(moduleKey, tabKey, buildCommItemsUiDeps())
+    ).catch((error) => {
+        console.warn('materialRequestsUi tab open failed:', error);
+    });
+    return true;
+}
+
+function initMaterialRequestsModule(moduleKey) {
+    if (!(TS_MATERIAL_REQUESTS_UI?.initModule) || !hasMaterialRequestsRoots(moduleKey)) return;
+    Promise.resolve(
+        TS_MATERIAL_REQUESTS_UI.initModule(moduleKey, buildCommItemsUiDeps())
+    ).catch((error) => {
+        console.warn('materialRequestsUi init failed:', error);
+    });
+}
+
 function openContractorTab(tabName, btnEl = null) {
     const requested = String(tabName || '').trim().toLowerCase();
     const normalizedTab = requested === 'quality' ? 'requests' : requested;
@@ -1576,6 +1627,10 @@ function openContractorTab(tabName, btnEl = null) {
     if (!normalized) return;
     if (normalized === 'permit-qc') {
         onPermitQcTabOpened('contractor', normalized);
+        return;
+    }
+    if (normalized === 'material-requests') {
+        onMaterialRequestsTabOpened('contractor', normalized);
         return;
     }
     let handledByCommBridge = false;
@@ -1640,6 +1695,10 @@ function openConsultantTab(tabName, btnEl = null) {
     if (!normalized) return;
     if (normalized === 'permit-qc') {
         onPermitQcTabOpened('consultant', normalized);
+        return;
+    }
+    if (normalized === 'material-requests') {
+        onMaterialRequestsTabOpened('consultant', normalized);
         return;
     }
     if (normalized === 'instructions' && TS_WORK_INSTRUCTIONS_UI?.onTabOpened && hasWorkInstructionsRoots('consultant', normalized)) {

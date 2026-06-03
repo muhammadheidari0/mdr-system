@@ -362,13 +362,25 @@
                   <label class="form-label-sm">App Password</label>
                   <span id="storageNextcloudCredentialSourceBadge" class="settings-token-source-badge">none</span>
                 </div>
-                <input
-                  id="storageNextcloudAppPasswordInput"
-                  class="form-input"
-                  type="password"
-                  autocomplete="new-password"
-                  placeholder="Nextcloud app password"
-                >
+                <div class="settings-secret-input">
+                  <input
+                    id="storageNextcloudAppPasswordInput"
+                    class="form-input"
+                    type="password"
+                    autocomplete="new-password"
+                    placeholder="Nextcloud app password"
+                  >
+                  <button
+                    class="settings-secret-toggle"
+                    type="button"
+                    data-integrations-action="toggle-secret-visibility"
+                    data-target-input="storageNextcloudAppPasswordInput"
+                    title="Show/hide password"
+                    aria-label="Show/hide password"
+                  >
+                    <span class="material-icons-round">visibility</span>
+                  </button>
+                </div>
                 <div id="storageNextcloudCredentialManagedHint" class="form-help"></div>
               </div>
 
@@ -381,13 +393,25 @@
                   <input id="storageNextcloudPublicSharePasswordRequiredInput" type="checkbox">
                   <span class="checkmark"></span>Require password for public links
                 </label>
-                <input
-                  id="storageNextcloudPublicSharePasswordInput"
-                  class="form-input"
-                  type="password"
-                  autocomplete="new-password"
-                  placeholder="Default password for Nextcloud public links"
-                >
+                <div class="settings-secret-input">
+                  <input
+                    id="storageNextcloudPublicSharePasswordInput"
+                    class="form-input"
+                    type="password"
+                    autocomplete="new-password"
+                    placeholder="Default password for Nextcloud public links"
+                  >
+                  <button
+                    class="settings-secret-toggle"
+                    type="button"
+                    data-integrations-action="toggle-secret-visibility"
+                    data-target-input="storageNextcloudPublicSharePasswordInput"
+                    title="Show/hide password"
+                    aria-label="Show/hide password"
+                  >
+                    <span class="material-icons-round">visibility</span>
+                  </button>
+                </div>
                 <div class="form-help">اگر گزینه Require password روشن باشد، لینک عمومی با رمز ذخیره‌شده یا رمز تولیدی ساخته می‌شود. اگر خاموش باشد و در مودال رمز دستی وارد نشود، لینک بدون رمز ساخته می‌شود. خالی گذاشتن فیلد هنگام ذخیره، رمز قبلی را نگه می‌دارد.</div>
               </div>
             </div>

@@ -55,7 +55,7 @@ def _seed_org_and_user(*, org_type: str, role: str) -> tuple[int, str, str]:
                 full_name=f"{org_type.title()} User {key}",
                 role=role,
                 organization_id=int(org.id),
-                organization_role="viewer",
+                organization_role=role,
                 is_active=True,
             )
             db.add(user)
@@ -63,7 +63,7 @@ def _seed_org_and_user(*, org_type: str, role: str) -> tuple[int, str, str]:
             user.hashed_password = get_password_hash(password)
             user.role = role
             user.organization_id = int(org.id)
-            user.organization_role = "viewer"
+            user.organization_role = role
             user.is_active = True
         db.commit()
         return int(org.id), email, password
@@ -133,6 +133,20 @@ def _seed_template(
         },
     )
     assert check_res.status_code == 200, check_res.text
+
+    assignment_res = client.post(
+        "/api/v1/permit-qc/template-assignments/upsert",
+        headers=headers,
+        json={
+            "template_id": template_id,
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "priority": 100,
+            "is_active": True,
+        },
+    )
+    assert assignment_res.status_code == 200, assignment_res.text
+
     return template_id
 
 
@@ -140,9 +154,9 @@ def test_permit_qc_permissions_between_contractor_and_consultant() -> None:
     admin_headers = _admin_headers()
     project_code, discipline_code = _seed_project_discipline()
     contractor_org_id, contractor_email, contractor_password = _seed_org_and_user(org_type="contractor", role="user")
-    consultant_org_id, consultant_email, consultant_password = _seed_org_and_user(org_type="consultant", role="user")
+    consultant_org_id, consultant_email, consultant_password = _seed_org_and_user(org_type="consultant", role="project_control")
 
-    _seed_template(
+    template_id = _seed_template(
         admin_headers,
         project_code=project_code,
         discipline_code=discipline_code,
@@ -162,6 +176,7 @@ def test_permit_qc_permissions_between_contractor_and_consultant() -> None:
             "title": "RBAC Permit",
             "project_code": project_code,
             "discipline_code": discipline_code,
+            "template_id": template_id,
             "consultant_org_id": consultant_org_id,
         },
     )
@@ -172,7 +187,9 @@ def test_permit_qc_permissions_between_contractor_and_consultant() -> None:
 
     submit_res = client.post(f"/api/v1/permit-qc/{permit_id}/submit", headers=contractor_headers)
     assert submit_res.status_code == 200, submit_res.text
-    station_id = int((((submit_res.json().get("data") or {}).get("stations") or [{}])[0].get("id") or 0))
+    first_station = (((submit_res.json().get("data") or {}).get("stations") or [{}])[0])
+    station_id = int((first_station or {}).get("id") or 0)
+    check_id = int((((first_station or {}).get("checks") or [{}])[0]).get("id") or 0)
     assert station_id > 0
 
     contractor_review = client.post(
@@ -185,7 +202,7 @@ def test_permit_qc_permissions_between_contractor_and_consultant() -> None:
     consultant_review = client.post(
         f"/api/v1/permit-qc/{permit_id}/review",
         headers=consultant_headers,
-        json={"station_id": station_id, "action": "APPROVE", "checks": []},
+        json={"station_id": station_id, "action": "APPROVE", "checks": [{"check_id": check_id, "value_bool": True}]},
     )
     assert consultant_review.status_code == 200, consultant_review.text
 

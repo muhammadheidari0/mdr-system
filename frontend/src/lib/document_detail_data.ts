@@ -37,6 +37,36 @@ export async function requestBlob(url: string, init: RequestInit = {}) {
   return response.blob();
 }
 
+function withQuietAuthHeaders(init: RequestInit = {}): RequestInit {
+  const headers = new Headers(init.headers || {});
+  const token = String(localStorage.getItem("access_token") || "").trim();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (token && !headers.has("X-User-Activity")) {
+    headers.set("X-User-Activity", "1");
+  }
+  return { ...init, headers };
+}
+
+export async function requestBlobQuiet(url: string, init: RequestInit = {}) {
+  const response = await window.fetch(url, withQuietAuthHeaders(init));
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try {
+      const payload = await response.clone().json();
+      message = String(payload?.detail || payload?.message || message).trim();
+    } catch (_) {
+      try {
+        const text = String(await response.text()).trim();
+        if (text) message = text;
+      } catch (_) {}
+    }
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
 export async function requestText(url: string, init: RequestInit = {}) {
   const fetchFn = (window as any).fetchWithAuth || window.fetch.bind(window);
   const response = await fetchFn(url, init);
@@ -127,7 +157,7 @@ export async function revokeArchiveFilePublicShare(fileId: number) {
 }
 
 export async function fetchDocumentPreviewBlob(documentId: number) {
-  return requestBlob(documentPreviewUrl(documentId));
+  return requestBlobQuiet(documentPreviewUrl(documentId));
 }
 
 export async function fetchArchiveFileBlob(fileId: number) {

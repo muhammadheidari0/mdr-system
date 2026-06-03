@@ -2,7 +2,6 @@
 import { createCommItemsDataBridge } from "./comm_items_data";
 import { createCommItemsFormBridge } from "./comm_items_form";
 import { createCommItemsStateBridge } from "./comm_items_state";
-import { createCommItemsWorkflowBridge } from "./comm_items_workflow";
 import { formatShamsiDate, formatShamsiDateForFileName } from "./persian_datetime";
 import { initShamsiDateInputs } from "./shamsi_date_input";
 
@@ -21,7 +20,6 @@ export interface CommItemsUiBridge {
 const dataBridge = createCommItemsDataBridge();
 const formBridge = createCommItemsFormBridge();
 const stateBridge = createCommItemsStateBridge();
-const workflowBridge = createCommItemsWorkflowBridge();
 
 const boardRowsByKey: Record<string, Record<string, unknown>[]> = {};
 const selectedItemByKey: Record<string, number> = {};
@@ -36,7 +34,6 @@ const printPreviewState: { url: string; title: string } = { url: "", title: "" }
 
 let actionsBound = false;
 let catalogCache: Record<string, unknown> | null = null;
-let transitionMap = new Map<string, Record<string, unknown>[]>();
 
 function normalize(v: unknown): string { return String(v ?? "").trim().toLowerCase(); }
 function upper(v: unknown): string { return String(v ?? "").trim().toUpperCase(); }
@@ -63,6 +60,59 @@ function setValue(id: string, value: unknown): void {
 function checkedOf(id: string): boolean { return Boolean(asInput(getElement(id))?.checked); }
 function setChecked(id: string, value: boolean): void { const el = asInput(getElement(id)); if (el) el.checked = Boolean(value); }
 
+type FormAccessMode = "create" | "request-edit" | "read-only";
+
+function requestFormFieldIds(key: string): string[] {
+  return [
+    `ci-form-project-${key}`,
+    `ci-form-discipline-${key}`,
+    `ci-form-title-${key}`,
+    `ci-form-short-desc-${key}`,
+    `ci-form-priority-${key}`,
+    `ci-form-response-due-${key}`,
+    `ci-form-audience-org-${key}`,
+    `ci-form-recipient-org-${key}`,
+    `ci-form-contract-clause-${key}`,
+    `ci-form-spec-clause-${key}`,
+    `ci-form-wbs-${key}`,
+    `ci-form-activity-${key}`,
+    `ci-form-rfi-question-${key}`,
+    `ci-form-rfi-proposed-${key}`,
+    `ci-form-rfi-drawing-refs-${key}`,
+    `ci-form-rfi-spec-refs-${key}`,
+    `ci-form-ncr-kind-${key}`,
+    `ci-form-ncr-severity-${key}`,
+    `ci-form-ncr-nonconf-${key}`,
+    `ci-form-ncr-containment-${key}`,
+    `ci-form-impact-time-${key}`,
+    `ci-form-impact-cost-${key}`,
+  ];
+}
+
+function responseApprovalFormFieldIds(key: string): string[] {
+  return [
+    `ci-form-rfi-answer-${key}`,
+    `ci-form-rfi-answered-at-${key}`,
+    `ci-form-ncr-rectification-${key}`,
+    `ci-form-ncr-verification-note-${key}`,
+    `ci-form-ncr-verified-at-${key}`,
+  ];
+}
+
+function setControlLocked(id: string, locked: boolean): void {
+  const el = getElement(id);
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)) return;
+  el.disabled = Boolean(locked);
+  const field = el.closest(".module-crud-form-field") as HTMLElement | null;
+  if (field instanceof HTMLElement) field.classList.toggle("is-readonly", Boolean(locked));
+}
+
+function setFieldVisibleForControl(id: string, visible: boolean): void {
+  const el = getElement(id);
+  const field = el?.closest(".module-crud-form-field") as HTMLElement | null;
+  if (field instanceof HTMLElement) field.hidden = !visible;
+}
+
 function parseBoolSelect(value: unknown): boolean | null {
   const raw = normalize(value);
   if (!raw) return null;
@@ -77,7 +127,7 @@ function errorFieldFromMessage(message: string): string | null {
     [/project/i, "project_code"],
     [/discipline/i, "discipline_code"],
     [/title/i, "title"],
-    [/recipient org/i, "recipient_org_id"],
+    [/recipient org|rfi\/ncr recipient|approval route|approver/i, "recipient_org_id"],
     [/response due date/i, "response_due_date"],
     [/rfi question/i, "rfi_question"],
     [/rfi answer_text/i, "rfi_answer"],
@@ -104,6 +154,7 @@ function fieldKeyFromInputId(id: string, key: string): string | null {
     [`ci-form-project-${key}`, "project_code"],
     [`ci-form-discipline-${key}`, "discipline_code"],
     [`ci-form-title-${key}`, "title"],
+    [`ci-form-audience-org-${key}`, "audience_org_id"],
     [`ci-form-recipient-org-${key}`, "recipient_org_id"],
     [`ci-form-response-due-${key}`, "response_due_date"],
     [`ci-form-rfi-question-${key}`, "rfi_question"],
@@ -252,6 +303,21 @@ function setDrawerHeaderMode(moduleKey: string, tabKey: string, mode: "form" | "
   if (meta instanceof HTMLElement) {
     meta.style.display = mode === "form" ? "inline-flex" : "none";
   }
+  const modeSwitch = getElement(`ci-drawer-mode-switch-${key}`);
+  if (modeSwitch instanceof HTMLElement && mode === "detail") {
+    modeSwitch.hidden = true;
+  }
+  [`ci-form-mode-rfi-${key}`, `ci-form-mode-ncr-${key}`].forEach((id) => {
+    const button = getElement(id);
+    if (button instanceof HTMLButtonElement && mode === "detail") {
+      button.disabled = true;
+    }
+  });
+}
+
+function isDetailMode(moduleKey: string, tabKey: string): boolean {
+  const detail = getElement(`ci-detail-wrap-${keyOf(moduleKey, tabKey)}`);
+  return detail instanceof HTMLElement && !detail.hidden && detail.style.display !== "none";
 }
 
 function ensureSectionState(key: string): Record<string, boolean> {
@@ -512,6 +578,131 @@ function currentUserOrganizationId(): number {
   return Number(currentUserRecord().organization_id || 0);
 }
 
+function isCurrentUserSender(item: Record<string, unknown>, canEdit: boolean): boolean {
+  const orgId = currentUserOrganizationId();
+  if (!orgId) return Boolean(canEdit);
+  return Number(item.organization_id || 0) === orgId;
+}
+
+function isCurrentUserRecipient(item: Record<string, unknown>, canEdit: boolean): boolean {
+  const orgId = currentUserOrganizationId();
+  if (!orgId) return Boolean(canEdit);
+  return Number(item.recipient_org_id || 0) === orgId;
+}
+
+function statusLabelFa(value: unknown): string {
+  const code = upper(value);
+  if (code === "DRAFT") return "پیش‌نویس";
+  if (code === "SUBMITTED") return "ارسال‌شده";
+  if (code === "RETURNED") return "برگشت‌شده";
+  if (code === "RESPONDED") return "پاسخ‌داده‌شده";
+  if (code === "CLOSED") return "بسته‌شده";
+  if (code === "SUPERSEDED") return "جایگزین‌شده";
+  return code || "-";
+}
+
+function transitionButtonHtml(toStatus: string, label: string, icon: string, primary = false): string {
+  return `
+    <button type="button" class="btn ${primary ? "btn-primary" : "btn-secondary"}" data-ci-action="transition-item" data-ci-to-status="${stateBridge.esc(toStatus)}">
+      <span class="material-icons-round">${stateBridge.esc(icon)}</span>
+      ${stateBridge.esc(label)}
+    </button>
+  `;
+}
+
+function respondFieldsHtml(key: string, itemType: string): string {
+  if (itemType === "RFI") {
+    return `
+      <textarea id="ci-detail-rfi-answer-${key}" class="module-crud-textarea" placeholder="متن پاسخ"></textarea>
+      <input id="ci-detail-rfi-answered-at-${key}" class="module-crud-input" type="date" placeholder="تاریخ پاسخ">
+      <button type="button" class="btn btn-primary" data-ci-action="respond-item">
+        <span class="material-icons-round">reply</span>
+        ثبت پاسخ مشاور
+      </button>
+    `;
+  }
+  if (itemType === "NCR") {
+    return `
+      <textarea id="ci-detail-ncr-rectification-${key}" class="module-crud-textarea" placeholder="روش اصلاح / پاسخ"></textarea>
+      <button type="button" class="btn btn-primary" data-ci-action="respond-item">
+        <span class="material-icons-round">task_alt</span>
+        ثبت پاسخ / اقدام اصلاحی
+      </button>
+    `;
+  }
+  return "";
+}
+
+function workflowActionsHtml(key: string, item: Record<string, unknown>, itemType: string, canEdit: boolean): string {
+  const status = upper(item.status_code);
+  const actions: string[] = [];
+  const isSender = isCurrentUserSender(item, canEdit);
+  const isRecipient = isCurrentUserRecipient(item, canEdit);
+  const isTerminal = ["CLOSED", "SUPERSEDED"].includes(status);
+
+  if (!canEdit) {
+    return `<div class="ci-detail-muted">برای این کاربر اقدامی در دسترس نیست.</div>`;
+  }
+  if (isTerminal) {
+    return `<div class="ci-detail-muted">این آیتم در وضعیت ${stateBridge.esc(statusLabelFa(status))} است و قابل تغییر نیست.</div>`;
+  }
+
+  if (isSender && ["DRAFT", "RETURNED"].includes(status)) {
+    actions.push(transitionButtonHtml("SUBMITTED", "ارسال", "send", true));
+  }
+  if (isRecipient && status === "SUBMITTED") {
+    actions.push(transitionButtonHtml("RETURNED", "برگشت", "keyboard_return"));
+    actions.push(respondFieldsHtml(key, itemType));
+  }
+  if (isSender && status === "RESPONDED") {
+    actions.push(transitionButtonHtml("RETURNED", "برگشت برای اصلاح پاسخ", "undo"));
+    actions.push(transitionButtonHtml("CLOSED", "بستن", "lock", true));
+  }
+
+  return actions.length
+    ? actions.join("")
+    : `<div class="ci-detail-muted">برای نقش فعلی شما اقدام بعدی تعریف نشده است.</div>`;
+}
+
+function isRequestEditableItem(item: Record<string, unknown>, canEdit: boolean): boolean {
+  const itemType = upper(item.item_type);
+  const status = upper(item.status_code);
+  return Boolean(canEdit && ["RFI", "NCR"].includes(itemType) && ["DRAFT", "RETURNED"].includes(status) && isCurrentUserSender(item, canEdit));
+}
+
+function formAccessModeForItem(item: Record<string, unknown>, canEdit: boolean): FormAccessMode {
+  return isRequestEditableItem(item, canEdit) ? "request-edit" : "read-only";
+}
+
+function nonEditableItemMessage(item: Record<string, unknown>, canEdit: boolean): string {
+  const status = upper(item.status_code);
+  if (!canEdit) return "برای این کاربر امکان ویرایش فعال نیست.";
+  if (["CLOSED", "SUPERSEDED"].includes(status)) return "این آیتم بسته شده و فقط قابل مشاهده است.";
+  if (status === "SUBMITTED" && isCurrentUserRecipient(item, canEdit)) return "برای پاسخ از پنل جزئیات و گردش استفاده کنید.";
+  if (status === "RESPONDED" && isCurrentUserSender(item, canEdit)) return "برای بستن یا برگشت، از پنل جزئیات و گردش استفاده کنید.";
+  if (!isCurrentUserSender(item, canEdit)) return "ویرایش فرم فقط برای سازمان درخواست‌کننده فعال است.";
+  return `در وضعیت ${statusLabelFa(status)} ویرایش مستقیم فرم فعال نیست.`;
+}
+
+function applyFormAccessMode(moduleKey: string, tabKey: string, mode: FormAccessMode): void {
+  const key = keyOf(moduleKey, tabKey);
+  const form = getElement(`ci-form-wrap-${key}`);
+  if (form instanceof HTMLElement) form.dataset.ciAccessMode = mode;
+  const requestLocked = mode === "read-only";
+  requestFormFieldIds(key).forEach((id) => setControlLocked(id, requestLocked));
+  responseApprovalFormFieldIds(key).forEach((id) => {
+    setControlLocked(id, true);
+    setFieldVisibleForControl(id, false);
+  });
+  setControlLocked(`ci-form-status-${key}`, true);
+  setControlLocked(`ci-form-sender-org-label-${key}`, true);
+  const saveButton = getElement(`ci-form-save-${key}`);
+  if (saveButton instanceof HTMLButtonElement) {
+    saveButton.hidden = mode === "read-only";
+    saveButton.disabled = mode === "read-only";
+  }
+}
+
 function currentUserOrganizationName(cache: Record<string, unknown>): string {
   const user = currentUserRecord();
   const organization = asRecord(user.organization);
@@ -549,6 +740,46 @@ function organizationOptionsHtml(
       })
     )
     .join("");
+}
+
+function approverOptionsHtml(
+  cache: Record<string, unknown>,
+  selectedValue: unknown = "",
+  placeholder = "گیرنده / تاییدکننده"
+): string {
+  const selected = String(selectedValue ?? "");
+  const seen = new Set<string>();
+  const rows = asArray(cache.approver_organizations)
+    .filter((row) => row.is_active !== false)
+    .filter((row) => {
+      const value = String(row.organization_id || row.approver_org_id || "");
+      if (!value || seen.has(value)) return false;
+      seen.add(value);
+      return true;
+    });
+  const options = rows.map((row) => {
+    const value = String(row.organization_id || row.approver_org_id || "");
+    const label = organizationLabel({ id: value, code: row.code, name: row.name, org_type: row.org_type });
+    const isSelected = value && value === selected ? " selected" : "";
+    return `<option value="${stateBridge.esc(value)}"${isSelected}>${stateBridge.esc(label)}</option>`;
+  });
+  if (selected && !seen.has(selected)) {
+    const fallbackName = text(findOrganizationName(cache, selected));
+    const fallbackLabel = fallbackName && fallbackName !== "-" ? fallbackName : `#${selected}`;
+    options.unshift(
+      `<option value="${stateBridge.esc(selected)}" selected>${stateBridge.esc(fallbackLabel)}</option>`
+    );
+  }
+  return [`<option value="">${stateBridge.esc(placeholder)}</option>`].concat(options).join("");
+}
+
+function defaultApproverOrgId(cache: Record<string, unknown>): string {
+  const first = asArray(cache.approver_organizations).find((row) => row.is_active !== false);
+  return first ? String(first.organization_id || first.approver_org_id || "") : "";
+}
+
+function approverPlaceholder(cache: Record<string, unknown>): string {
+  return cache.approval_routes_missing ? "مسیر تایید RFI/NCR تعریف نشده" : "گیرنده / تاییدکننده";
 }
 
 function setSenderOrganizationFields(moduleKey: string, tabKey: string, organizationId?: unknown, organizationName?: unknown): void {
@@ -621,7 +852,7 @@ function rfiExcelRow(item: Record<string, unknown>, cache: Record<string, unknow
     "-",
     "-",
     "-",
-    textOrDash(item.recipient_org_name),
+    textOrDash(item.audience_org_name || item.recipient_org_name),
     findDisciplineLabel(cache, item.discipline_code),
     textOrDash(drawingRefs[0]),
     "-",
@@ -707,10 +938,12 @@ function buildRfiPrintHtml(item: Record<string, unknown>, cache: Record<string, 
   const projectName = findProjectName(cache, item.project_code);
   const disciplineLabel = findDisciplineLabel(cache, item.discipline_code);
   const companyName = findOrganizationName(cache, item.organization_id);
+  const audienceOrgName = textOrDash(item.audience_org_name || item.recipient_org_name);
+  const recipientOrgName = textOrDash(item.recipient_org_name);
   const issueDate = formatShamsiDate(item.created_at);
   const answeredDate = formatShamsiDate(rfi.answered_at);
   const printTime = formatShamsiDate(new Date());
-  const statusLabel = String(item.status_code || "DRAFT");
+  const statusLabel = statusLabelFa(item.status_code || "DRAFT");
 
   return `
 <!doctype html>
@@ -1015,7 +1248,7 @@ function buildRfiPrintHtml(item: Record<string, unknown>, cache: Record<string, 
         </td>
         <td style="width:20%;">
           <span class="cell-label">مخاطب:</span>
-          <span class="cell-value block">${escHtml(textOrDash(item.recipient_org_name))}</span>
+          <span class="cell-value block">${escHtml(audienceOrgName)}</span>
         </td>
         <td style="width:20%;">
           <span class="cell-label">پیوست:</span>
@@ -1122,7 +1355,7 @@ function buildRfiPrintHtml(item: Record<string, unknown>, cache: Record<string, 
         <div class="signature-card">
           <div class="logo-stamp-placeholder">لوگو</div>
           <h4>2. پاسخ‌دهنده</h4>
-          <div class="name">${escHtml(textOrDash(item.recipient_org_name))}</div>
+          <div class="name">${escHtml(recipientOrgName)}</div>
           <div class="date">تاریخ: ${escHtml(answeredDate)}</div>
           <div class="line">مهر / امضا</div>
         </div>
@@ -1156,11 +1389,13 @@ function buildNcrPrintHtml(item: Record<string, unknown>, cache: Record<string, 
   const projectName = findProjectName(cache, item.project_code);
   const disciplineLabel = findDisciplineLabel(cache, item.discipline_code);
   const ownerOrgName = textOrDash(item.sender_org_name || findOrganizationName(cache, item.organization_id));
+  const audienceOrgName = textOrDash(item.audience_org_name || item.recipient_org_name);
   const recipientOrgName = textOrDash(item.recipient_org_name);
   const issueDate = formatShamsiDate(item.created_at);
   const verifiedDate = formatShamsiDate(ncr.verified_at);
   const printTime = formatShamsiDate(new Date());
-  const statusLabel = String(item.status_code || "ISSUED");
+  const statusCode = upper(item.status_code || "DRAFT");
+  const statusLabel = statusLabelFa(statusCode);
 
   return `
 <!doctype html>
@@ -1338,7 +1573,7 @@ function buildNcrPrintHtml(item: Record<string, unknown>, cache: Record<string, 
       </tr>
       <tr>
         <td><span class="label">صادرکننده:</span><span class="value">${escHtml(ownerOrgName)}</span></td>
-        <td><span class="label">گیرنده:</span><span class="value">${escHtml(recipientOrgName)}</span></td>
+        <td><span class="label">مخاطب:</span><span class="value">${escHtml(audienceOrgName)}</span></td>
         <td><span class="label">نوع NCR:</span><span class="value">${escHtml(textOrDash(ncr.kind || "NCR"))}</span></td>
         <td><span class="label">شدت:</span><span class="value">${escHtml(textOrDash(ncr.severity || "-"))}</span></td>
       </tr>
@@ -1352,9 +1587,9 @@ function buildNcrPrintHtml(item: Record<string, unknown>, cache: Record<string, 
     <div class="choice-strip">
       <span class="choice"><span class="box ${upper(ncr.severity) === "MINOR" ? "checked" : ""}"></span>MINOR</span>
       <span class="choice"><span class="box ${upper(ncr.severity) === "MAJOR" ? "checked" : ""}"></span>MAJOR</span>
-      <span class="choice"><span class="box ${upper(statusLabel) === "ISSUED" ? "checked" : ""}"></span>صادر شده</span>
-      <span class="choice"><span class="box ${upper(statusLabel) === "CONTRACTOR_REPLY" ? "checked" : ""}"></span>پاسخ پیمانکار</span>
-      <span class="choice"><span class="box ${["VERIFIED", "CLOSED"].includes(upper(statusLabel)) ? "checked" : ""}"></span>تایید/بسته</span>
+      <span class="choice"><span class="box ${statusCode === "SUBMITTED" ? "checked" : ""}"></span>ارسال‌شده</span>
+      <span class="choice"><span class="box ${statusCode === "RESPONDED" ? "checked" : ""}"></span>پاسخ‌داده‌شده</span>
+      <span class="choice"><span class="box ${statusCode === "CLOSED" ? "checked" : ""}"></span>بسته‌شده</span>
     </div>
 
     <section class="section">
@@ -1563,7 +1798,8 @@ function buildBoardCard(moduleKey: string, tabKey: string, cache: Record<string,
   const disciplineHtml = [`<option value="">همه دیسیپلین‌ها</option>`]
     .concat(disciplines.map((row) => `<option value="${stateBridge.esc(row.code || row.discipline_code || "")}">${stateBridge.esc(row.code || row.discipline_code || "")}</option>`))
     .join("");
-  const recipientOrgHtml = organizationOptionsHtml(cache, "", "گیرنده");
+  const audienceOrgHtml = organizationOptionsHtml(cache, "", "مخاطب");
+  const recipientOrgHtml = approverOptionsHtml(cache, "", approverPlaceholder(cache));
   const quickTypeLabels: Record<string, string> = { RFI: "RFI", NCR: "NCR" };
   const quickTypes = Array.from(new Set(itemTypesForTab(moduleKey, tabKey).map((row) => upper(row)))).filter((row) => !!row);
   const quickTypeButtons = [{ value: "", label: "همه" }]
@@ -1662,14 +1898,19 @@ function buildBoardCard(moduleKey: string, tabKey: string, cache: Record<string,
                     </div>
                     <div class="module-crud-form-field">
                       <label>وضعیت</label>
-                      <select id="ci-form-status-${key}" class="module-crud-select"><option value="${stateBridge.esc(defaults.statusCode)}">${stateBridge.esc(defaults.statusCode)}</option></select>
+                      <select id="ci-form-status-${key}" class="module-crud-select" disabled><option value="${stateBridge.esc(defaults.statusCode)}">${stateBridge.esc(statusLabelFa(defaults.statusCode))}</option></select>
                     </div>
                     <div class="module-crud-form-field" data-ci-field="organization_id">
                       <label>فرستنده (سازمان شما)</label>
                       <input id="ci-form-sender-org-label-${key}" class="module-crud-input" value="${stateBridge.esc(senderOrgName)}" readonly>
                     </div>
+                    <div class="module-crud-form-field" data-ci-field="audience_org_id">
+                      <label>مخاطب</label>
+                      <select id="ci-form-audience-org-${key}" class="module-crud-select">${audienceOrgHtml}</select>
+                      <div class="ci-field-error" hidden></div>
+                    </div>
                     <div class="module-crud-form-field" data-ci-field="recipient_org_id">
-                      <label>گیرنده</label>
+                      <label>گیرنده / تاییدکننده</label>
                       <select id="ci-form-recipient-org-${key}" class="module-crud-select">${recipientOrgHtml}</select>
                       <div class="ci-field-error" hidden></div>
                     </div>
@@ -1767,8 +2008,32 @@ async function ensureCatalog(deps: CommItemsUiDeps): Promise<boolean> {
   if (catalogCache) return true;
   const payload = await dataBridge.catalog({ fetch: deps.fetch });
   catalogCache = { ...(deps.cache || {}), ...payload };
-  transitionMap = workflowBridge.buildMap(asArray(catalogCache.workflow_transitions) as any);
   return true;
+}
+
+async function refreshApproverCatalogForForm(
+  moduleKey: string,
+  tabKey: string,
+  deps: CommItemsUiDeps,
+  preserveSelected = true
+): Promise<void> {
+  const key = keyOf(moduleKey, tabKey);
+  const organizationId = Number(valueOf(`ci-form-sender-org-${key}`) || 0) || currentUserOrganizationId();
+  const projectCode = valueOf(`ci-form-project-${key}`);
+  const selectedValue = preserveSelected ? valueOf(`ci-form-recipient-org-${key}`) : "";
+  const payload = await dataBridge.catalog(
+    { fetch: deps.fetch },
+    {
+      organization_id: organizationId || undefined,
+      project_code: projectCode || undefined,
+    }
+  );
+  catalogCache = { ...(deps.cache || {}), ...(catalogCache || {}), ...payload };
+  const recipient = asSelect(getElement(`ci-form-recipient-org-${key}`));
+  if (!recipient) return;
+  const nextValue = selectedValue || defaultApproverOrgId(catalogCache || {});
+  recipient.innerHTML = approverOptionsHtml(catalogCache || {}, nextValue, approverPlaceholder(catalogCache || {}));
+  recipient.value = nextValue;
 }
 
 function statusOptionsForItemType(itemType: string): { value: string; label: string }[] {
@@ -1938,6 +2203,7 @@ function resetForm(moduleKey: string, tabKey: string): void {
     `ci-form-project-${key}`,
     `ci-form-discipline-${key}`,
     `ci-form-response-due-${key}`,
+    `ci-form-audience-org-${key}`,
     `ci-form-recipient-org-${key}`,
     `ci-form-contract-clause-${key}`,
     `ci-form-spec-clause-${key}`,
@@ -1966,6 +2232,7 @@ function resetForm(moduleKey: string, tabKey: string): void {
     `ci-form-tech-meeting-date-${key}`,
   ].forEach((id) => setValue(id, ""));
   setSenderOrganizationFields(moduleKey, tabKey);
+  setValue(`ci-form-recipient-org-${key}`, defaultApproverOrgId(catalogCache || {}));
   setValue(`ci-form-priority-${key}`, "NORMAL");
   setValue(`ci-form-status-${key}`, defaults.statusCode);
   setValue(`ci-form-tech-subtype-${key}`, valueOf(`ci-form-tech-subtype-default-${key}`) || defaults.techSubtypeCode);
@@ -1976,6 +2243,7 @@ function resetForm(moduleKey: string, tabKey: string): void {
   clearFormErrors(moduleKey, tabKey);
   markDrawerDirty(moduleKey, tabKey, false);
   applyTypeVisibility(moduleKey, tabKey);
+  applyFormAccessMode(moduleKey, tabKey, "create");
   applySectionState(moduleKey, tabKey);
   ensureShamsiInputsForBoard(moduleKey, tabKey);
 }
@@ -1986,6 +2254,9 @@ function openForm(moduleKey: string, tabKey: string): void {
   openDrawer(moduleKey, tabKey);
   markDrawerDirty(moduleKey, tabKey, false);
   applyTypeVisibility(moduleKey, tabKey);
+  if (Number(valueOf(`ci-form-id-${keyOf(moduleKey, tabKey)}`) || 0) <= 0) {
+    applyFormAccessMode(moduleKey, tabKey, "create");
+  }
   applySectionState(moduleKey, tabKey);
   clearFormErrors(moduleKey, tabKey);
   ensureShamsiInputsForBoard(moduleKey, tabKey);
@@ -1996,7 +2267,7 @@ function closeForm(moduleKey: string, tabKey: string): void {
   resetForm(moduleKey, tabKey);
 }
 
-function fillFormWithItem(moduleKey: string, tabKey: string, item: Record<string, unknown>): void {
+function fillFormWithItem(moduleKey: string, tabKey: string, item: Record<string, unknown>, canEdit = true): void {
   const key = keyOf(moduleKey, tabKey);
   const itemType = upper(item.item_type || itemTypeForTab(moduleKey, tabKey));
   selectedItemTypeByKey[key] = itemType;
@@ -2011,6 +2282,7 @@ function fillFormWithItem(moduleKey: string, tabKey: string, item: Record<string
   setValue(`ci-form-status-${key}`, item.status_code || "");
   setValue(`ci-form-response-due-${key}`, String(item.response_due_date || "").slice(0, 10));
   setSenderOrganizationFields(moduleKey, tabKey, item.organization_id, item.sender_org_name);
+  setValue(`ci-form-audience-org-${key}`, item.audience_org_id || "");
   setValue(`ci-form-recipient-org-${key}`, item.recipient_org_id || "");
   setValue(`ci-form-contract-clause-${key}`, item.contract_clause_ref || "");
   setValue(`ci-form-spec-clause-${key}`, item.spec_clause_ref || "");
@@ -2047,6 +2319,7 @@ function fillFormWithItem(moduleKey: string, tabKey: string, item: Record<string
   populateStatusOptions(moduleKey, tabKey, itemType);
   setValue(`ci-form-status-${key}`, item.status_code || "");
   openForm(moduleKey, tabKey);
+  applyFormAccessMode(moduleKey, tabKey, formAccessModeForItem(item, canEdit));
   markDrawerDirty(moduleKey, tabKey, false);
   applySectionState(moduleKey, tabKey);
   ensureShamsiInputsForBoard(moduleKey, tabKey);
@@ -2066,6 +2339,7 @@ function buildFormInput(moduleKey: string, tabKey: string): Record<string, unkno
     priority: valueOf(`ci-form-priority-${key}`),
     responseDueDate: valueOf(`ci-form-response-due-${key}`),
     organizationId: valueOf(`ci-form-sender-org-${key}`),
+    audienceOrgId: valueOf(`ci-form-audience-org-${key}`),
     recipientOrgId: valueOf(`ci-form-recipient-org-${key}`),
     contractClauseRef: valueOf(`ci-form-contract-clause-${key}`),
     specClauseRef: valueOf(`ci-form-spec-clause-${key}`),
@@ -2141,9 +2415,9 @@ function detailTabHtml(key: string): string {
   return `
     <div class="ci-detail-tabs edms-tabs">
       <button type="button" class="edms-tab-btn active" data-ci-action="detail-tab" data-ci-detail-tab="summary" data-ci-key="${key}">خلاصه</button>
-      <button type="button" class="edms-tab-btn" data-ci-action="detail-tab" data-ci-detail-tab="timeline" data-ci-key="${key}">گردش</button>
-      <button type="button" class="edms-tab-btn" data-ci-action="detail-tab" data-ci-detail-tab="comments" data-ci-key="${key}">کامنت‌ها</button>
+      <button type="button" class="edms-tab-btn" data-ci-action="detail-tab" data-ci-detail-tab="timeline" data-ci-key="${key}">گردش / اقدام</button>
       <button type="button" class="edms-tab-btn" data-ci-action="detail-tab" data-ci-detail-tab="attachments" data-ci-key="${key}">پیوست‌ها</button>
+      <button type="button" class="edms-tab-btn" data-ci-action="detail-tab" data-ci-detail-tab="comments" data-ci-key="${key}">کامنت‌ها</button>
       <button type="button" class="edms-tab-btn" data-ci-action="detail-tab" data-ci-detail-tab="relations" data-ci-key="${key}">روابط</button>
     </div>
     <div id="ci-detail-summary-${key}" class="ci-detail-panel"></div>
@@ -2172,6 +2446,12 @@ function detailValue(value: unknown): string {
   return escHtml(textOrDash(value));
 }
 
+function hasDetailValue(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some((row) => hasDetailValue(row));
+  const raw = text(value);
+  return Boolean(raw && raw !== "-");
+}
+
 function detailMetaCard(label: string, value: unknown, tone = "neutral"): string {
   return `
     <div class="ci-detail-stat ci-detail-stat-${tone}">
@@ -2182,6 +2462,7 @@ function detailMetaCard(label: string, value: unknown, tone = "neutral"): string
 }
 
 function detailInfoItem(label: string, value: unknown): string {
+  if (!hasDetailValue(value)) return "";
   return `
     <div class="ci-detail-info-item">
       <span class="ci-detail-info-label">${stateBridge.esc(label)}</span>
@@ -2190,14 +2471,59 @@ function detailInfoItem(label: string, value: unknown): string {
   `;
 }
 
-function detailNarrativeSection(title: string, body: unknown, emphasis = false): string {
+function detailInfoGridHtml(items: Array<[string, unknown]>): string {
+  const body = items.map(([label, value]) => detailInfoItem(label, value)).filter(Boolean).join("");
+  return body || `<div class="ci-detail-empty-note">اطلاعات تکمیلی ثبت نشده است.</div>`;
+}
+
+function detailNarrativeSection(title: string, body: unknown, emphasis = false, emptyText = "هنوز ثبت نشده است."): string {
+  const hasValue = hasDetailValue(body);
   return `
-    <section class="ci-detail-section${emphasis ? " is-emphasis" : ""}">
+    <section class="ci-detail-section${emphasis ? " is-emphasis" : ""}${hasValue ? "" : " is-empty"}">
       <div class="ci-detail-section-head">
         <h4>${stateBridge.esc(title)}</h4>
       </div>
-      <div class="ci-detail-section-body">${detailValue(body)}</div>
+      <div class="ci-detail-section-body">${hasValue ? detailValue(body) : `<span class="ci-detail-empty-text">${stateBridge.esc(emptyText)}</span>`}</div>
     </section>
+  `;
+}
+
+function detailUploadLabel(itemType: string, scope: string): string {
+  if (scope === "REFERENCE") {
+    return itemType === "NCR" ? "شواهد عدم انطباق" : "پیوست سوال / ارجاع";
+  }
+  if (scope === "RESPONSE") {
+    return itemType === "NCR" ? "پیوست پاسخ / اصلاح" : "پیوست پاسخ";
+  }
+  return "پیوست";
+}
+
+function detailUploadHint(itemType: string, scope: string): string {
+  if (scope === "REFERENCE") {
+    return itemType === "NCR" ? "عکس، گزارش یا مدرک اثبات عدم انطباق" : "نقشه، نامه یا مدرک مبنای سوال";
+  }
+  return itemType === "NCR" ? "مدارک اصلاح، پاسخ یا تایید" : "مدرک یا فایل پاسخ مشاور";
+}
+
+function detailUploadCard(key: string, itemType: string, scope: string, canEdit: boolean): string {
+  const slot = attachmentSlotFor(itemType, scope);
+  const disabled = canEdit ? "" : " is-disabled";
+  return `
+    <div class="ci-detail-upload-card">
+      <div class="ci-detail-inline-head">
+        <strong>${stateBridge.esc(detailUploadLabel(itemType, scope))}</strong>
+        <span>${stateBridge.esc(slot)}</span>
+      </div>
+      <div class="ci-detail-upload-hint">${stateBridge.esc(detailUploadHint(itemType, scope))}</div>
+      <input id="ci-detail-file-${scope}-${key}" type="file" class="ci-detail-file-input" ${canEdit ? "" : "disabled"}>
+      <label class="ci-detail-file-picker${disabled}" for="ci-detail-file-${scope}-${key}">
+        <span class="material-icons-round">attach_file</span>
+        <span>انتخاب فایل</span>
+      </label>
+      <div id="ci-detail-file-name-${scope}-${key}" class="ci-detail-file-name">فایلی انتخاب نشده</div>
+      <input id="ci-detail-file-note-${scope}-${key}" class="module-crud-input" placeholder="یادداشت فایل" ${canEdit ? "" : "disabled"}>
+      ${canEdit ? `<button type="button" class="btn btn-secondary" data-ci-action="upload-attachment" data-ci-scope="${scope}">آپلود</button>` : ""}
+    </div>
   `;
 }
 
@@ -2208,16 +2534,16 @@ function buildSpecificDetailSections(item: Record<string, unknown>, itemType: st
   if (itemType === "RFI") {
     return [
       detailNarrativeSection("شرح موضوع و سوال فنی", rfi.question_text || item.short_description, true),
-      detailNarrativeSection("پیشنهاد / راهکار درخواست‌کننده", rfi.proposed_solution),
-      detailNarrativeSection("پاسخ و نتیجه بررسی", rfi.answer_text),
+      detailNarrativeSection("پیشنهاد / راهکار درخواست‌کننده", rfi.proposed_solution, false, "پیشنهادی ثبت نشده است."),
+      detailNarrativeSection("پاسخ و نتیجه بررسی", rfi.answer_text, false, "هنوز پاسخی ثبت نشده است."),
     ].join("");
   }
   if (itemType === "NCR") {
     return [
       detailNarrativeSection("شرح عدم انطباق", ncr.nonconformance_text || item.short_description, true),
-      detailNarrativeSection("اقدام فوری", ncr.containment_action),
-      detailNarrativeSection("روش اصلاح", ncr.rectification_method),
-      detailNarrativeSection("یادداشت تایید", ncr.verification_note),
+      detailNarrativeSection("اقدام فوری", ncr.containment_action, false, "اقدام فوری ثبت نشده است."),
+      detailNarrativeSection("روش اصلاح", ncr.rectification_method, false, "هنوز روش اصلاح یا پاسخ ثبت نشده است."),
+      detailNarrativeSection("یادداشت تایید", ncr.verification_note, false, "یادداشت تایید ثبت نشده است."),
     ].join("");
   }
   return [
@@ -2231,10 +2557,6 @@ function renderSummaryTab(moduleKey: string, tabKey: string, item: Record<string
   const key = keyOf(moduleKey, tabKey);
   const host = getElement(`ci-detail-summary-${key}`);
   if (!(host instanceof HTMLElement)) return;
-  const transitions = workflowBridge.nextStatuses(item.item_type, item.status_code, transitionMap as any) || [];
-  const transitionOptions = transitions.length
-    ? transitions.map((r: Record<string, unknown>) => `<option value="${stateBridge.esc(r.to_status_code || "")}">${stateBridge.esc(r.to_status_code || "")}</option>`).join("")
-    : '<option value="">انتقالی در دسترس نیست</option>';
   const relationTypeOptions = asArray(catalogCache?.relation_types).length
     ? asArray(catalogCache?.relation_types).map((x) => `<option value="${stateBridge.esc(x)}">${stateBridge.esc(x)}</option>`).join("")
     : '<option value="">رابطه‌ای تعریف نشده</option>';
@@ -2246,6 +2568,7 @@ function renderSummaryTab(moduleKey: string, tabKey: string, item: Record<string
   const projectName = findProjectName(catalogCache || {}, item.project_code);
   const disciplineName = findDisciplineLabel(catalogCache || {}, item.discipline_code);
   const ownerOrgName = textOrDash(item.sender_org_name || findOrganizationName(catalogCache || {}, item.organization_id));
+  const audienceOrgName = textOrDash(item.audience_org_name || item.recipient_org_name);
   const recipientOrgName = textOrDash(item.recipient_org_name);
   const createdAt = formatShamsiDate(item.created_at);
   const dueDate = formatShamsiDate(item.response_due_date);
@@ -2261,36 +2584,31 @@ function renderSummaryTab(moduleKey: string, tabKey: string, item: Record<string
     text(item.reference_no),
   ].filter(Boolean).join(" | ");
 
-  const uploads = ["REFERENCE", "RESPONSE", "GENERAL"]
-    .map((scope) => {
-      const slot = attachmentSlotFor(itemType, scope);
-      return `
-        <div class="ci-detail-inline-card">
-          <div class="ci-detail-inline-head">
-            <strong>${stateBridge.esc(scope === "REFERENCE" ? "پیوست ارجاع" : scope === "RESPONSE" ? "پیوست پاسخ" : "پیوست عمومی")}</strong>
-            <span>${stateBridge.esc(slot)}</span>
-          </div>
-          <input id="ci-detail-file-${scope}-${key}" type="file" class="module-crud-input" ${canEdit ? "" : "disabled"}>
-          <input id="ci-detail-file-note-${scope}-${key}" class="module-crud-input" placeholder="یادداشت فایل" ${canEdit ? "" : "disabled"}>
-          ${canEdit ? `<button type="button" class="btn btn-secondary" data-ci-action="upload-attachment" data-ci-scope="${scope}">آپلود</button>` : ""}
-        </div>
-      `;
-    })
+  const uploads = ["REFERENCE", "RESPONSE"]
+    .map((scope) => detailUploadCard(key, itemType, scope, canEdit))
     .join("");
+  const extraInfo = detailInfoGridHtml([
+    ["شماره مرجع", item.reference_no || item.related_item_no],
+    ["Clause قرارداد", item.contract_clause_ref],
+    ["Clause Spec", item.spec_clause_ref],
+    ["WBS / Activity", [text(item.wbs_code), text(item.activity_code)].filter(Boolean).join(" / ")],
+    ["تاریخ پاسخ / تایید", answeredAt],
+    ["ارجاعات", references],
+  ]);
 
   host.innerHTML = `
     <div class="ci-detail-shell">
-      <section class="ci-detail-hero">
+      <section class="ci-detail-hero ci-detail-hero-compact">
         <div class="ci-detail-hero-main">
-          <div class="ci-detail-kicker">${stateBridge.esc(itemType)} / ${stateBridge.esc(moduleKey)} / ${stateBridge.esc(tabKey)}</div>
           <div class="ci-detail-hero-head">
             <div>
+              <div class="ci-detail-kicker">${stateBridge.esc(itemType)} / ${stateBridge.esc(moduleKey)} / ${stateBridge.esc(tabKey)}</div>
               <h3>${stateBridge.esc(textOrDash(item.item_no))}</h3>
               <p>${stateBridge.esc(title)}</p>
             </div>
             <div class="ci-detail-badges">
               <span class="module-crud-status is-${stateBridge.statusClass(item.item_type)}">${stateBridge.esc(itemType)}</span>
-              <span class="module-crud-status is-${stateBridge.statusClass(item.status_code)}">${stateBridge.esc(textOrDash(item.status_code))}</span>
+              <span class="module-crud-status is-${stateBridge.statusClass(item.status_code)}">${stateBridge.esc(statusLabelFa(item.status_code))}</span>
               <span class="module-crud-priority is-${normalize(item.priority || "normal")}">${stateBridge.esc(textOrDash(item.priority))}</span>
             </div>
           </div>
@@ -2302,59 +2620,61 @@ function renderSummaryTab(moduleKey: string, tabKey: string, item: Record<string
             ${detailMetaCard("سن آیتم", aging > 0 ? `${aging} روز` : "-", aging > 0 ? "warn" : "neutral")}
           </div>
         </div>
-        <div class="ci-detail-hero-side">
-          <div class="ci-detail-side-block">
-            <div class="ci-detail-side-label">صادرکننده</div>
-            <div class="ci-detail-side-value">${stateBridge.esc(textOrDash(item.created_by_name))}</div>
-          </div>
-          <div class="ci-detail-side-block">
-            <div class="ci-detail-side-label">سازمان / واحد</div>
-            <div class="ci-detail-side-value">${stateBridge.esc(ownerOrgName)}</div>
-          </div>
-          <div class="ci-detail-side-block">
-            <div class="ci-detail-side-label">مخاطب</div>
-            <div class="ci-detail-side-value">${stateBridge.esc(recipientOrgName)}</div>
-          </div>
-          <div class="ci-detail-side-block">
-            <div class="ci-detail-side-label">تاریخ ثبت</div>
-            <div class="ci-detail-side-value">${stateBridge.esc(createdAt)}</div>
-          </div>
-          ${["RFI", "NCR"].includes(itemType) ? `<button type="button" class="btn btn-secondary ci-detail-print-btn" data-ci-action="print-rfi-form"><span class="material-icons-round">preview</span> پیش‌نمایش چاپ ${stateBridge.esc(itemType)}</button>` : ""}
-        </div>
       </section>
 
       <div class="ci-detail-grid">
         <div class="ci-detail-main">
-          <section class="ci-detail-section">
-            <div class="ci-detail-section-head">
-              <h4>اطلاعات پایه</h4>
-            </div>
-            <div class="ci-detail-info-grid">
-              ${detailInfoItem("عنوان", title)}
-              ${detailInfoItem("شرح کوتاه", item.short_description)}
-              ${detailInfoItem("شماره مرجع", item.reference_no || item.related_item_no)}
-              ${detailInfoItem("Clause قرارداد", item.contract_clause_ref)}
-              ${detailInfoItem("Clause Spec", item.spec_clause_ref)}
-              ${detailInfoItem("WBS / Activity", [text(item.wbs_code), text(item.activity_code)].filter(Boolean).join(" / "))}
-              ${detailInfoItem("تاریخ پاسخ / تایید", answeredAt)}
-              ${detailInfoItem("ارجاعات", references || "-")}
-            </div>
-          </section>
-
           <div class="ci-detail-narratives">
             ${buildSpecificDetailSections(item, itemType)}
           </div>
+
+          <section class="ci-detail-section">
+            <div class="ci-detail-section-head">
+              <h4>اطلاعات تکمیلی</h4>
+            </div>
+            <div class="ci-detail-info-grid">
+              ${extraInfo}
+            </div>
+          </section>
         </div>
 
         <aside class="ci-detail-sidebar">
           <section class="ci-detail-section ci-detail-action-card">
             <div class="ci-detail-section-head">
+              <h4>طرفین و ثبت</h4>
+            </div>
+            <div class="ci-detail-party-list">
+              <div class="ci-detail-side-block">
+                <div class="ci-detail-side-label">صادرکننده</div>
+                <div class="ci-detail-side-value">${stateBridge.esc(textOrDash(item.created_by_name))}</div>
+              </div>
+              <div class="ci-detail-side-block">
+                <div class="ci-detail-side-label">سازمان / واحد</div>
+                <div class="ci-detail-side-value">${stateBridge.esc(ownerOrgName)}</div>
+              </div>
+              <div class="ci-detail-side-block">
+                <div class="ci-detail-side-label">مخاطب</div>
+                <div class="ci-detail-side-value">${stateBridge.esc(audienceOrgName)}</div>
+              </div>
+              <div class="ci-detail-side-block">
+                <div class="ci-detail-side-label">گیرنده / تاییدکننده</div>
+                <div class="ci-detail-side-value">${stateBridge.esc(recipientOrgName)}</div>
+              </div>
+              <div class="ci-detail-side-block">
+                <div class="ci-detail-side-label">تاریخ ثبت</div>
+                <div class="ci-detail-side-value">${stateBridge.esc(createdAt)}</div>
+              </div>
+              ${["RFI", "NCR"].includes(itemType) ? `<button type="button" class="btn btn-secondary ci-detail-print-btn" data-ci-action="print-rfi-form"><span class="material-icons-round">preview</span> پیش‌نمایش چاپ ${stateBridge.esc(itemType)}</button>` : ""}
+            </div>
+          </section>
+
+          <section class="ci-detail-section ci-detail-action-card">
+            <div class="ci-detail-section-head">
               <h4>تغییر وضعیت</h4>
             </div>
             <div class="ci-detail-action-stack">
-              <select id="ci-detail-transition-status-${key}" class="module-crud-select">${transitionOptions}</select>
-              <input id="ci-detail-transition-note-${key}" class="module-crud-input" placeholder="یادداشت تغییر وضعیت">
-              ${canEdit ? '<button type="button" class="btn btn-primary" data-ci-action="transition-item">اعمال وضعیت</button>' : ""}
+              <input id="ci-detail-transition-note-${key}" class="module-crud-input" placeholder="یادداشت تغییر وضعیت / برگشت">
+              ${workflowActionsHtml(key, item, itemType, canEdit)}
             </div>
           </section>
 
@@ -2387,7 +2707,7 @@ function renderSummaryTab(moduleKey: string, tabKey: string, item: Record<string
               ${canEdit ? '<button type="button" class="btn btn-secondary" data-ci-action="add-relation">افزودن رابطه</button>' : ""}
             </div>
           </section>
-        </div>
+        </aside>
       </div>
     </div>
   `;
@@ -2429,11 +2749,11 @@ async function openDetail(moduleKey: string, tabKey: string, itemId: number, dep
 async function openQuickTransition(moduleKey: string, tabKey: string, itemId: number, deps: CommItemsUiDeps): Promise<void> {
   await openDetail(moduleKey, tabKey, itemId, deps);
   const key = keyOf(moduleKey, tabKey);
-  const statusSelect = asSelect(getElement(`ci-detail-transition-status-${key}`));
-  if (statusSelect) {
-    statusSelect.focus();
+  const noteInput = getElement(`ci-detail-transition-note-${key}`);
+  if (noteInput instanceof HTMLElement) {
+    noteInput.focus();
     try {
-      statusSelect.scrollIntoView({ behavior: "smooth", block: "center" });
+      noteInput.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch {
       // no-op
     }
@@ -2453,13 +2773,17 @@ function switchDetailTab(key: string, tab: string): void {
 
 async function saveForm(moduleKey: string, tabKey: string, deps: CommItemsUiDeps): Promise<void> {
   const key = keyOf(moduleKey, tabKey);
+  const form = getElement(`ci-form-wrap-${key}`);
+  if (form instanceof HTMLElement && form.dataset.ciAccessMode === "read-only") {
+    deps.showToast("این آیتم فقط قابل مشاهده است.", "error");
+    return;
+  }
   const itemId = Number(valueOf(`ci-form-id-${key}`) || 0);
   const formInput = buildFormInput(moduleKey, tabKey);
   const createAsNcrMode = itemId <= 0 && effectiveFormItemType(moduleKey, tabKey) === "NCR";
   if (createAsNcrMode) {
     formInput.itemType = "NCR";
-    const ncrStatus = upper(formInput.statusCode);
-    formInput.statusCode = ncrStatus && ncrStatus !== "DRAFT" ? ncrStatus : "ISSUED";
+    formInput.statusCode = "DRAFT";
     if (!text(formInput.ncrKind)) formInput.ncrKind = "NCR";
     if (!text(formInput.ncrSeverity)) formInput.ncrSeverity = "MINOR";
     if (!text(formInput.ncrNonconformanceText)) {
@@ -2484,7 +2808,7 @@ async function saveForm(moduleKey: string, tabKey: string, deps: CommItemsUiDeps
   clearFormErrors(moduleKey, tabKey);
   try {
     if (itemId > 0) {
-      const updatePayload = formBridge.buildUpdatePayload(createPayload as any);
+      const updatePayload = formBridge.buildUpdatePayload(formInput as any);
       delete updatePayload.status_code;
       await dataBridge.update(itemId, updatePayload, { fetch: deps.fetch });
       deps.showToast("Item updated", "success");
@@ -2526,28 +2850,84 @@ async function openEdit(moduleKey: string, tabKey: string, itemId: number, deps:
     return;
   }
   const body = await dataBridge.get(itemId, { fetch: deps.fetch });
-  fillFormWithItem(moduleKey, tabKey, asRecord(body.data));
+  const item = asRecord(body.data);
+  if (!isRequestEditableItem(item, deps.canEdit())) {
+    deps.showToast(nonEditableItemMessage(item, deps.canEdit()), "error");
+    await openDetail(moduleKey, tabKey, itemId, deps);
+    return;
+  }
+  fillFormWithItem(moduleKey, tabKey, item, deps.canEdit());
+  try {
+    await refreshApproverCatalogForForm(moduleKey, tabKey, deps, true);
+  } catch (error) {
+    deps.showToast(error instanceof Error ? error.message : "بارگذاری تاییدکننده‌ها انجام نشد.", "error");
+  }
 }
-async function doTransition(moduleKey: string, tabKey: string, deps: CommItemsUiDeps): Promise<void> {
+async function doTransition(moduleKey: string, tabKey: string, deps: CommItemsUiDeps, explicitToStatus?: string): Promise<void> {
   const key = keyOf(moduleKey, tabKey);
   const itemId = Number(selectedItemByKey[key] || 0);
   if (!itemId) {
     deps.showToast("No item selected", "error");
     return;
   }
-  const toStatus = valueOf(`ci-detail-transition-status-${key}`);
+  const toStatus = upper(explicitToStatus);
   if (!toStatus) {
     deps.showToast("Target status is required", "error");
     return;
   }
   const note = valueOf(`ci-detail-transition-note-${key}`);
+  if (toStatus === "RETURNED" && !note) {
+    deps.showToast("برای برگشت، یادداشت الزامی است.", "error");
+    return;
+  }
   try {
-    await dataBridge.transition(itemId, { to_status_code: upper(toStatus), note: note || null }, { fetch: deps.fetch });
+    await dataBridge.transition(itemId, { to_status_code: toStatus, note: note || null }, { fetch: deps.fetch });
     deps.showToast("Transition applied", "success");
     await loadTab(moduleKey, tabKey, deps, true);
     await openDetail(moduleKey, tabKey, itemId, deps);
   } catch (error) {
     deps.showToast(error instanceof Error ? error.message : "Transition failed", "error");
+  }
+}
+
+async function respondItem(moduleKey: string, tabKey: string, deps: CommItemsUiDeps): Promise<void> {
+  const key = keyOf(moduleKey, tabKey);
+  const itemId = Number(selectedItemByKey[key] || 0);
+  const itemType = upper(selectedItemTypeByKey[key] || itemTypeForTab(moduleKey, tabKey));
+  if (!itemId) {
+    deps.showToast("No item selected", "error");
+    return;
+  }
+
+  const note = valueOf(`ci-detail-transition-note-${key}`);
+  const payload: Record<string, unknown> = { note: note || null };
+  if (itemType === "RFI") {
+    const answerText = valueOf(`ci-detail-rfi-answer-${key}`);
+    if (!answerText) {
+      deps.showToast("متن پاسخ الزامی است.", "error");
+      return;
+    }
+    payload.answer_text = answerText;
+    payload.answered_at = formBridge.toIsoDate(valueOf(`ci-detail-rfi-answered-at-${key}`));
+  } else if (itemType === "NCR") {
+    const rectification = valueOf(`ci-detail-ncr-rectification-${key}`);
+    if (!rectification) {
+      deps.showToast("روش اصلاح / پاسخ الزامی است.", "error");
+      return;
+    }
+    payload.rectification_method = rectification;
+  } else {
+    deps.showToast("Response action is available only for RFI/NCR.", "error");
+    return;
+  }
+
+  try {
+    await dataBridge.respond(itemId, payload, { fetch: deps.fetch });
+    deps.showToast("پاسخ ثبت شد.", "success");
+    await loadTab(moduleKey, tabKey, deps, true);
+    await openDetail(moduleKey, tabKey, itemId, deps);
+  } catch (error) {
+    deps.showToast(error instanceof Error ? error.message : "Response failed", "error");
   }
 }
 
@@ -2590,8 +2970,11 @@ async function uploadAttachment(moduleKey: string, tabKey: string, scopeCode: st
   if (note) formData.append("note", note);
   try {
     await dataBridge.uploadAttachment(itemId, formData, { fetch: deps.fetch });
+    deps.showToast("Attachment uploaded", "success");
     if (fileInput) fileInput.value = "";
     setValue(`ci-detail-file-note-${scope}-${key}`, "");
+    const fileName = getElement(`ci-detail-file-name-${scope}-${key}`);
+    if (fileName instanceof HTMLElement) fileName.textContent = "فایلی انتخاب نشده";
     await loadDetailData(moduleKey, tabKey, itemId, deps);
   } catch (error) {
     deps.showToast(error instanceof Error ? error.message : "Upload failed", "error");
@@ -2837,6 +3220,7 @@ function bindActions(depsResolver: () => CommItemsUiDeps): void {
       return;
     }
     if (action === "set-rfi-mode" || action === "set-ncr-mode") {
+      if (isDetailMode(context.moduleKey, context.tabKey)) return;
       const toggle = asInput(getElement(`ci-form-rfi-as-ncr-${context.key}`));
       if (toggle) toggle.checked = action === "set-ncr-mode";
       applyTypeVisibility(context.moduleKey, context.tabKey);
@@ -2844,6 +3228,7 @@ function bindActions(depsResolver: () => CommItemsUiDeps): void {
       return;
     }
     if (action === "revert-rfi-mode") {
+      if (isDetailMode(context.moduleKey, context.tabKey)) return;
       const toggle = asInput(getElement(`ci-form-rfi-as-ncr-${context.key}`));
       if (toggle) toggle.checked = false;
       applyTypeVisibility(context.moduleKey, context.tabKey);
@@ -2858,7 +3243,16 @@ function bindActions(depsResolver: () => CommItemsUiDeps): void {
     }
     if (action === "refresh") return void (await loadTab(context.moduleKey, context.tabKey, deps, true));
     if (action === "export-rfi-excel") return void (await exportRfiExcel(context.moduleKey, context.tabKey, deps));
-    if (action === "open-form") { resetForm(context.moduleKey, context.tabKey); openForm(context.moduleKey, context.tabKey); return; }
+    if (action === "open-form") {
+      resetForm(context.moduleKey, context.tabKey);
+      openForm(context.moduleKey, context.tabKey);
+      try {
+        await refreshApproverCatalogForForm(context.moduleKey, context.tabKey, deps, false);
+      } catch (error) {
+        deps.showToast(error instanceof Error ? error.message : "بارگذاری تاییدکننده‌ها انجام نشد.", "error");
+      }
+      return;
+    }
     if (action === "close-form") { closeForm(context.moduleKey, context.tabKey); return; }
     if (action === "save-form") return void (await saveForm(context.moduleKey, context.tabKey, deps));
     if (action === "open-edit") { const id = Number(actionEl.dataset.ciId || 0); if (id > 0) await openEdit(context.moduleKey, context.tabKey, id, deps); return; }
@@ -2870,7 +3264,8 @@ function bindActions(depsResolver: () => CommItemsUiDeps): void {
       return;
     }
     if (action === "print-rfi-form") return void (await printRfiForm(context.moduleKey, context.tabKey, deps, Number(actionEl.dataset.ciId || 0)));
-    if (action === "transition-item") return void (await doTransition(context.moduleKey, context.tabKey, deps));
+    if (action === "transition-item") return void (await doTransition(context.moduleKey, context.tabKey, deps, String(actionEl.dataset.ciToStatus || "")));
+    if (action === "respond-item") return void (await respondItem(context.moduleKey, context.tabKey, deps));
     if (action === "add-comment") return void (await addComment(context.moduleKey, context.tabKey, deps));
     if (action === "upload-attachment") return void (await uploadAttachment(context.moduleKey, context.tabKey, String(actionEl.dataset.ciScope || "GENERAL"), deps));
     if (action === "delete-attachment") return void (await deleteAttachment(context.moduleKey, context.tabKey, Number(actionEl.dataset.ciAttachmentId || 0), deps));
@@ -2894,11 +3289,23 @@ function bindActions(depsResolver: () => CommItemsUiDeps): void {
     const context = contextFromElement(target);
     if (!context) return;
     const id = String((target as HTMLElement)?.id || "");
+    if (id.startsWith("ci-detail-file-") && target instanceof HTMLInputElement && target.type === "file") {
+      const label = getElement(id.replace("ci-detail-file-", "ci-detail-file-name-"));
+      if (label instanceof HTMLElement) label.textContent = target.files?.[0]?.name || "فایلی انتخاب نشده";
+      return;
+    }
     if (id.startsWith(`ci-form-`)) {
       if (id === `ci-form-rfi-as-ncr-${context.key}`) {
         applyTypeVisibility(context.moduleKey, context.tabKey);
       } else if (id === `ci-form-status-${context.key}`) {
         updateFormHeaderMeta(context.moduleKey, context.tabKey);
+      } else if (id === `ci-form-project-${context.key}`) {
+        const deps = depsResolver();
+        try {
+          await refreshApproverCatalogForForm(context.moduleKey, context.tabKey, deps, false);
+        } catch (error) {
+          deps.showToast(error instanceof Error ? error.message : "بارگذاری تاییدکننده‌ها انجام نشد.", "error");
+        }
       }
       const fieldKey = fieldKeyFromInputId(id, context.key);
       if (fieldKey) clearFieldError(context.moduleKey, context.tabKey, fieldKey);

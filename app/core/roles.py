@@ -42,9 +42,11 @@ COMMON_NAV_PERMISSIONS: List[str] = [
     "module_reports:read",
     "module_site_logs_contractor:read",
     "module_comm_items_contractor:read",
+    "module_material_requests_contractor:read",
     "module_permit_qc_contractor:read",
     "module_site_logs_consultant:read",
     "module_comm_items_consultant:read",
+    "module_material_requests_consultant:read",
     "module_work_instructions_consultant:read",
     "module_permit_qc_consultant:read",
 ]
@@ -69,6 +71,20 @@ SITE_LOGS_WRITE_PERMISSIONS: List[str] = [
     "site_logs:comment_create",
     "site_logs:attachment_upload",
     "site_logs:attachment_delete",
+]
+
+MATERIAL_REQUESTS_READ_PERMISSIONS: List[str] = [
+    "material_requests:read",
+]
+
+MATERIAL_REQUESTS_WRITE_PERMISSIONS: List[str] = [
+    "material_requests:create",
+    "material_requests:update",
+    "material_requests:submit",
+    "material_requests:review",
+    "material_requests:comment_create",
+    "material_requests:attachment_upload",
+    "material_requests:attachment_delete",
 ]
 
 PROJECT_CONTROL_READ_PERMISSIONS: List[str] = [
@@ -176,6 +192,8 @@ ROLE_PERMISSIONS: Dict[Role, List[str]] = {
         *WORKBOARD_PERMISSIONS,
         *SITE_LOGS_READ_PERMISSIONS,
         *SITE_LOGS_WRITE_PERMISSIONS,
+        *MATERIAL_REQUESTS_READ_PERMISSIONS,
+        *MATERIAL_REQUESTS_WRITE_PERMISSIONS,
         *PROJECT_CONTROL_READ_PERMISSIONS,
         *PROJECT_CONTROL_WRITE_PERMISSIONS,
         *COMM_ITEMS_READ_PERMISSIONS,
@@ -219,6 +237,8 @@ ROLE_PERMISSIONS: Dict[Role, List[str]] = {
         *WORKBOARD_PERMISSIONS,
         *SITE_LOGS_READ_PERMISSIONS,
         *SITE_LOGS_WRITE_PERMISSIONS,
+        *MATERIAL_REQUESTS_READ_PERMISSIONS,
+        *MATERIAL_REQUESTS_WRITE_PERMISSIONS,
         *PROJECT_CONTROL_READ_PERMISSIONS,
         *PROJECT_CONTROL_WRITE_PERMISSIONS,
         *COMM_ITEMS_READ_PERMISSIONS,
@@ -259,6 +279,8 @@ ROLE_PERMISSIONS: Dict[Role, List[str]] = {
         *WORKBOARD_PERMISSIONS,
         *SITE_LOGS_READ_PERMISSIONS,
         *SITE_LOGS_WRITE_PERMISSIONS,
+        *MATERIAL_REQUESTS_READ_PERMISSIONS,
+        *MATERIAL_REQUESTS_WRITE_PERMISSIONS,
         *PROJECT_CONTROL_READ_PERMISSIONS,
         *COMM_ITEMS_READ_PERMISSIONS,
         *COMM_ITEMS_WRITE_PERMISSIONS,
@@ -291,6 +313,8 @@ ROLE_PERMISSIONS: Dict[Role, List[str]] = {
         *WORKBOARD_PERMISSIONS,
         *SITE_LOGS_READ_PERMISSIONS,
         *SITE_LOGS_WRITE_PERMISSIONS,
+        *MATERIAL_REQUESTS_READ_PERMISSIONS,
+        *MATERIAL_REQUESTS_WRITE_PERMISSIONS,
         *PROJECT_CONTROL_READ_PERMISSIONS,
         *PROJECT_CONTROL_WRITE_PERMISSIONS,
         *COMM_ITEMS_READ_PERMISSIONS,
@@ -311,6 +335,7 @@ ROLE_PERMISSIONS: Dict[Role, List[str]] = {
         "workboard:read",
         "site_logs:read",
         "site_logs:report_read",
+        *MATERIAL_REQUESTS_READ_PERMISSIONS,
         *PROJECT_CONTROL_READ_PERMISSIONS,
         "comm_items:read",
         "comm_items:report_read",

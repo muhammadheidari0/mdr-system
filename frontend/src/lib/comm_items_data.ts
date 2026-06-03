@@ -14,6 +14,7 @@ export interface CommItemsListQuery {
   status_code?: string;
   priority?: string;
   recipient_org_id?: number;
+  audience_org_id?: number;
   assignee_user_id?: number;
   tech_subtype_code?: string;
   overdue_only?: boolean;
@@ -26,14 +27,20 @@ export interface CommItemsListQuery {
   attachment_type?: string;
 }
 
+export interface CommItemsCatalogQuery {
+  organization_id?: number;
+  project_code?: string;
+}
+
 export interface CommItemsDataBridge {
   requestJson(url: string, init: RequestInit | undefined, deps: CommItemsHttpDeps): Promise<unknown>;
-  catalog(deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
+  catalog(deps: CommItemsHttpDeps, query?: CommItemsCatalogQuery): Promise<Record<string, unknown>>;
   list(query: CommItemsListQuery, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   create(payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   update(itemId: number, payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   get(itemId: number, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   transition(itemId: number, payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
+  respond(itemId: number, payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   timeline(itemId: number, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   listComments(itemId: number, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   createComment(itemId: number, payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
@@ -100,8 +107,11 @@ async function requestJson(
   return parseJsonSafe(response);
 }
 
-async function catalog(deps: CommItemsHttpDeps): Promise<Record<string, unknown>> {
-  return asRecord(await requestJson("/api/v1/comm-items/catalog", undefined, deps));
+async function catalog(
+  deps: CommItemsHttpDeps,
+  query: CommItemsCatalogQuery = {}
+): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson(`/api/v1/comm-items/catalog${toQuery({ ...query })}`, undefined, deps));
 }
 
 async function list(query: CommItemsListQuery, deps: CommItemsHttpDeps): Promise<Record<string, unknown>> {
@@ -160,6 +170,25 @@ async function transition(
   return asRecord(
     await requestJson(
       `/api/v1/comm-items/${id}/transition`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
+}
+
+async function respond(
+  itemId: number,
+  payload: Record<string, unknown>,
+  deps: CommItemsHttpDeps
+): Promise<Record<string, unknown>> {
+  const id = Math.max(0, Number(itemId) || 0);
+  return asRecord(
+    await requestJson(
+      `/api/v1/comm-items/${id}/respond`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -316,6 +345,7 @@ export function createCommItemsDataBridge(): CommItemsDataBridge {
     update,
     get,
     transition,
+    respond,
     timeline,
     listComments,
     createComment,

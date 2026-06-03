@@ -28,11 +28,13 @@ REPORTS_MODULE_RULES: dict[str, tuple[str, ...]] = {
 CONTRACTOR_TAB_RULES: dict[str, tuple[str, ...]] = {
     "execution": ("module_site_logs_contractor:read", "site_logs:read"),
     "requests": ("module_comm_items_contractor:read", "comm_items:read"),
+    "material_requests": ("module_material_requests_contractor:read", "material_requests:read"),
     "permit_qc": ("module_permit_qc_contractor:read", "permit_qc:read"),
 }
 CONSULTANT_TAB_RULES: dict[str, tuple[str, ...]] = {
     "inspection": ("module_site_logs_consultant:read", "site_logs:read"),
     "defects": ("module_comm_items_consultant:read", "comm_items:read"),
+    "material_requests": ("module_material_requests_consultant:read", "material_requests:read"),
     "instructions": ("module_work_instructions_consultant:read", "work_instructions:read"),
     "control": ("module_site_logs_consultant:read", "project_control:view"),
     "permit_qc": ("module_permit_qc_consultant:read", "permit_qc:read"),
@@ -168,6 +170,7 @@ def default_permission_row_for_category(category: str, role: str) -> dict[str, b
         "hub_contractor:read",
         "module_site_logs_contractor:read",
         "module_comm_items_contractor:read",
+        "module_material_requests_contractor:read",
         "module_permit_qc_contractor:read",
         "module_settings_contractor:read",
     )
@@ -175,6 +178,7 @@ def default_permission_row_for_category(category: str, role: str) -> dict[str, b
         "hub_consultant:read",
         "module_site_logs_consultant:read",
         "module_comm_items_consultant:read",
+        "module_material_requests_consultant:read",
         "module_work_instructions_consultant:read",
         "module_permit_qc_consultant:read",
         "module_settings_consultant:read",

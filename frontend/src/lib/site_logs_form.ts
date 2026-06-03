@@ -11,7 +11,7 @@ export interface SiteLogsFormBridge {
   sanitizeEquipmentRows(rows: unknown): Record<string, unknown>[];
   sanitizeActivityRows(rows: unknown): Record<string, unknown>[];
   sanitizeMaterialRows(rows: unknown): Record<string, unknown>[];
-  sanitizeIssueRows(rows: unknown): Record<string, unknown>[];
+  sanitizeIssueRows(rows: unknown, includeReview?: boolean): Record<string, unknown>[];
   sanitizeAttachmentRows(rows: unknown): Record<string, unknown>[];
   buildCreatePayload(input: Record<string, unknown>): Record<string, unknown>;
   buildUpdatePayload(input: Record<string, unknown>): Record<string, unknown>;
@@ -207,7 +207,7 @@ function sanitizeMaterialRows(rows: unknown): Record<string, unknown>[] {
     .filter((row): row is Record<string, unknown> => !!row);
 }
 
-function sanitizeIssueRows(rows: unknown): Record<string, unknown>[] {
+function sanitizeIssueRows(rows: unknown, includeReview = false): Record<string, unknown>[] {
   return asArray(rows)
     .map((raw, index) => {
       const row = asRow(raw);
@@ -221,13 +221,17 @@ function sanitizeIssueRows(rows: unknown): Record<string, unknown>[] {
         note: String(row.note ?? "").trim() || null,
         sort_order: toInt(row.sort_order) ?? index,
       };
+      if (includeReview) {
+        out.review_note = String(row.review_note ?? "").trim() || null;
+      }
       const meaningful =
         !!out.issue_type ||
         !!out.description ||
         !!out.responsible_party ||
         !!out.due_date ||
         !!out.status ||
-        !!out.note;
+        !!out.note ||
+        (includeReview && !!out.review_note);
       return meaningful ? out : null;
     })
     .filter((row): row is Record<string, unknown> => !!row);
@@ -339,11 +343,16 @@ function buildVerifyPayload(input: Record<string, unknown>): Record<string, unkn
     verified_progress_pct: row.verified_progress_pct,
     note: row.note,
   }));
+  const issue = sanitizeIssueRows(input.issue_rows, true).map((row) => ({
+    sort_order: row.sort_order,
+    review_note: row.review_note,
+  }));
   return {
     note: String(input.note ?? "").trim() || null,
     manpower_rows: manpower,
     equipment_rows: equipment,
     activity_rows: activity,
+    issue_rows: issue,
   };
 }
 

@@ -37,6 +37,17 @@ function statusClass(value: unknown): string {
   return String(value ?? "").trim().toLowerCase().replace(/_/g, "-");
 }
 
+function statusLabel(value: unknown): string {
+  const code = normalize(value);
+  if (code === "DRAFT") return "پیش‌نویس";
+  if (code === "SUBMITTED") return "ارسال‌شده";
+  if (code === "RETURNED") return "برگشت‌شده";
+  if (code === "RESPONDED") return "پاسخ‌داده‌شده";
+  if (code === "CLOSED") return "بسته‌شده";
+  if (code === "SUPERSEDED") return "جایگزین‌شده";
+  return code || "-";
+}
+
 function isOpen(itemType: unknown, statusCode: unknown): boolean {
   const type = normalize(itemType);
   const status = normalize(statusCode);
@@ -58,8 +69,11 @@ function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], c
       const itemId = Number(row.id || 0);
       const isOverdue = Boolean(row.is_overdue);
       const itemType = normalize(row.item_type);
+      const status = normalize(row.status_code);
       const isPrintableForm = ["RFI", "NCR"].includes(itemType);
       const isMutableItem = ["RFI", "NCR"].includes(itemType);
+      const isRequestEditStatus = ["DRAFT", "RETURNED"].includes(status);
+      const isTerminalStatus = ["CLOSED", "SUPERSEDED"].includes(status);
       const overdueBadge = isOverdue ? `<span class="module-crud-priority is-urgent">Overdue</span>` : "";
       return `
         <tr>
@@ -67,7 +81,7 @@ function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], c
           <td style="font-family:monospace;">${esc(row.item_no || "-")}</td>
           <td><div class="ci-row-title" title="${esc(row.title || "-")}">${esc(row.title || "-")}</div></td>
           <td><span class="module-crud-status is-${statusClass(row.item_type)}">${esc(itemTypeLabel(row.item_type))}</span></td>
-          <td><span class="module-crud-status is-${statusClass(row.status_code)}">${esc(row.status_code || "-")}</span></td>
+          <td><span class="module-crud-status is-${statusClass(row.status_code)}">${esc(statusLabel(row.status_code))}</span></td>
           <td><span class="module-crud-priority is-${String(row.priority || "").toLowerCase()}">${esc(row.priority || "-")}</span></td>
           <td>${esc(formatShamsiDate(row.response_due_date))}</td>
           <td>${Number(row.aging_days || 0) > 0 ? Number(row.aging_days || 0) : "-"}</td>
@@ -82,11 +96,13 @@ function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], c
                   <span class="material-icons-round">visibility</span>
                   <span>جزئیات</span>
                 </button>
-                ${canEdit && isMutableItem ? `
+                ${canEdit && isMutableItem && isRequestEditStatus ? `
                 <button class="archive-row-menu-item" type="button" data-ci-action="open-edit" data-ci-id="${itemId}">
                   <span class="material-icons-round">edit</span>
                   <span>ویرایش</span>
                 </button>
+                ` : ""}
+                ${canEdit && isMutableItem && !isTerminalStatus ? `
                 <button class="archive-row-menu-item" type="button" data-ci-action="quick-transition" data-ci-id="${itemId}">
                   <span class="material-icons-round">sync_alt</span>
                   <span>تغییر وضعیت</span>
@@ -127,7 +143,7 @@ function renderStats(moduleKey: string, rows: Record<string, unknown>[], total: 
       };
 
   const open = rows.filter((row) => isOpen(row.item_type, row.status_code)).length;
-  const waiting = rows.filter((row) => ["RETURNED", "IN_REVIEW", "CONTRACTOR_REPLY", "REVISE_RESUBMIT"].includes(normalize(row.status_code))).length;
+  const waiting = rows.filter((row) => normalize(row.status_code) === "SUBMITTED").length;
   const overdue = rows.filter((row) => Boolean(row.is_overdue)).length;
 
   const values: Record<string, number> = {
@@ -153,7 +169,7 @@ function renderTimeline(host: HTMLElement | null, payload: Record<string, unknow
   const statusHtml = statusLogs.length
     ? statusLogs
         .map(
-          (row) => `<li><strong>${esc(row.from_status_code || "-")} → ${esc(row.to_status_code || "-")}</strong> · ${esc(
+          (row) => `<li><strong>${esc(statusLabel(row.from_status_code))} → ${esc(statusLabel(row.to_status_code))}</strong> · ${esc(
             row.changed_by_name || row.changed_by_id || "-"
           )} · ${esc(formatShamsiDateTime(row.changed_at))}<div>${esc(row.note || "")}</div></li>`
         )
@@ -224,9 +240,9 @@ function formatBytes(value: unknown): string {
 
 function scopeLabel(value: unknown): string {
   const normalized = normalize(value);
-  if (normalized === "REFERENCE") return "ارجاع";
-  if (normalized === "RESPONSE") return "پاسخ";
-  if (normalized === "GENERAL") return "عمومی";
+  if (normalized === "REFERENCE") return "پیوست ارجاع / شواهد";
+  if (normalized === "RESPONSE") return "پیوست پاسخ / اصلاح";
+  if (normalized === "GENERAL") return "سایر پیوست‌ها";
   return normalized || "General";
 }
 
@@ -265,39 +281,38 @@ function renderAttachments(host: HTMLElement | null, payload: Record<string, unk
     return true;
   }
   const grouped = asRecord(payload.grouped);
-  const scopes = ["REFERENCE", "RESPONSE", "GENERAL"];
-  host.innerHTML = scopes
-    .map((scope) => {
-      const slotMap = asRecord(grouped[scope]);
-      const slots = Object.keys(slotMap);
-      if (!slots.length) {
-        return `
-          <div class="ci-detail-section" style="margin-bottom:10px;">
-            <div class="ci-detail-section-head"><h4>${esc(scopeLabel(scope))}</h4></div>
-            <div style="color:#64748b;">پیوستی ثبت نشده است.</div>
-          </div>
-        `;
-      }
-      const slotsHtml = slots
-        .sort()
-        .map((slot) => {
-          const bucket = Array.isArray(slotMap[slot]) ? (slotMap[slot] as Record<string, unknown>[]) : [];
-          return `
-            <div style="margin-top:8px;">
-              <div style="font-size:0.82rem;color:#334155;font-weight:600;">${esc(slot)}</div>
-              ${renderAttachmentRows(bucket)}
-            </div>
-          `;
-        })
-        .join("");
+  const renderScope = (scope: string, secondary = false): string => {
+    const slotMap = asRecord(grouped[scope]);
+    const slots = Object.keys(slotMap);
+    if (!slots.length && secondary) return "";
+    if (!slots.length) {
       return `
-        <div class="ci-detail-section" style="margin-bottom:10px;">
+        <div class="ci-detail-section ci-attachment-scope-section">
           <div class="ci-detail-section-head"><h4>${esc(scopeLabel(scope))}</h4></div>
-          ${slotsHtml}
+          <div class="ci-detail-empty-note">پیوستی ثبت نشده است.</div>
         </div>
       `;
-    })
-    .join("");
+    }
+    const slotsHtml = slots
+      .sort()
+      .map((slot) => {
+        const bucket = Array.isArray(slotMap[slot]) ? (slotMap[slot] as Record<string, unknown>[]) : [];
+        return `
+          <div class="ci-attachment-slot">
+            <div class="ci-attachment-slot-title">${esc(slot)}</div>
+            ${renderAttachmentRows(bucket)}
+          </div>
+        `;
+      })
+      .join("");
+    return `
+      <div class="ci-detail-section ci-attachment-scope-section${secondary ? " is-secondary" : ""}">
+        <div class="ci-detail-section-head"><h4>${esc(scopeLabel(scope))}</h4></div>
+        ${slotsHtml}
+      </div>
+    `;
+  };
+  host.innerHTML = ["REFERENCE", "RESPONSE"].map((scope) => renderScope(scope)).join("") + renderScope("GENERAL", true);
   return true;
 }
 

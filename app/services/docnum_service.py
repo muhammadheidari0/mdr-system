@@ -19,6 +19,10 @@ def _normalize_pkg_code(discipline_code: str | None, pkg_code: str | None) -> st
     return raw
 
 
+def _normalize_preparer_org_code(preparer_org_code: str | None) -> str:
+    return str(preparer_org_code or "").strip().upper()
+
+
 def build_doc_number_parts(
     project_code: str,
     mdr_code: str,
@@ -27,7 +31,9 @@ def build_doc_number_parts(
     pkg_code: str,
     block: str,
     level: str,
+    preparer_org_code: str | None = None,
 ) -> tuple[str, str]:
+    org = _normalize_preparer_org_code(preparer_org_code)
     prj = (project_code or "").strip().upper()
     mdr = (mdr_code or "").strip().upper()
     phase = (phase_code or "X").strip().upper()
@@ -35,7 +41,8 @@ def build_doc_number_parts(
     pkg = _normalize_pkg_code(disc, pkg_code)
     blk = (block or "").strip().upper()
     lvl = (level or "").strip().upper()
-    prefix_part = f"{prj}-{mdr}{phase}{disc}{pkg}"
+    document_root = f"{org}-{prj}" if org else prj
+    prefix_part = f"{document_root}-{mdr}{phase}{disc}{pkg}"
     suffix_part = f"-{blk}{lvl}"
     return prefix_part, suffix_part
 
@@ -51,10 +58,11 @@ def generate_next_doc_number(
     level: str,
     subject_p: Optional[str] = None,
     forced_serial: Optional[int] = None,
+    preparer_org_code: str | None = None,
 ) -> tuple[str, str]:
     """
-    Generate document number in legacy format:
-    PROJECT-MDR+PHASE+DISC+PKG+SERIAL-BLOCK+LEVEL
+    Generate document number:
+    [PREPARER-]PROJECT-MDR+PHASE+DISC+PKG+SERIAL-BLOCK+LEVEL
     """
     prefix_part, suffix_part = build_doc_number_parts(
         project_code=project_code,
@@ -64,6 +72,7 @@ def generate_next_doc_number(
         pkg_code=pkg_code,
         block=block,
         level=level,
+        preparer_org_code=preparer_org_code,
     )
 
     # Subject uniqueness is resolved by metadata existence check before this function.
@@ -117,11 +126,12 @@ def generate_subjectless_doc_number(
     block: str,
     level: str,
     start_serial: int = 1,
+    preparer_org_code: str | None = None,
 ) -> tuple[str, str]:
     """
     Generate doc number for subjectless rows.
     Policy: pick the first available serial starting from `start_serial` (default 01)
-    inside the exact coding scope (PROJECT-MDR+PHASE+DISC+PKG + BLOCK+LEVEL).
+    inside the exact coding scope ([PREPARER-]PROJECT-MDR+PHASE+DISC+PKG + BLOCK+LEVEL).
     """
     prefix_part, suffix_part = build_doc_number_parts(
         project_code=project_code,
@@ -131,6 +141,7 @@ def generate_subjectless_doc_number(
         pkg_code=pkg_code,
         block=block,
         level=level,
+        preparer_org_code=preparer_org_code,
     )
 
     search_pattern = f"{prefix_part}%{suffix_part}"
