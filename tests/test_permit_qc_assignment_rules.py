@@ -5,7 +5,16 @@ import uuid
 from fastapi.testclient import TestClient
 
 from app.core.security import get_password_hash
-from app.db.models import Discipline, Organization, OrganizationContract, Package, Project, SiteLogActivityCatalog, User
+from app.db.models import (
+    Discipline,
+    Organization,
+    OrganizationApprovalRoute,
+    OrganizationContract,
+    Package,
+    Project,
+    SiteLogActivityCatalog,
+    User,
+)
 from app.db.session import SessionLocal
 from app.main import app
 from tests.auth_helpers import get_auth_headers
@@ -79,6 +88,46 @@ def _seed_org_user_contract(*, org_type: str, role: str = "user") -> tuple[int, 
         )
         db.commit()
         return int(org.id), contract_id, email, password
+
+
+def _current_user_org_id(headers: dict[str, str]) -> int:
+    res = client.get("/api/v1/auth/me", headers=headers)
+    assert res.status_code == 200, res.text
+    return int(res.json().get("organization_id") or 0)
+
+
+def _ensure_permit_approval_route(
+    *,
+    contractor_org_id: int,
+    consultant_org_id: int,
+    project_code: str,
+) -> None:
+    with SessionLocal() as db:
+        row = (
+            db.query(OrganizationApprovalRoute)
+            .filter(
+                OrganizationApprovalRoute.contractor_org_id == int(contractor_org_id),
+                OrganizationApprovalRoute.approver_org_id == int(consultant_org_id),
+                OrganizationApprovalRoute.project_code == str(project_code).upper(),
+                OrganizationApprovalRoute.organization_contract_id.is_(None),
+            )
+            .first()
+        )
+        if row is None:
+            row = OrganizationApprovalRoute(
+                contractor_org_id=int(contractor_org_id),
+                approver_org_id=int(consultant_org_id),
+                project_code=str(project_code).upper(),
+                organization_contract_id=None,
+                sort_order=1,
+            )
+            db.add(row)
+        row.applies_to_permit_qc = True
+        row.applies_to_site_log = False
+        row.applies_to_comm_items = False
+        row.is_default = True
+        row.is_active = True
+        db.commit()
 
 
 def _create_template(
@@ -230,6 +279,11 @@ def test_permit_qc_contractor_scope_option_create_derives_hidden_scope() -> None
         priority=90,
         is_active=True,
     )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
+    )
 
     contractor_headers = _token_headers(contractor_email, contractor_password)
     catalog_res = client.get(
@@ -287,6 +341,16 @@ def test_permit_qc_general_project_assignment_uses_work_project_only_for_package
         contractor_org_id=contractor_org_id,
         priority=70,
         is_active=True,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_a,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_b,
     )
     wp_a = f"WPA{uuid.uuid4().hex[:5]}".upper()
     wp_b = f"WPB{uuid.uuid4().hex[:5]}".upper()
@@ -399,6 +463,11 @@ def test_permit_qc_general_project_assignment_requires_project_for_create() -> N
         priority=60,
         is_active=True,
     )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
+    )
 
     contractor_headers = _token_headers(contractor_email, contractor_password)
     preview = client.get(
@@ -446,6 +515,11 @@ def test_permit_qc_locked_assignment_project_overrides_payload_project() -> None
         organization_contract_id=contract_id,
         priority=40,
         is_active=True,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=locked_project_code,
     )
 
     contractor_headers = _token_headers(contractor_email, contractor_password)
@@ -546,6 +620,11 @@ def test_permit_qc_assignment_precedence_contract_snapshot_and_immutable_snapsho
         organization_contract_id=contract_id,
         priority=1,
         is_active=True,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
     )
 
     contractor_headers = _token_headers(contractor_email, contractor_password)
@@ -699,6 +778,11 @@ def test_permit_qc_parallel_review_requires_all_required_stations() -> None:
         station_count=2,
         create_default_assignment=True,
     )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
+    )
 
     contractor_headers = _token_headers(contractor_email, contractor_password)
     consultant_headers = _token_headers(consultant_email, consultant_password)
@@ -768,6 +852,11 @@ def test_permit_qc_print_preview_renders_form_template() -> None:
         consultant_org_id=consultant_org_id,
         name="Print Permit Template",
         create_default_assignment=True,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=_contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
     )
     contractor_headers = _token_headers(contractor_email, contractor_password)
     permit_no = f"{project_code}-PRINT-{uuid.uuid4().hex[:6]}".upper()
@@ -852,6 +941,11 @@ def test_permit_qc_topic_catalog_assignment_preview_and_create() -> None:
         priority=1,
         is_active=True,
     )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
+    )
 
     catalog = client.get("/api/v1/permit-qc/catalog", headers=admin_headers, params={"module_key": "consultant"})
     assert catalog.status_code == 200, catalog.text
@@ -922,6 +1016,11 @@ def test_permit_qc_admin_create_uses_selected_contract_contractor_scope() -> Non
         organization_contract_id=contract_id,
         priority=100,
         is_active=True,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
     )
 
     preview = client.get(

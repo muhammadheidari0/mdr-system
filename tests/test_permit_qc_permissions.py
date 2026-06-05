@@ -5,7 +5,7 @@ import uuid
 from fastapi.testclient import TestClient
 
 from app.core.security import get_password_hash
-from app.db.models import Discipline, Organization, Project, User
+from app.db.models import Discipline, Organization, OrganizationApprovalRoute, Project, User
 from app.db.session import SessionLocal
 from app.main import app
 from tests.auth_helpers import get_auth_headers
@@ -67,6 +67,40 @@ def _seed_org_and_user(*, org_type: str, role: str) -> tuple[int, str, str]:
             user.is_active = True
         db.commit()
         return int(org.id), email, password
+
+
+def _ensure_permit_approval_route(
+    *,
+    contractor_org_id: int,
+    consultant_org_id: int,
+    project_code: str,
+) -> None:
+    with SessionLocal() as db:
+        row = (
+            db.query(OrganizationApprovalRoute)
+            .filter(
+                OrganizationApprovalRoute.contractor_org_id == int(contractor_org_id),
+                OrganizationApprovalRoute.approver_org_id == int(consultant_org_id),
+                OrganizationApprovalRoute.project_code == str(project_code).upper(),
+                OrganizationApprovalRoute.organization_contract_id.is_(None),
+            )
+            .first()
+        )
+        if row is None:
+            row = OrganizationApprovalRoute(
+                contractor_org_id=int(contractor_org_id),
+                approver_org_id=int(consultant_org_id),
+                project_code=str(project_code).upper(),
+                organization_contract_id=None,
+                sort_order=1,
+            )
+            db.add(row)
+        row.applies_to_permit_qc = True
+        row.applies_to_site_log = False
+        row.applies_to_comm_items = False
+        row.is_default = True
+        row.is_active = True
+        db.commit()
 
 
 def _seed_project_discipline() -> tuple[str, str]:
@@ -161,6 +195,11 @@ def test_permit_qc_permissions_between_contractor_and_consultant() -> None:
         project_code=project_code,
         discipline_code=discipline_code,
         consultant_org_id=consultant_org_id,
+    )
+    _ensure_permit_approval_route(
+        contractor_org_id=contractor_org_id,
+        consultant_org_id=consultant_org_id,
+        project_code=project_code,
     )
 
     contractor_headers = _token_headers(contractor_email, contractor_password)

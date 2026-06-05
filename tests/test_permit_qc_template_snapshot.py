@@ -4,7 +4,7 @@ import uuid
 
 from fastapi.testclient import TestClient
 
-from app.db.models import Discipline, Organization, Project
+from app.db.models import Discipline, Organization, OrganizationApprovalRoute, Project
 from app.db.session import SessionLocal
 from app.main import app
 from tests.auth_helpers import get_auth_headers
@@ -15,6 +15,43 @@ client = TestClient(app)
 
 def _admin_headers() -> dict[str, str]:
     return get_auth_headers(client)
+
+
+def _current_user_org_id(headers: dict[str, str]) -> int:
+    res = client.get("/api/v1/auth/me", headers=headers)
+    assert res.status_code == 200, res.text
+    return int(res.json().get("organization_id") or 0)
+
+
+def _ensure_permit_approval_route(headers: dict[str, str], *, consultant_org_id: int, project_code: str) -> None:
+    contractor_org_id = _current_user_org_id(headers)
+    assert contractor_org_id > 0
+    with SessionLocal() as db:
+        row = (
+            db.query(OrganizationApprovalRoute)
+            .filter(
+                OrganizationApprovalRoute.contractor_org_id == contractor_org_id,
+                OrganizationApprovalRoute.approver_org_id == int(consultant_org_id),
+                OrganizationApprovalRoute.project_code == str(project_code).upper(),
+                OrganizationApprovalRoute.organization_contract_id.is_(None),
+            )
+            .first()
+        )
+        if row is None:
+            row = OrganizationApprovalRoute(
+                contractor_org_id=contractor_org_id,
+                approver_org_id=int(consultant_org_id),
+                project_code=str(project_code).upper(),
+                organization_contract_id=None,
+                sort_order=1,
+            )
+            db.add(row)
+        row.applies_to_permit_qc = True
+        row.applies_to_site_log = False
+        row.applies_to_comm_items = False
+        row.is_default = True
+        row.is_active = True
+        db.commit()
 
 
 def _seed_project_discipline_org() -> tuple[str, str, int]:
@@ -154,6 +191,7 @@ def test_permit_qc_template_snapshot_is_immutable_after_first_submit() -> None:
         consultant_org_id=consultant_org_id,
         check_label="Initial Snapshot Label",
     )
+    _ensure_permit_approval_route(headers, consultant_org_id=consultant_org_id, project_code=project_code)
 
     first_permit = _create_and_submit_permit(
         headers,
