@@ -433,14 +433,40 @@ async function closeSiteLogForm(page: Page): Promise<void> {
 
 async function searchContractorSiteLogs(page: Page, query: string): Promise<void> {
   const searchInput = page.locator("#sl-filter-search-contractor-execution");
+  const responsePromise = page
+    .waitForResponse(
+      (response) =>
+        response.url().includes("/api/v1/site-logs/list") &&
+        response.url().includes(`search=${encodeURIComponent(query)}`) &&
+        response.ok(),
+      { timeout: 15_000 }
+    )
+    .catch(() => null);
   await searchInput.fill(query);
-  await page.waitForTimeout(700);
+  await responsePromise;
+  await page.waitForTimeout(150);
 }
 
 async function searchConsultantSiteLogs(page: Page, query: string): Promise<void> {
   const searchInput = page.locator("#sl-filter-search-consultant-inspection");
+  const responsePromise = page
+    .waitForResponse(
+      (response) =>
+        response.url().includes("/api/v1/site-logs/list") &&
+        response.url().includes(`search=${encodeURIComponent(query)}`) &&
+        response.ok(),
+      { timeout: 15_000 }
+    )
+    .catch(() => null);
   await searchInput.fill(query);
-  await page.waitForTimeout(700);
+  await responsePromise;
+  await page.waitForTimeout(150);
+}
+
+async function triggerSiteLogRowAction(row: Locator, action: string): Promise<void> {
+  await row.locator('[data-sl-action="toggle-row-menu"]').first().click({ force: true }).catch(() => undefined);
+  const actionButton = row.locator(`[data-sl-action="${action}"]`).first();
+  await actionButton.dispatchEvent("click", { bubbles: true, cancelable: true });
 }
 
 async function createCatalogBackedDraft(
@@ -811,9 +837,7 @@ test("e2e smoke: catalog-backed site log values stay editable in dropdown form",
   await searchContractorSiteLogs(page, catalogDraft.logNo);
   const row = page.locator("#sl-tbody-contractor-execution tr", { hasText: catalogDraft.logNo }).first();
   await expect(row).toBeVisible({ timeout: 20_000 });
-  await row
-    .locator('[data-sl-action="open-edit"]')
-    .evaluate((element) => (element as HTMLElement).click());
+  await triggerSiteLogRowAction(row, "open-edit");
   await expect(page.locator("#sl-drawer-contractor-execution .sl-drawer-panel")).toBeVisible({
     timeout: 15_000,
   });
@@ -1089,8 +1113,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await searchContractorSiteLogs(page, logNo);
   const savedRow = page.locator("#sl-tbody-contractor-execution tr", { hasText: logNo }).first();
   await expect(savedRow).toBeVisible({ timeout: 20_000 });
-  await savedRow.locator('[data-sl-action="toggle-row-menu"]').click();
-  await savedRow.locator('[data-sl-action="open-detail"]').click();
+  await triggerSiteLogRowAction(savedRow, "open-detail");
 
   const detailWrap = page.locator("#sl-detail-wrap-contractor-execution");
   await expect(detailWrap).toBeVisible({ timeout: 15_000 });
@@ -1149,9 +1172,7 @@ test("e2e: consultant inspection verifies submitted site log detail rows", async
   await searchConsultantSiteLogs(page, submitted.logNo);
   const submittedRow = page.locator("#sl-tbody-consultant-inspection tr", { hasText: submitted.logNo }).first();
   await expect(submittedRow).toBeVisible({ timeout: 20_000 });
-  await submittedRow
-    .locator('[data-sl-action="open-verify"]')
-    .evaluate((element) => (element as HTMLElement).click());
+  await triggerSiteLogRowAction(submittedRow, "open-verify");
 
   await expect(page.locator("#sl-drawer-consultant-inspection .sl-drawer-panel")).toBeVisible({
     timeout: 15_000,
@@ -1210,9 +1231,7 @@ test("e2e: consultant inspection verifies submitted site log detail rows", async
   await searchConsultantSiteLogs(page, submitted.logNo);
   const verifiedRow = page.locator("#sl-tbody-consultant-inspection tr", { hasText: submitted.logNo }).first();
   await expect(verifiedRow).toBeVisible({ timeout: 20_000 });
-  await verifiedRow
-    .locator('[data-sl-action="open-detail"]')
-    .evaluate((element) => (element as HTMLElement).click());
+  await triggerSiteLogRowAction(verifiedRow, "open-detail");
 
   const detailWrap = page.locator("#sl-detail-wrap-consultant-inspection");
   await expect(detailWrap).toBeVisible({ timeout: 15_000 });

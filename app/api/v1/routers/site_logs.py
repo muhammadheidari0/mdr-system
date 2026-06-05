@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import csv
 from html import escape as html_escape
-from io import BytesIO, StringIO
+from io import BytesIO
 import os
 from datetime import date, datetime, time as dt_time
 from pathlib import Path
@@ -71,6 +70,12 @@ from app.services.power_bi_tokens import (
     is_power_bi_token_value,
     resolve_power_bi_report_access,
 )
+from app.services.site_log_report_payload import build_site_log_table_payload
+from app.services.site_log_report_table import (
+    site_log_report_csv_bytes,
+    site_log_report_csv_filename,
+    site_log_report_csv_headers,
+)
 from app.services.storage import StorageManager
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
@@ -87,16 +92,6 @@ FILE_KINDS = {"pdf", "native", "attachment"}
 LOG_TYPE_LABELS = {"DAILY": "روزانه", "WEEKLY": "هفتگی", "SAFETY_INCIDENT": "حادثه ایمنی"}
 STATUS_LABELS = {"DRAFT": "پیش‌نویس", "SUBMITTED": "ارسال‌شده", "RETURNED": "برگشت‌شده", "VERIFIED": "تاییدشده"}
 WORK_STATUS_LABELS = {"ACTIVE": "فعال", "HOLIDAY": "تعطیل", "INACTIVE": "غیرفعال"}
-SITE_LOG_REPORT_SECTIONS = {"general", "manpower", "equipment", "material", "activity", "issue"}
-SITE_LOG_REPORT_SECTION_LABELS = {
-    "general": "عمومی",
-    "manpower": "نفرات",
-    "equipment": "تجهیزات",
-    "material": "مصالح",
-    "activity": "فعالیت",
-    "issue": "موانع / ریسک‌ها",
-}
-
 
 def _extract_bearer_token(request: Request) -> str:
     auth_header = str(request.headers.get("authorization") or "").strip()
@@ -299,13 +294,6 @@ def _normalize_file_kind(value: str | None) -> str:
     if code not in FILE_KINDS:
         raise HTTPException(status_code=400, detail=f"Unsupported file_kind: {value}")
     return code
-
-
-def _normalize_report_section(value: str | None) -> str:
-    section = _norm(value).lower() or "general"
-    if section not in SITE_LOG_REPORT_SECTIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported report_section: {value}")
-    return section
 
 
 def _is_admin(user: User) -> bool:
@@ -2714,686 +2702,6 @@ def report_progress(
     return {"ok": True, "count": len(data), "summary": {"claimed_avg_progress_pct": claimed, "verified_avg_progress_pct": verified, "variance_pct": variance}, "data": data}
 
 
-def _site_log_common_report_columns() -> list[dict[str, Any]]:
-    return [
-        {"key": "log_no", "label": "شماره گزارش", "type": "text"},
-        {"key": "log_date", "label": "تاریخ", "type": "date"},
-        {"key": "project_code", "label": "پروژه", "type": "text"},
-        {"key": "discipline_code", "label": "دیسپلین", "type": "text"},
-        {"key": "organization_name", "label": "سازمان", "type": "text"},
-        {"key": "contract_number", "label": "قرارداد", "type": "text"},
-        {"key": "contract_subject", "label": "موضوع قرارداد", "type": "text"},
-        {"key": "contract_block", "label": "بلوک", "type": "text"},
-        {"key": "log_type_label", "label": "نوع گزارش", "type": "text"},
-        {"key": "work_status_label", "label": "وضعیت کارگاه", "type": "text"},
-        {"key": "shift_label", "label": "شیفت", "type": "text"},
-        {"key": "status_label", "label": "وضعیت", "type": "text"},
-    ]
-
-
-def _site_log_report_columns(report_section: str = "general") -> list[dict[str, Any]]:
-    common = _site_log_common_report_columns()
-    section = _normalize_report_section(report_section)
-    if section == "manpower":
-        return common + [
-            {"key": "work_section_label", "label": "واحد / بخش کاری", "type": "text"},
-            {"key": "work_location", "label": "محل", "type": "text"},
-            {"key": "work_floor", "label": "طبقه", "type": "text"},
-            {"key": "role_code", "label": "کد نقش", "type": "text"},
-            {"key": "role_label", "label": "عنوان نقش", "type": "text"},
-            {"key": "claimed_count", "label": "تعداد اعلامی", "type": "number"},
-            {"key": "verified_count", "label": "تعداد تاییدی", "type": "number"},
-            {"key": "count_delta", "label": "اختلاف تعداد", "type": "number"},
-            {"key": "claimed_hours", "label": "ساعت اعلامی", "type": "number"},
-            {"key": "verified_hours", "label": "ساعت تاییدی", "type": "number"},
-            {"key": "hours_delta", "label": "اختلاف ساعت", "type": "number"},
-            {"key": "note", "label": "توضیحات", "type": "text"},
-            {"key": "row_attachment_count", "label": "پیوست ردیف", "type": "number"},
-            {"key": "log_id", "label": "شناسه گزارش", "type": "number"},
-            {"key": "row_id", "label": "شناسه ردیف", "type": "number"},
-        ]
-    if section == "equipment":
-        return common + [
-            {"key": "equipment_code", "label": "کد تجهیز", "type": "text"},
-            {"key": "equipment_label", "label": "عنوان تجهیز", "type": "text"},
-            {"key": "work_location", "label": "محل کارکرد", "type": "text"},
-            {"key": "work_floor", "label": "طبقه کارکرد", "type": "text"},
-            {"key": "claimed_count", "label": "تعداد اعلامی", "type": "number"},
-            {"key": "verified_count", "label": "تعداد تاییدی", "type": "number"},
-            {"key": "count_delta", "label": "اختلاف تعداد", "type": "number"},
-            {"key": "claimed_status", "label": "وضعیت اعلامی", "type": "text"},
-            {"key": "verified_status", "label": "وضعیت تاییدی", "type": "text"},
-            {"key": "claimed_hours", "label": "ساعت اعلامی", "type": "number"},
-            {"key": "verified_hours", "label": "ساعت تاییدی", "type": "number"},
-            {"key": "hours_delta", "label": "اختلاف ساعت", "type": "number"},
-            {"key": "note", "label": "توضیحات", "type": "text"},
-            {"key": "row_attachment_count", "label": "پیوست ردیف", "type": "number"},
-            {"key": "log_id", "label": "شناسه گزارش", "type": "number"},
-            {"key": "row_id", "label": "شناسه ردیف", "type": "number"},
-        ]
-    if section == "material":
-        return common + [
-            {"key": "material_code", "label": "کد مصالح", "type": "text"},
-            {"key": "material_title", "label": "عنوان مصالح", "type": "text"},
-            {"key": "consumption_location", "label": "محل مصرف", "type": "text"},
-            {"key": "consumption_floor", "label": "طبقه مصرف", "type": "text"},
-            {"key": "unit", "label": "واحد", "type": "text"},
-            {"key": "incoming_quantity", "label": "ورودی", "type": "number"},
-            {"key": "consumed_quantity", "label": "مصرفی", "type": "number"},
-            {"key": "cumulative_quantity", "label": "تجمعی", "type": "number"},
-            {"key": "note", "label": "توضیحات", "type": "text"},
-            {"key": "row_attachment_count", "label": "پیوست ردیف", "type": "number"},
-            {"key": "log_id", "label": "شناسه گزارش", "type": "number"},
-            {"key": "row_id", "label": "شناسه ردیف", "type": "number"},
-        ]
-    if section == "activity":
-        return common + [
-            {"key": "activity_code", "label": "کد فعالیت", "type": "text"},
-            {"key": "activity_title", "label": "عنوان فعالیت", "type": "text"},
-            {"key": "pms_step_title", "label": "مرحله PMS", "type": "text"},
-            {"key": "location", "label": "محل", "type": "text"},
-            {"key": "floor", "label": "طبقه", "type": "text"},
-            {"key": "unit", "label": "واحد", "type": "text"},
-            {"key": "today_quantity", "label": "امروز", "type": "number"},
-            {"key": "cumulative_quantity", "label": "تجمعی", "type": "number"},
-            {"key": "personnel_count", "label": "تعداد نفرات", "type": "number"},
-            {"key": "claimed_progress_pct", "label": "پیشرفت اعلامی", "type": "percent"},
-            {"key": "verified_progress_pct", "label": "پیشرفت تاییدی", "type": "percent"},
-            {"key": "progress_delta_pct", "label": "اختلاف پیشرفت", "type": "percent"},
-            {"key": "activity_status", "label": "وضعیت", "type": "text"},
-            {"key": "stop_reason", "label": "دلیل توقف", "type": "text"},
-            {"key": "note", "label": "توضیحات", "type": "text"},
-            {"key": "row_attachment_count", "label": "پیوست ردیف", "type": "number"},
-            {"key": "log_id", "label": "شناسه گزارش", "type": "number"},
-            {"key": "row_id", "label": "شناسه ردیف", "type": "number"},
-        ]
-    if section == "issue":
-        return common + [
-            {"key": "issue_type", "label": "نوع", "type": "text"},
-            {"key": "issue_type_label", "label": "نوع مانع", "type": "text"},
-            {"key": "description", "label": "شرح مانع / ریسک", "type": "text"},
-            {"key": "responsible_party", "label": "مسئول", "type": "text"},
-            {"key": "due_date", "label": "موعد", "type": "date"},
-            {"key": "status", "label": "وضعیت", "type": "text"},
-            {"key": "note", "label": "توضیح پیمانکار", "type": "text"},
-            {"key": "review_note", "label": "نظر مشاور", "type": "text"},
-            {"key": "reviewed_by_name", "label": "ثبت‌کننده نظر", "type": "text"},
-            {"key": "reviewed_at", "label": "تاریخ نظر", "type": "date"},
-            {"key": "row_attachment_count", "label": "پیوست ردیف", "type": "number"},
-            {"key": "log_id", "label": "شناسه گزارش", "type": "number"},
-            {"key": "row_id", "label": "شناسه ردیف", "type": "number"},
-        ]
-    return common + [
-        {"key": "claimed_manpower_count", "label": "نفرات اعلامی", "type": "number"},
-        {"key": "verified_manpower_count", "label": "نفرات تاییدی", "type": "number"},
-        {"key": "manpower_count_delta", "label": "اختلاف نفرات", "type": "number"},
-        {"key": "claimed_manpower_hours", "label": "ساعت نفرات اعلامی", "type": "number"},
-        {"key": "verified_manpower_hours", "label": "ساعت نفرات تاییدی", "type": "number"},
-        {"key": "manpower_hours_delta", "label": "اختلاف ساعت نفرات", "type": "number"},
-        {"key": "claimed_equipment_count", "label": "تجهیزات اعلامی", "type": "number"},
-        {"key": "verified_equipment_count", "label": "تجهیزات تاییدی", "type": "number"},
-        {"key": "equipment_count_delta", "label": "اختلاف تجهیزات", "type": "number"},
-        {"key": "claimed_equipment_hours", "label": "ساعت تجهیزات اعلامی", "type": "number"},
-        {"key": "verified_equipment_hours", "label": "ساعت تجهیزات تاییدی", "type": "number"},
-        {"key": "equipment_hours_delta", "label": "اختلاف ساعت تجهیزات", "type": "number"},
-        {"key": "activity_count", "label": "تعداد فعالیت", "type": "number"},
-        {"key": "claimed_avg_progress_pct", "label": "پیشرفت اعلامی", "type": "percent"},
-        {"key": "verified_avg_progress_pct", "label": "پیشرفت تاییدی", "type": "percent"},
-        {"key": "progress_delta_pct", "label": "اختلاف پیشرفت", "type": "percent"},
-        {"key": "qc_test_count", "label": "QC Test", "type": "number"},
-        {"key": "qc_inspection_count", "label": "Inspection", "type": "number"},
-        {"key": "qc_open_ncr_count", "label": "NCR باز", "type": "number"},
-        {"key": "qc_open_punch_count", "label": "Punch باز", "type": "number"},
-        {"key": "issue_count", "label": "موانع", "type": "number"},
-        {"key": "attachment_count", "label": "پیوست", "type": "number"},
-        {"key": "log_id", "label": "شناسه", "type": "number"},
-    ]
-
-
-def _site_log_report_query(
-    db: Session,
-    user: User | None,
-    *,
-    bi_access: PowerBiReportAccess | None = None,
-    project_code: str | None = None,
-    discipline_code: str | None = None,
-    log_type: str | None = None,
-    status_code: str | None = None,
-    organization_id: int | None = None,
-    organization_contract_id: int | None = None,
-    log_date_from: date | datetime | None = None,
-    log_date_to: date | datetime | None = None,
-    search: str | None = None,
-):
-    q = db.query(SiteLog).options(
-        joinedload(SiteLog.organization),
-        joinedload(SiteLog.organization_contract).joinedload(OrganizationContract.block),
-        selectinload(SiteLog.manpower_rows),
-        selectinload(SiteLog.equipment_rows),
-        selectinload(SiteLog.activity_rows),
-        selectinload(SiteLog.material_rows),
-        selectinload(SiteLog.issue_rows).selectinload(SiteLogIssueRow.reviewed_by_user),
-        selectinload(SiteLog.attachment_rows),
-        selectinload(SiteLog.attachments),
-    )
-    if user is not None:
-        q = apply_scope_query_filters(q, db, user, project_column=SiteLog.project_code, discipline_column=None)
-        q = apply_organization_query_filters(q, db, user, organization_column=SiteLog.organization_id)
-    elif bi_access is not None and bi_access.allowed_project_codes:
-        q = q.filter(SiteLog.project_code.in_(bi_access.allowed_project_codes))
-    if project_code:
-        q = q.filter(SiteLog.project_code == _upper(project_code))
-    if discipline_code:
-        q = q.filter(SiteLog.discipline_code == _upper(discipline_code))
-    if log_type:
-        q = q.filter(SiteLog.log_type == _normalize_log_type(log_type))
-    if status_code:
-        q = q.filter(SiteLog.status_code == _normalize_status(status_code))
-    if organization_id:
-        q = q.filter(SiteLog.organization_id == int(organization_id))
-    if organization_contract_id:
-        q = q.filter(SiteLog.organization_contract_id == int(organization_contract_id))
-    if log_date_from:
-        q = q.filter(SiteLog.log_date >= _to_day_start(log_date_from))
-    if log_date_to:
-        d = _to_day_start(log_date_to)
-        if d:
-            q = q.filter(SiteLog.log_date <= d.replace(hour=23, minute=59, second=59))
-    if _norm(search):
-        pattern = f"%{_norm(search)}%"
-        q = q.filter(
-            or_(
-                SiteLog.log_no.ilike(pattern),
-                SiteLog.project_code.ilike(pattern),
-                SiteLog.discipline_code.ilike(pattern),
-                SiteLog.summary.ilike(pattern),
-                SiteLog.current_work_summary.ilike(pattern),
-                SiteLog.next_plan_summary.ilike(pattern),
-                SiteLog.contract_number.ilike(pattern),
-                SiteLog.contract_subject.ilike(pattern),
-                SiteLog.contract_block.ilike(pattern),
-                SiteLog.qc_summary_note.ilike(pattern),
-                SiteLog.organization.has(Organization.name.ilike(pattern)),
-                SiteLog.manpower_rows.any(
-                    or_(
-                        SiteLogManpowerRow.role_code.ilike(pattern),
-                        SiteLogManpowerRow.role_label.ilike(pattern),
-                        SiteLogManpowerRow.work_section_label.ilike(pattern),
-                        SiteLogManpowerRow.work_location.ilike(pattern),
-                        SiteLogManpowerRow.work_floor.ilike(pattern),
-                        SiteLogManpowerRow.note.ilike(pattern),
-                    )
-                ),
-                SiteLog.equipment_rows.any(
-                    or_(
-                        SiteLogEquipmentRow.equipment_code.ilike(pattern),
-                        SiteLogEquipmentRow.equipment_label.ilike(pattern),
-                        SiteLogEquipmentRow.work_location.ilike(pattern),
-                        SiteLogEquipmentRow.work_floor.ilike(pattern),
-                        SiteLogEquipmentRow.claimed_status.ilike(pattern),
-                        SiteLogEquipmentRow.verified_status.ilike(pattern),
-                        SiteLogEquipmentRow.note.ilike(pattern),
-                    )
-                ),
-                SiteLog.material_rows.any(
-                    or_(
-                        SiteLogMaterialRow.material_code.ilike(pattern),
-                        SiteLogMaterialRow.title.ilike(pattern),
-                        SiteLogMaterialRow.consumption_location.ilike(pattern),
-                        SiteLogMaterialRow.consumption_floor.ilike(pattern),
-                        SiteLogMaterialRow.unit.ilike(pattern),
-                        SiteLogMaterialRow.note.ilike(pattern),
-                    )
-                ),
-                SiteLog.activity_rows.any(
-                    or_(
-                        SiteLogActivityRow.activity_code.ilike(pattern),
-                        SiteLogActivityRow.activity_title.ilike(pattern),
-                        SiteLogActivityRow.pms_step_title.ilike(pattern),
-                        SiteLogActivityRow.location.ilike(pattern),
-                        SiteLogActivityRow.floor.ilike(pattern),
-                        SiteLogActivityRow.unit.ilike(pattern),
-                        SiteLogActivityRow.activity_status.ilike(pattern),
-                        SiteLogActivityRow.stop_reason.ilike(pattern),
-                        SiteLogActivityRow.note.ilike(pattern),
-                    )
-                ),
-                SiteLog.issue_rows.any(
-                    or_(
-                        SiteLogIssueRow.issue_type.ilike(pattern),
-                        SiteLogIssueRow.description.ilike(pattern),
-                        SiteLogIssueRow.responsible_party.ilike(pattern),
-                        SiteLogIssueRow.status.ilike(pattern),
-                        SiteLogIssueRow.note.ilike(pattern),
-                        SiteLogIssueRow.review_note.ilike(pattern),
-                    )
-                ),
-            )
-        )
-    return q
-
-
-def _sum_number(rows: list[Any], attr: str) -> float:
-    return round(sum(float(getattr(row, attr, None) or 0) for row in rows), 2)
-
-
-def _avg_number(values: list[float]) -> float | None:
-    return round(sum(values) / len(values), 2) if values else None
-
-
-def _site_log_report_base_fields(row: SiteLog, catalog_labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
-    log_type_code = _upper(row.log_type)
-    status_code = _upper(row.status_code)
-    work_status_code = _safe_work_status(row.work_status)
-    return {
-        "log_id": row.id,
-        "log_no": row.log_no,
-        "log_type": log_type_code,
-        "log_type_label": LOG_TYPE_LABELS.get(log_type_code, log_type_code),
-        "work_status": work_status_code,
-        "work_status_label": WORK_STATUS_LABELS.get(work_status_code, work_status_code),
-        "project_code": row.project_code,
-        "discipline_code": row.discipline_code,
-        "organization_id": row.organization_id,
-        "organization_name": row.organization.name if row.organization else None,
-        "organization_contract_id": row.organization_contract_id,
-        "contract_number": row.contract_number,
-        "contract_subject": row.contract_subject,
-        "contract_block": row.contract_block,
-        "log_date": _to_iso(row.log_date),
-        "shift": row.shift,
-        "shift_label": _choice_label(catalog_labels, "shift", row.shift),
-        "status_code": status_code,
-        "status_label": STATUS_LABELS.get(status_code, status_code),
-        "created_at": _to_iso(row.created_at),
-        "updated_at": _to_iso(row.updated_at),
-    }
-
-
-def _site_log_row_attachment_count(row: SiteLog, section_code: str, sort_order: Any, db_row_id: Any = None) -> int:
-    attachments_by_section_row_id: dict[tuple[str, int], int] = {}
-    for attachment in row.attachments or []:
-        section = _upper(attachment.section_code)
-        row_id = _to_int(attachment.row_id)
-        if not row_id:
-            continue
-        attachments_by_section_row_id[(section, row_id)] = attachments_by_section_row_id.get((section, row_id), 0) + 1
-
-    target_ids: list[int] = []
-    stable_id = _to_int(db_row_id)
-    if stable_id:
-        target_ids.append(int(stable_id))
-    ordinal_id = int(_to_int(sort_order) or 0) + 1
-    if ordinal_id not in target_ids:
-        target_ids.append(ordinal_id)
-    section = _upper(section_code)
-    return sum(attachments_by_section_row_id.get((section, row_id), 0) for row_id in target_ids)
-
-
-def _site_log_report_row(row: SiteLog, catalog_labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
-    manpower_rows = list(row.manpower_rows or [])
-    equipment_rows = list(row.equipment_rows or [])
-    activity_rows = list(row.activity_rows or [])
-    claimed_progress_values = [float(x.claimed_progress_pct) for x in activity_rows if x.claimed_progress_pct is not None]
-    verified_progress_values = [float(x.verified_progress_pct) for x in activity_rows if x.verified_progress_pct is not None]
-    claimed_progress = _avg_number(claimed_progress_values)
-    verified_progress = _avg_number(verified_progress_values)
-    claimed_manpower_count = _sum_number(manpower_rows, "claimed_count")
-    verified_manpower_count = _sum_number(manpower_rows, "verified_count")
-    claimed_manpower_hours = _sum_number(manpower_rows, "claimed_hours")
-    verified_manpower_hours = _sum_number(manpower_rows, "verified_hours")
-    claimed_equipment_count = _sum_number(equipment_rows, "claimed_count")
-    verified_equipment_count = _sum_number(equipment_rows, "verified_count")
-    claimed_equipment_hours = _sum_number(equipment_rows, "claimed_hours")
-    verified_equipment_hours = _sum_number(equipment_rows, "verified_hours")
-    return {
-        **_site_log_report_base_fields(row, catalog_labels),
-        "claimed_manpower_count": claimed_manpower_count,
-        "verified_manpower_count": verified_manpower_count,
-        "manpower_count_delta": round(verified_manpower_count - claimed_manpower_count, 2),
-        "claimed_manpower_hours": claimed_manpower_hours,
-        "verified_manpower_hours": verified_manpower_hours,
-        "manpower_hours_delta": round(verified_manpower_hours - claimed_manpower_hours, 2),
-        "claimed_equipment_count": claimed_equipment_count,
-        "verified_equipment_count": verified_equipment_count,
-        "equipment_count_delta": round(verified_equipment_count - claimed_equipment_count, 2),
-        "claimed_equipment_hours": claimed_equipment_hours,
-        "verified_equipment_hours": verified_equipment_hours,
-        "equipment_hours_delta": round(verified_equipment_hours - claimed_equipment_hours, 2),
-        "activity_count": len(activity_rows),
-        "claimed_avg_progress_pct": claimed_progress,
-        "verified_avg_progress_pct": verified_progress,
-        "progress_delta_pct": (
-            round((verified_progress or 0.0) - (claimed_progress or 0.0), 2)
-            if claimed_progress is not None or verified_progress is not None
-            else None
-        ),
-        "qc_test_count": int(row.qc_test_count or 0),
-        "qc_inspection_count": int(row.qc_inspection_count or 0),
-        "qc_open_ncr_count": int(row.qc_open_ncr_count or 0),
-        "qc_open_punch_count": int(row.qc_open_punch_count or 0),
-        "issue_count": len(row.issue_rows or []),
-        "attachment_row_count": len(row.attachment_rows or []),
-        "attachment_count": len(row.attachments or []),
-    }
-
-
-def _site_log_report_section_rows(
-    row: SiteLog,
-    report_section: str,
-    catalog_labels: dict[str, dict[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    section = _normalize_report_section(report_section)
-    if section == "general":
-        return [_site_log_report_row(row, catalog_labels)]
-
-    base = _site_log_report_base_fields(row, catalog_labels)
-    rows: list[dict[str, Any]] = []
-    if section == "manpower":
-        for item in sorted(row.manpower_rows or [], key=lambda v: (v.sort_order or 0, v.id or 0)):
-            claimed_count = float(item.claimed_count or 0)
-            verified_count = float(item.verified_count or 0)
-            claimed_hours = float(item.claimed_hours or 0)
-            verified_hours = float(item.verified_hours or 0)
-            rows.append(
-                {
-                    **base,
-                    "row_id": item.id,
-                    "row_sort_order": item.sort_order,
-                    "work_section_label": item.work_section_label,
-                    "work_location": item.work_location,
-                    "work_floor": item.work_floor,
-                    "role_code": item.role_code,
-                    "role_label": item.role_label,
-                    "claimed_count": round(claimed_count, 2),
-                    "verified_count": round(verified_count, 2),
-                    "count_delta": round(verified_count - claimed_count, 2),
-                    "claimed_hours": round(claimed_hours, 2),
-                    "verified_hours": round(verified_hours, 2),
-                    "hours_delta": round(verified_hours - claimed_hours, 2),
-                    "note": item.note,
-                    "row_attachment_count": _site_log_row_attachment_count(row, "MANPOWER", item.sort_order, item.id),
-                }
-            )
-        return rows
-
-    if section == "equipment":
-        for item in sorted(row.equipment_rows or [], key=lambda v: (v.sort_order or 0, v.id or 0)):
-            claimed_count = float(item.claimed_count or 0)
-            verified_count = float(item.verified_count or 0)
-            claimed_hours = float(item.claimed_hours or 0)
-            verified_hours = float(item.verified_hours or 0)
-            rows.append(
-                {
-                    **base,
-                    "row_id": item.id,
-                    "row_sort_order": item.sort_order,
-                    "equipment_code": item.equipment_code,
-                    "equipment_label": item.equipment_label,
-                    "work_location": item.work_location,
-                    "work_floor": item.work_floor,
-                    "claimed_count": round(claimed_count, 2),
-                    "verified_count": round(verified_count, 2),
-                    "count_delta": round(verified_count - claimed_count, 2),
-                    "claimed_status": item.claimed_status,
-                    "verified_status": item.verified_status,
-                    "claimed_hours": round(claimed_hours, 2),
-                    "verified_hours": round(verified_hours, 2),
-                    "hours_delta": round(verified_hours - claimed_hours, 2),
-                    "note": item.note,
-                    "row_attachment_count": _site_log_row_attachment_count(row, "EQUIPMENT", item.sort_order, item.id),
-                }
-            )
-        return rows
-
-    if section == "material":
-        for item in sorted(row.material_rows or [], key=lambda v: (v.sort_order or 0, v.id or 0)):
-            rows.append(
-                {
-                    **base,
-                    "row_id": item.id,
-                    "row_sort_order": item.sort_order,
-                    "material_code": item.material_code,
-                    "material_title": item.title,
-                    "consumption_location": item.consumption_location,
-                    "consumption_floor": item.consumption_floor,
-                    "unit": item.unit,
-                    "incoming_quantity": round(float(item.incoming_quantity or 0), 2),
-                    "consumed_quantity": round(float(item.consumed_quantity or 0), 2),
-                    "cumulative_quantity": round(float(item.cumulative_quantity or 0), 2),
-                    "note": item.note,
-                    "row_attachment_count": _site_log_row_attachment_count(row, "MATERIAL", item.sort_order, item.id),
-                }
-            )
-        return rows
-
-    if section == "activity":
-        for item in sorted(row.activity_rows or [], key=lambda v: (v.sort_order or 0, v.id or 0)):
-            claimed = float(item.claimed_progress_pct) if item.claimed_progress_pct is not None else None
-            verified = float(item.verified_progress_pct) if item.verified_progress_pct is not None else None
-            rows.append(
-                {
-                    **base,
-                    "row_id": item.id,
-                    "row_sort_order": item.sort_order,
-                    "activity_code": item.activity_code,
-                    "activity_title": item.activity_title,
-                    "pms_step_title": item.pms_step_title,
-                    "location": item.location,
-                    "floor": item.floor,
-                    "unit": item.unit,
-                    "today_quantity": round(float(item.today_quantity or 0), 2),
-                    "cumulative_quantity": round(float(item.cumulative_quantity or 0), 2),
-                    "personnel_count": int(item.personnel_count or 0),
-                    "claimed_progress_pct": round(claimed, 2) if claimed is not None else None,
-                    "verified_progress_pct": round(verified, 2) if verified is not None else None,
-                    "progress_delta_pct": (
-                        round((verified or 0.0) - (claimed or 0.0), 2)
-                        if claimed is not None or verified is not None
-                        else None
-                    ),
-                    "activity_status": item.activity_status,
-                    "stop_reason": item.stop_reason,
-                    "note": item.note,
-                    "row_attachment_count": _site_log_row_attachment_count(row, "ACTIVITY", item.sort_order, item.id),
-                }
-            )
-        return rows
-    if section == "issue":
-        for item in sorted(row.issue_rows or [], key=lambda v: (v.sort_order or 0, v.id or 0)):
-            reviewed_by = getattr(item, "reviewed_by_user", None)
-            rows.append(
-                {
-                    **base,
-                    "row_id": item.id,
-                    "row_sort_order": item.sort_order,
-                    "issue_type": item.issue_type,
-                    "issue_type_label": _choice_label(catalog_labels, "issue_type", item.issue_type),
-                    "description": item.description,
-                    "responsible_party": item.responsible_party,
-                    "due_date": _to_iso(item.due_date),
-                    "status": item.status,
-                    "note": item.note,
-                    "review_note": item.review_note,
-                    "reviewed_by_name": getattr(reviewed_by, "full_name", None)
-                    or getattr(reviewed_by, "username", None),
-                    "reviewed_at": _to_iso(item.reviewed_at),
-                    "row_attachment_count": _site_log_row_attachment_count(row, "ISSUE", item.sort_order, item.id),
-                }
-            )
-        return rows
-    return []
-
-
-def _sort_site_log_report_rows(
-    rows: list[dict[str, Any]],
-    sort_by: str,
-    sort_dir: str,
-    report_section: str = "general",
-) -> list[dict[str, Any]]:
-    allowed = {col["key"] for col in _site_log_report_columns(report_section)} | {
-        "log_type",
-        "status_code",
-        "created_at",
-        "updated_at",
-        "organization_id",
-        "organization_contract_id",
-        "row_sort_order",
-    }
-    key = sort_by if sort_by in allowed else "log_date"
-    reverse = _norm(sort_dir).lower() == "desc"
-
-    def value(row: dict[str, Any]) -> Any:
-        current = row.get(key)
-        if isinstance(current, (int, float)):
-            return current
-        return str(current or "").lower()
-
-    present = [row for row in rows if row.get(key) is not None]
-    missing = [row for row in rows if row.get(key) is None]
-    present.sort(key=value, reverse=reverse)
-    return present + missing
-
-
-def _site_log_table_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    by_status: dict[str, int] = {}
-    by_type: dict[str, int] = {}
-    claimed_progress = [
-        float(row.get("claimed_avg_progress_pct") if row.get("claimed_avg_progress_pct") is not None else row.get("claimed_progress_pct"))
-        for row in rows
-        if row.get("claimed_avg_progress_pct") is not None or row.get("claimed_progress_pct") is not None
-    ]
-    verified_progress = [
-        float(row.get("verified_avg_progress_pct") if row.get("verified_avg_progress_pct") is not None else row.get("verified_progress_pct"))
-        for row in rows
-        if row.get("verified_avg_progress_pct") is not None or row.get("verified_progress_pct") is not None
-    ]
-    for row in rows:
-        status = _upper(row.get("status_code"))
-        log_type = _upper(row.get("log_type"))
-        if status:
-            by_status[status] = by_status.get(status, 0) + 1
-        if log_type:
-            by_type[log_type] = by_type.get(log_type, 0) + 1
-    claimed_avg = _avg_number(claimed_progress)
-    verified_avg = _avg_number(verified_progress)
-    return {
-        "total": len(rows),
-        "by_status": by_status,
-        "by_type": by_type,
-        "draft": by_status.get("DRAFT", 0),
-        "submitted": by_status.get("SUBMITTED", 0),
-        "returned": by_status.get("RETURNED", 0),
-        "verified": by_status.get("VERIFIED", 0),
-        "claimed_manpower_count": round(sum(float(row.get("claimed_manpower_count") or 0) for row in rows), 2),
-        "verified_manpower_count": round(sum(float(row.get("verified_manpower_count") or 0) for row in rows), 2),
-        "claimed_manpower_hours": round(sum(float(row.get("claimed_manpower_hours") or 0) for row in rows), 2),
-        "verified_manpower_hours": round(sum(float(row.get("verified_manpower_hours") or 0) for row in rows), 2),
-        "claimed_equipment_count": round(sum(float(row.get("claimed_equipment_count") or 0) for row in rows), 2),
-        "verified_equipment_count": round(sum(float(row.get("verified_equipment_count") or 0) for row in rows), 2),
-        "claimed_equipment_hours": round(sum(float(row.get("claimed_equipment_hours") or 0) for row in rows), 2),
-        "verified_equipment_hours": round(sum(float(row.get("verified_equipment_hours") or 0) for row in rows), 2),
-        "claimed_count": round(sum(float(row.get("claimed_count") or 0) for row in rows), 2),
-        "verified_count": round(sum(float(row.get("verified_count") or 0) for row in rows), 2),
-        "count_delta": round(sum(float(row.get("count_delta") or 0) for row in rows), 2),
-        "claimed_hours": round(sum(float(row.get("claimed_hours") or 0) for row in rows), 2),
-        "verified_hours": round(sum(float(row.get("verified_hours") or 0) for row in rows), 2),
-        "hours_delta": round(sum(float(row.get("hours_delta") or 0) for row in rows), 2),
-        "incoming_quantity": round(sum(float(row.get("incoming_quantity") or 0) for row in rows), 2),
-        "consumed_quantity": round(sum(float(row.get("consumed_quantity") or 0) for row in rows), 2),
-        "cumulative_quantity": round(sum(float(row.get("cumulative_quantity") or 0) for row in rows), 2),
-        "personnel_count": sum(int(row.get("personnel_count") or 0) for row in rows),
-        "row_attachment_count": sum(int(row.get("row_attachment_count") or 0) for row in rows),
-        "activity_count": sum(int(row.get("activity_count") or 0) for row in rows),
-        "issue_count": sum(int(row.get("issue_count") or 0) for row in rows),
-        "issue_reviewed_count": sum(1 for row in rows if _norm(row.get("review_note"))),
-        "issue_without_review_count": sum(
-            1 for row in rows if "review_note" in row and not _norm(row.get("review_note"))
-        ),
-        "issue_open_count": sum(1 for row in rows if _upper(row.get("status")) in {"OPEN", "PENDING"}),
-        "attachment_count": sum(int(row.get("attachment_count") or 0) for row in rows),
-        "qc_open_ncr_count": sum(int(row.get("qc_open_ncr_count") or 0) for row in rows),
-        "qc_open_punch_count": sum(int(row.get("qc_open_punch_count") or 0) for row in rows),
-        "claimed_avg_progress_pct": claimed_avg,
-        "verified_avg_progress_pct": verified_avg,
-        "progress_delta_pct": (
-            round((verified_avg or 0.0) - (claimed_avg or 0.0), 2)
-            if claimed_avg is not None or verified_avg is not None
-            else None
-        ),
-    }
-
-
-def _site_log_table_payload(
-    db: Session,
-    user: User | None,
-    *,
-    bi_access: PowerBiReportAccess | None = None,
-    project_code: str | None = None,
-    discipline_code: str | None = None,
-    log_type: str | None = None,
-    status_code: str | None = None,
-    organization_id: int | None = None,
-    organization_contract_id: int | None = None,
-    log_date_from: date | datetime | None = None,
-    log_date_to: date | datetime | None = None,
-    search: str | None = None,
-    page: int = 1,
-    page_size: int = 50,
-    sort_by: str = "log_date",
-    sort_dir: str = "desc",
-    report_section: str = "general",
-    include_all_rows: bool = False,
-) -> dict[str, Any]:
-    section = _normalize_report_section(report_section)
-    if bi_access and bi_access.allowed_report_sections and section not in bi_access.allowed_report_sections:
-        raise HTTPException(status_code=403, detail="Power BI token is not allowed for this report section.")
-    labels = _site_log_choice_labels(db)
-    rows: list[dict[str, Any]] = []
-    for row in _site_log_report_query(
-        db,
-        user,
-        bi_access=bi_access,
-        project_code=project_code,
-        discipline_code=discipline_code,
-        log_type=log_type,
-        status_code=status_code,
-        organization_id=organization_id,
-        organization_contract_id=organization_contract_id,
-        log_date_from=log_date_from,
-        log_date_to=log_date_to,
-        search=search,
-    ).all():
-        rows.extend(_site_log_report_section_rows(row, section, labels))
-    sorted_rows = _sort_site_log_report_rows(rows, sort_by, sort_dir, section)
-    total = len(sorted_rows)
-    safe_page_size = max(1, int(page_size or 50))
-    safe_page = max(1, int(page or 1))
-    pages = max(1, (total + safe_page_size - 1) // safe_page_size)
-    if include_all_rows:
-        page_rows = sorted_rows
-    else:
-        offset = (safe_page - 1) * safe_page_size
-        page_rows = sorted_rows[offset : offset + safe_page_size]
-    return {
-        "ok": True,
-        "report_section": section,
-        "report_section_label": SITE_LOG_REPORT_SECTION_LABELS.get(section, section),
-        "summary": _site_log_table_summary(sorted_rows),
-        "columns": _site_log_report_columns(section),
-        "data": page_rows,
-        "pagination": {
-            "page": safe_page,
-            "page_size": safe_page_size,
-            "total": total,
-            "pages": pages,
-            "has_prev": safe_page > 1,
-            "has_next": safe_page < pages,
-        },
-        "sort": {"sort_by": sort_by, "sort_dir": "desc" if _norm(sort_dir).lower() == "desc" else "asc"},
-    }
-
-
 @router.get("/reports/table")
 def report_table(
     project_code: Optional[str] = Query(default=None),
@@ -3413,7 +2721,7 @@ def report_table(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("site_logs:report_read")),
 ):
-    return _site_log_table_payload(
+    return build_site_log_table_payload(
         db,
         user,
         project_code=project_code,
@@ -3430,6 +2738,7 @@ def report_table(
         sort_by=sort_by,
         sort_dir=sort_dir,
         report_section=report_section,
+        catalog_labels=_site_log_choice_labels(db),
     )
 
 
@@ -3452,7 +2761,7 @@ def report_table_csv(
 ):
     user = principal if isinstance(principal, User) else None
     bi_access = principal if isinstance(principal, PowerBiReportAccess) else None
-    payload = _site_log_table_payload(
+    payload = build_site_log_table_payload(
         db,
         user,
         bi_access=bi_access,
@@ -3471,22 +2780,13 @@ def report_table_csv(
         sort_dir=sort_dir,
         report_section=report_section,
         include_all_rows=True,
+        catalog_labels=_site_log_choice_labels(db),
     )
-    fieldnames = [column["key"] for column in payload["columns"]]
-    buffer = StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
-    for row in payload["data"]:
-        writer.writerow({key: row.get(key) for key in fieldnames})
-    section = str(payload.get("report_section") or "general")
-    filename = f"site-log-report-{section}-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}.csv"
+    filename = site_log_report_csv_filename(payload.get("report_section"))
     return StreamingResponse(
-        BytesIO(buffer.getvalue().encode("utf-8-sig")),
+        BytesIO(site_log_report_csv_bytes(payload)),
         media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}",
-            "Cache-Control": "no-store",
-        },
+        headers=site_log_report_csv_headers(filename),
     )
 
 

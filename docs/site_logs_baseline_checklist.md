@@ -15,6 +15,7 @@ This checklist captures the current expected behavior of the site log module bef
 - `npm run build` passes.
 - `pytest -q tests/test_site_logs_api.py tests/test_site_logs_workflow.py tests/test_site_logs_reports.py tests/test_site_log_catalogs_api.py` passes.
 - `npm run e2e:site-log-catalogs` passes when the E2E environment is available.
+- `npx playwright test tests/e2e/reports_center.spec.ts tests/e2e/project_control_activity.spec.ts` passes when the E2E environment is available and the PR touches reports, CSV exports, or Project Control integration.
 
 ## Manual Baseline Scenarios
 
@@ -186,3 +187,92 @@ This checklist captures the current expected behavior of the site log module bef
   - PDF response has `application/pdf` content type.
   - PDF filename contains the log number or stable fallback.
 
+### 11. General Report Table Contract
+
+- Precondition: At least one submitted or verified site log exists with representative manpower, equipment, activity, material, issue, attachment, contract, and QC data.
+- Action:
+  - Open the report center site log report, or call `/api/v1/site-logs/reports/table`.
+  - Filter by baseline project, discipline, organization, contract, status, date range, and search text.
+  - Sort by `log_no` and `log_date`.
+- Expected UI:
+  - Report Center shows the site log tab and renders the analytical table without requiring any workflow action.
+  - KPI/summary cards update from the same filtered result set as the table.
+- Expected status:
+  - Viewing the report does not mutate site log workflow status.
+- Expected data:
+  - Response has `ok = true`, `report_section = general`, `columns`, `data`, `summary`, `pagination`, and `sort`.
+  - General rows include stable keys such as `log_id`, `log_no`, `project_code`, `discipline_code`, `organization_name`, `contract_number`, `contract_subject`, `contract_block`, `status_code`, `claimed_manpower_count`, `verified_manpower_count`, `claimed_equipment_count`, `verified_equipment_count`, `activity_count`, `issue_count`, `attachment_count`, and QC counts.
+  - Pagination values reflect the filtered total, and sorting does not drop rows.
+
+### 12. Section Report Tables
+
+- Precondition: The baseline report fixture has one meaningful row in each site log section.
+- Action:
+  - Call `/api/v1/site-logs/reports/table` with `report_section=manpower`, `equipment`, `activity`, `material`, and `issue`.
+- Expected UI:
+  - Report table renders section-specific columns without changing the selected filters.
+  - Empty section results show an empty table state instead of an error.
+- Expected status:
+  - Viewing section reports does not mutate workflow status.
+- Expected data:
+  - Each section response keeps the common report columns and adds section-specific row fields.
+  - Manpower rows include `role_code`, `role_label`, `work_section_label`, `work_location`, `work_floor`, claimed/verified quantities, deltas, `row_attachment_count`, `log_id`, and `row_id`.
+  - Equipment rows include equipment identity, work location/floor, claimed/verified count/status/hours, deltas, `row_attachment_count`, `log_id`, and `row_id`.
+  - Activity rows include `activity_code`, `activity_title`, `pms_step_title`, `location`, `floor`, `unit`, `today_quantity`, `cumulative_quantity`, progress fields, `activity_status`, `row_attachment_count`, `log_id`, and `row_id`.
+  - Material rows include `material_code`, `material_title`, `consumption_location`, `consumption_floor`, `unit`, incoming/consumed/cumulative quantities, `row_attachment_count`, `log_id`, and `row_id`.
+  - Issue rows include `issue_type`, `issue_type_label`, `description`, `responsible_party`, `due_date`, `status`, contractor note, consultant review fields, `row_attachment_count`, `log_id`, and `row_id`.
+
+### 13. CSV Export And PowerBI Link Contract
+
+- Precondition: Scenario 11 or 12 report data exists and the user has `site_logs:report_read`.
+- Action:
+  - Download `/api/v1/site-logs/reports/table.csv` for the general section and at least one section report.
+  - Copy the filtered PowerBI link from the report UI where available.
+  - When a PowerBI API token fixture is available, call the CSV endpoint with a token scoped to `site_logs:report_read`.
+- Expected UI:
+  - CSV download opens without changing filters.
+  - Copied PowerBI link preserves the active filters and selected report section.
+- Expected status:
+  - CSV export and PowerBI access do not mutate workflow status.
+- Expected data:
+  - CSV response has `text/csv` content type and UTF-8 BOM compatible output.
+  - CSV header order matches the `columns` order returned by the JSON table payload for the same section.
+  - CSV filename starts with `site-log-report-<section>-`.
+  - PowerBI CSV access respects allowed project and report-section scopes.
+  - A token scoped to `general` must not access a restricted section such as `manpower`.
+
+### 14. Report Center Integration
+
+- Precondition: The baseline report fixture exists and the user can open the reports center.
+- Action:
+  - Open the reports center.
+  - Switch to the site log analytical table.
+  - Apply search/date/status/project filters.
+  - Generate the report twice with different filters.
+- Expected UI:
+  - The site log report tab remains active while filters are adjusted.
+  - Table, counts, and empty states refresh without duplicate rows or stale filters.
+  - CSV/export controls remain available when the user has report permission.
+- Expected status:
+  - Generating reports does not create comments, attachments, timeline entries, or workflow transitions.
+- Expected data:
+  - Requests target `/api/v1/site-logs/reports/table` and preserve filter query parameters.
+  - Search matches general log fields and row-level section fields where supported by the API.
+
+### 15. Project Control Reporting Integration
+
+- Precondition: At least one submitted site log has an activity row with PMS data and one material row with consumption data.
+- Action:
+  - Open Project Control.
+  - Generate the material report.
+  - Generate or open the activity measurement view and drill down to source site log details.
+  - Export material CSV or copy the PowerBI link.
+- Expected UI:
+  - Material report data comes from the site log report table with `report_section=material`.
+  - Activity drill-down shows the source site log number, date, activity title/code, contractor today quantity, and contractor cumulative quantity.
+  - CSV and copied links preserve active filters.
+- Expected status:
+  - Project Control report viewing and export do not mutate site log workflow status.
+- Expected data:
+  - Material rows preserve `log_id`, `row_id`, `material_code`, `material_title`, `consumption_location`, `consumption_floor`, `unit`, `incoming_quantity`, `consumed_quantity`, and `cumulative_quantity`.
+  - Activity source data remains linked to the submitted or verified site log row and does not rewrite contractor-entered quantities.

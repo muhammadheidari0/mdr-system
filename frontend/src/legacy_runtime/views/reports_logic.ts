@@ -120,6 +120,7 @@ const siteLogReportState = {
   section: "general",
   visibleColumns: new Set(),
   loaded: false,
+  requestSeq: 0,
 };
 
 function esc(value) {
@@ -169,13 +170,14 @@ async function readJsonResponse(res, fallbackMessage) {
 function setSelectOptions(select, rows, placeholder, valueGetter, labelGetter) {
   if (!select) return;
   const previous = String(select.value || "");
-  select.innerHTML = `<option value="">${esc(placeholder)}</option>`;
+  const options = [`<option value="">${esc(placeholder)}</option>`];
   rows.forEach((row) => {
     const value = String(valueGetter(row) ?? "").trim();
     if (!value) return;
     const label = String(labelGetter(row) ?? value).trim();
-    select.innerHTML += `<option value="${esc(value)}">${esc(label)}</option>`;
+    options.push(`<option value="${esc(value)}">${esc(label)}</option>`);
   });
+  select.innerHTML = options.join("");
   if (previous && Array.from(select.options).some((option) => option.value === previous)) {
     select.value = previous;
   }
@@ -578,14 +580,17 @@ function renderSiteLogPagination() {
 }
 
 async function loadSiteLogReport() {
+  const requestSeq = ++siteLogReportState.requestSeq;
   await loadSiteLogCatalog().catch((error) => {
     console.warn(error);
   });
+  if (requestSeq !== siteLogReportState.requestSeq) return;
   const body = document.getElementById("rpt-site-table-body");
   if (body) body.innerHTML = '<tr><td class="center-text" style="padding:24px;color:#64748b;">در حال بارگذاری...</td></tr>';
   try {
     const res = await window.fetchWithAuth(siteLogTableUrl("json", true));
     const data = await readJsonResponse(res, "اجرای گزارش کارگاهی ناموفق بود");
+    if (requestSeq !== siteLogReportState.requestSeq) return;
     siteLogReportState.columns = asArray(data.columns);
     siteLogReportState.data = asArray(data.data);
     siteLogReportState.summary = data.summary || {};
@@ -599,6 +604,7 @@ async function loadSiteLogReport() {
     renderSiteLogTable();
     renderSiteLogPagination();
   } catch (error) {
+    if (requestSeq !== siteLogReportState.requestSeq) return;
     console.error(error);
     toast(error instanceof Error ? error.message : "اجرای گزارش ناموفق بود.", "error");
     if (body) body.innerHTML = '<tr><td class="center-text" style="padding:24px;color:#b91c1c;">بارگذاری گزارش ناموفق بود.</td></tr>';

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -24,6 +25,35 @@ def _cleanup_power_bi_tokens(name_prefix: str = "pytest-powerbi") -> None:
         for row in rows:
             db.delete(row)
         db.commit()
+
+
+def _create_project(headers: dict[str, str], prefix: str = "PBI") -> str:
+    code = f"{prefix}{uuid4().hex[:6].upper()}"
+    res = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": code, "name_e": f"Power BI {code}", "is_active": True},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    return code
+
+
+def _create_admin_site_log(headers: dict[str, str], *, project_code: str, discipline_code: str, summary: str) -> str:
+    res = client.post(
+        "/api/v1/site-logs/create",
+        json={
+            "log_type": "DAILY",
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "log_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+            "weather": "CLEAR",
+            "summary": summary,
+            "manpower_rows": [{"role_code": "PBI", "role_label": summary, "claimed_count": 1, "sort_order": 0}],
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    return str(res.json().get("data", {}).get("log_no") or "")
 
 
 def test_power_bi_token_show_once_read_only_revoke_and_last_used() -> None:
@@ -144,5 +174,65 @@ def test_power_bi_token_expiry_and_report_section_scope() -> None:
             headers={"Authorization": f"Bearer {scoped_token}"},
         )
         assert denied_csv.status_code == 403, denied_csv.text
+    finally:
+        _cleanup_power_bi_tokens()
+
+
+def test_power_bi_project_scope_filters_site_log_csv_rows() -> None:
+    headers = _admin_headers()
+    allowed_project_code, discipline_code = ensure_project_discipline(client, headers)
+    denied_project_code = _create_project(headers, "PBIX")
+    unique = f"pytest-powerbi-project-scope-{uuid4().hex[:8]}"
+    _cleanup_power_bi_tokens()
+
+    allowed_log_no = _create_admin_site_log(
+        headers,
+        project_code=allowed_project_code,
+        discipline_code=discipline_code,
+        summary=f"{unique} allowed",
+    )
+    denied_log_no = _create_admin_site_log(
+        headers,
+        project_code=denied_project_code,
+        discipline_code=discipline_code,
+        summary=f"{unique} denied",
+    )
+    assert allowed_log_no
+    assert denied_log_no
+
+    try:
+        scoped_res = client.post(
+            "/api/v1/settings/power-bi/tokens/mint",
+            json={
+                "name": "pytest-powerbi-project-scope",
+                "allowed_project_codes": [allowed_project_code],
+                "allowed_report_sections": ["general"],
+            },
+            headers=headers,
+        )
+        assert scoped_res.status_code == 200, scoped_res.text
+        token = str(scoped_res.json().get("token") or "")
+        bi_headers = {"Authorization": f"Bearer {token}"}
+
+        scoped_csv = client.get(
+            f"/api/v1/site-logs/reports/table.csv?report_section=general&search={unique}",
+            headers=bi_headers,
+        )
+        assert scoped_csv.status_code == 200, scoped_csv.text
+        scoped_text = scoped_csv.content.decode("utf-8-sig")
+        assert allowed_log_no in scoped_text
+        assert denied_log_no not in scoped_text
+
+        denied_project_csv = client.get(
+            (
+                "/api/v1/site-logs/reports/table.csv"
+                f"?report_section=general&project_code={denied_project_code}&search={unique}"
+            ),
+            headers=bi_headers,
+        )
+        assert denied_project_csv.status_code == 200, denied_project_csv.text
+        denied_text = denied_project_csv.content.decode("utf-8-sig")
+        assert "log_no" in denied_text.splitlines()[0]
+        assert denied_log_no not in denied_text
     finally:
         _cleanup_power_bi_tokens()

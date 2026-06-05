@@ -1,22 +1,101 @@
-﻿// @ts-nocheck
 import { createSiteLogsDataBridge } from "./site_logs_data";
+import {
+  activityOptionDatalistOptions as buildActivityOptionDatalistOptions,
+  activityPickerHtml as buildActivityPickerHtml,
+  activityRowFromCatalogItem as buildActivityRowFromCatalogItem,
+  activityTitleDatalistOptions as buildActivityTitleDatalistOptions,
+  activityTitleTypeaheadHtml as buildActivityTitleTypeaheadHtml,
+  matchActivityOption as findActivityOption,
+  matchPmsStep as findPmsStep,
+  pmsStepDisplayValue,
+  pmsStepTypeaheadHtml as buildPmsStepTypeaheadHtml,
+} from "./site_logs_activity_helpers";
+import {
+  attachmentDownloadUrl,
+  attachmentPreviewUrl,
+  attachmentSectionCodeForRowSection,
+  reportAttachmentFilesDetailHtml as buildReportAttachmentFilesDetailHtml,
+  rowAttachmentFilesDetailHtml as buildRowAttachmentFilesDetailHtml,
+  rowAttachmentFilesForRow as collectRowAttachmentFilesForRow,
+  siteLogPreviewBodyHtml,
+  siteLogPreviewType,
+  siteLogPreviewUnsupportedMessage,
+} from "./site_logs_attachments";
+import {
+  catalogCodeOptions as buildCatalogCodeOptions,
+  catalogDatalistOptions as buildCatalogDatalistOptions,
+  catalogDisplayValue,
+  catalogLabel as catalogRowsLabel,
+  logTypeOptions as buildLogTypeOptions,
+  matchCatalogTypeaheadRow,
+  optionHtml as buildOptionHtml,
+  uniqueSortedValues,
+  workflowStatusOptions as buildWorkflowStatusOptions,
+  workStatusFilterOptions as buildWorkStatusFilterOptions,
+  workStatusOptions as buildWorkStatusOptions,
+} from "./site_logs_catalog_helpers";
+import {
+  materialCatalogMatchForRow as findMaterialCatalogMatchForRow,
+  materialFilterOptionHtml as buildMaterialFilterOptionHtml,
+  materialFilterSelectHtml as buildMaterialFilterSelectHtml,
+  materialFilterValueForRow as resolveMaterialFilterValueForRow,
+  materialRowsForFilters as filterMaterialRows,
+  materialRowsForRow as filterMaterialRowsForRow,
+  materialTitleDatalistOptions as buildMaterialTitleDatalistOptions,
+  materialTitleTypeaheadHtml as buildMaterialTitleTypeaheadHtml,
+} from "./site_logs_material_helpers";
+import {
+  autoCumulativeValueForRow,
+  cumulativeTriggerFields,
+  initialActivityCumulativeValueForRow,
+} from "./site_logs_cumulative_helpers";
 import {
   catalogFieldLabel,
   escHtml,
   formatFaCount,
   formatInputNumber,
   formatNumber,
-  logTypeLabelFa,
   normalize,
   searchNeedle,
-  statusLabelFa,
   textValue,
   toNumber,
   upper,
-  workStatusLabelFa,
 } from "./site_logs_display";
 import { createSiteLogsFormBridge } from "./site_logs_form";
 import { createSiteLogsStateBridge } from "./site_logs_state";
+import {
+  AUTO_CUMULATIVE_SECTION_KINDS,
+  SECTION_ATTACHMENT_NOTE_KEYS,
+  SECTION_DEFS,
+  SECTION_KINDS,
+  type FormMode,
+  type SectionFieldDef,
+  type SectionKind,
+} from "./site_logs_sections";
+import { createSiteLogReportDetailCard } from "./site_logs_report_detail_card";
+import { createSiteLogReportDetailSections } from "./site_logs_report_detail_sections";
+import { createSiteLogReportPrintRenderer } from "./site_logs_report_print";
+import { createSiteLogReportRenderers } from "./site_logs_report_renderers";
+import {
+  isMeaningfulSectionRow,
+  meaningfulKeysForSection,
+  validateRestrictedCatalogRows as validateRestrictedCatalogRowsFromHelpers,
+} from "./site_logs_validation_helpers";
+import {
+  canEditSiteLogField as canEditField,
+  isSiteLogGeneralInfoLocked,
+  shouldShowSiteLogReturnAction,
+  siteLogGeneralInfoControlIds,
+  siteLogBoardCapabilities,
+  type SiteLogBoardCapabilities,
+} from "./site_logs_mode_helpers";
+import {
+  handleSiteLogWorkflowAction,
+  siteLogBoardFilterActionForAction,
+  siteLogOpenModeForAction,
+  siteLogRowAttachmentSectionForAction,
+  siteLogSectionRowActionForAction,
+} from "./site_logs_action_helpers";
 import { formatShamsiDate, formatShamsiDateTime } from "./persian_datetime";
 import { initShamsiDateInputs } from "./shamsi_date_input";
 
@@ -32,12 +111,54 @@ export interface SiteLogsUiBridge {
   initModule(moduleKey: string, deps: SiteLogsUiDeps): Promise<boolean>;
 }
 
-type SectionKind = "manpower" | "equipment" | "activity" | "material" | "issue" | "report_attachment";
-type FormMode = "create" | "edit" | "verify" | "detail";
-
 const dataBridge = createSiteLogsDataBridge();
 const formBridge = createSiteLogsFormBridge();
 const stateBridge = createSiteLogsStateBridge();
+const {
+  renderDetailPill,
+  renderMetaItem,
+  renderCompareMetric,
+  renderSectionCard,
+  renderEmptySection,
+  renderSignatureStage,
+} = createSiteLogReportRenderers(stateBridge.esc);
+const {
+  renderApprovalFlow,
+  renderManpowerDetail,
+  renderEquipmentDetail,
+  renderActivityDetail,
+  renderMaterialDetail,
+  renderIssueDetail,
+  renderReportAttachmentDetail,
+  renderQcDetail,
+} = createSiteLogReportDetailSections({
+  esc: stateBridge.esc,
+  renderSectionCard,
+  renderEmptySection,
+  renderSignatureStage,
+  rowAttachmentFilesDetailHtml,
+  reportAttachmentFilesDetailHtml,
+});
+const { renderNarrativeSummaryBoxes, renderDetailCardHtml } = createSiteLogReportDetailCard({
+  esc: stateBridge.esc,
+  projectName,
+  statusClass: stateBridge.statusClass,
+  renderDetailPill,
+  renderMetaItem,
+  renderCompareMetric,
+  renderApprovalFlow,
+  renderManpowerDetail,
+  renderEquipmentDetail,
+  renderActivityDetail,
+  renderMaterialDetail,
+  renderIssueDetail,
+  renderReportAttachmentDetail,
+  renderQcDetail,
+});
+const { buildSiteLogPrintHtml } = createSiteLogReportPrintRenderer({
+  projectName,
+  renderNarrativeSummaryBoxes,
+});
 
 const rowsByKey: Record<string, Record<string, unknown>[]> = {};
 const selectedByKey: Record<string, number> = {};
@@ -58,134 +179,6 @@ let catalogCache: Record<string, unknown> | null = null;
 let actionsBound = false;
 let dualFlowBound = false;
 let siteLogAttachmentPreviewObjectUrl = "";
-
-type SectionFieldGroup = "base" | "claimed" | "verified" | "note";
-
-type SectionFieldDef = {
-  key: string;
-  label: string;
-  type?: string;
-  step?: string;
-  group: SectionFieldGroup;
-  readonly?: boolean;
-  catalog?: string;
-  catalogValueKey?: string;
-  catalogLabelKey?: string;
-  materialFilter?: "category" | "main_group";
-  options?: { value: string; label: string }[];
-  placeholder?: string;
-  activityTitle?: boolean;
-  detail?: boolean;
-};
-
-type SectionDef = {
-  title: string;
-  addButtonLabel?: string;
-  hiddenKeys?: string[];
-  toolbar?: "activity-picker";
-  fields: SectionFieldDef[];
-};
-
-const SECTION_DEFS: Record<
-  SectionKind,
-  SectionDef
-> = {
-  manpower: {
-    title: "نفرات",
-    fields: [
-      { key: "role_code", label: "کد نقش", group: "base" },
-      { key: "role_label", label: "عنوان نقش", group: "base", catalog: "role_catalog", catalogValueKey: "label" },
-      { key: "work_section_label", label: "واحد / بخش کاری", group: "base", catalog: "work_section_catalog", catalogValueKey: "label" },
-      { key: "work_location", label: "محل", group: "base" },
-      { key: "work_floor", label: "طبقه", group: "base" },
-      { key: "claimed_count", label: "تعداد اعلامی", type: "number", step: "1", group: "claimed" },
-      { key: "claimed_hours", label: "ساعت اعلامی", type: "number", step: "0.1", group: "claimed" },
-      { key: "verified_count", label: "تعداد تاییدی", type: "number", step: "1", group: "verified" },
-      { key: "verified_hours", label: "ساعت تاییدی", type: "number", step: "0.1", group: "verified" },
-      { key: "__files", label: "فایل‌ها", group: "base" },
-      { key: "note", label: "توضیحات", group: "note", detail: true },
-    ],
-  },
-  equipment: {
-    title: "تجهیزات",
-    fields: [
-      { key: "equipment_code", label: "کد تجهیز", group: "base" },
-      { key: "equipment_label", label: "عنوان تجهیز", group: "base", catalog: "equipment_catalog", catalogValueKey: "label" },
-      { key: "work_location", label: "محل کارکرد", group: "base" },
-      { key: "work_floor", label: "طبقه کارکرد", group: "base" },
-      { key: "claimed_count", label: "تعداد اعلامی", type: "number", step: "1", group: "claimed" },
-      { key: "claimed_status", label: "وضعیت اعلامی", group: "claimed", catalog: "equipment_status_catalog", catalogValueKey: "code" },
-      { key: "claimed_hours", label: "ساعت اعلامی", type: "number", step: "0.1", group: "claimed" },
-      { key: "verified_count", label: "تعداد تاییدی", type: "number", step: "1", group: "verified" },
-      { key: "verified_status", label: "وضعیت تاییدی", group: "verified", catalog: "equipment_status_catalog", catalogValueKey: "code" },
-      { key: "verified_hours", label: "ساعت تاییدی", type: "number", step: "0.1", group: "verified" },
-      { key: "__files", label: "فایل‌ها", group: "base" },
-      { key: "note", label: "توضیحات", group: "note", detail: true },
-    ],
-  },
-  activity: {
-    title: "فعالیت‌های اجرایی",
-    addButtonLabel: "افزودن ردیف",
-    hiddenKeys: ["source_system", "external_ref", "claimed_progress_pct", "verified_progress_pct", "pms_mapping_id", "pms_template_code", "pms_template_title", "pms_template_version", "pms_step_title", "pms_step_weight_pct"],
-    toolbar: "activity-picker",
-    fields: [
-      { key: "activity_code", label: "کد", group: "base" },
-      { key: "activity_title", label: "عنوان فعالیت", group: "base", activityTitle: true },
-      { key: "pms_step_code", label: "مرحله PMS", group: "base" },
-      { key: "location", label: "محل", group: "base" },
-      { key: "floor", label: "طبقه", group: "base" },
-      { key: "unit", label: "واحد", group: "base" },
-      { key: "personnel_count", label: "نفرات", type: "number", step: "1", group: "base" },
-      { key: "today_quantity", label: "امروز", type: "number", step: "0.01", group: "base" },
-      { key: "cumulative_quantity", label: "تجمیعی", type: "number", step: "0.01", group: "base", readonly: true },
-      { key: "activity_status", label: "وضعیت", group: "base" },
-      { key: "stop_reason", label: "علت توقف", group: "base", detail: true },
-      { key: "__files", label: "فایل‌ها", group: "base" },
-      { key: "note", label: "توضیح", group: "note", detail: true },
-    ],
-  },
-  material: {
-    title: "مصالح",
-    fields: [
-      { key: "__material_category", label: "رشته", group: "base", materialFilter: "category" },
-      { key: "__material_main_group", label: "گروه اصلی", group: "base", materialFilter: "main_group" },
-      { key: "title", label: "عنوان", group: "base", catalog: "material_catalog", catalogValueKey: "label" },
-      { key: "material_code", label: "کد", group: "base" },
-      { key: "consumption_location", label: "محل مصرف", group: "base" },
-      { key: "consumption_floor", label: "طبقه مصرف", group: "base" },
-      { key: "unit", label: "واحد", group: "base" },
-      { key: "incoming_quantity", label: "ورودی", type: "number", step: "0.01", group: "base" },
-      { key: "consumed_quantity", label: "مصرف", type: "number", step: "0.01", group: "base" },
-      { key: "cumulative_quantity", label: "تجمیعی", type: "number", step: "0.01", group: "base", readonly: true },
-      { key: "__files", label: "فایل‌ها", group: "base" },
-      { key: "note", label: "توضیح", group: "note", detail: true },
-    ],
-  },
-  issue: {
-    title: "موانع / ریسک‌ها",
-    fields: [
-      { key: "issue_type", label: "نوع", group: "base", catalog: "issue_type_catalog", catalogValueKey: "code", catalogLabelKey: "label" },
-      { key: "description", label: "شرح", group: "base" },
-      { key: "responsible_party", label: "مسئول", group: "base" },
-      { key: "due_date", label: "موعد", type: "date", group: "base" },
-      { key: "status", label: "وضعیت", group: "base" },
-      { key: "__files", label: "فایل‌ها", group: "base" },
-      { key: "note", label: "توضیح", group: "note", detail: true },
-      { key: "review_note", label: "نظر مشاور", group: "verified", detail: true },
-    ],
-  },
-  report_attachment: {
-    title: "پیوست‌ها",
-    hiddenKeys: ["linked_attachment_id", "linked_attachment_file_name", "linked_attachment_file_kind", "linked_attachment_download_url"],
-    fields: [
-      { key: "attachment_type", label: "نوع", group: "base", catalog: "attachment_type_catalog", catalogValueKey: "code", catalogLabelKey: "label" },
-      { key: "title", label: "عنوان", group: "base" },
-      { key: "reference_no", label: "مرجع", group: "base" },
-      { key: "__files", label: "فایل‌ها", group: "base" },
-      { key: "note", label: "توضیح", group: "note", detail: true },
-    ],
-  },
-};
 
 function keyOf(moduleKey: unknown, tabKey: unknown): string {
   return `${normalize(moduleKey)}-${normalize(tabKey)}`;
@@ -248,14 +241,8 @@ function boardTitle(moduleKey: string, tabKey: string): string {
   return map[`${moduleKey}:${tabKey}`] || "گزارش کارگاهی";
 }
 
-function boardCapabilities(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): { canCreate: boolean; canVerify: boolean; canEdit: boolean } {
-  const isContractorExecution = normalize(moduleKey) === "contractor" && normalize(tabKey) === "execution";
-  const isConsultantInspection = normalize(moduleKey) === "consultant" && normalize(tabKey) === "inspection";
-  return {
-    canCreate: deps.canEdit() && isContractorExecution,
-    canVerify: deps.canEdit() && isConsultantInspection,
-    canEdit: deps.canEdit(),
-  };
+function boardCapabilities(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): SiteLogBoardCapabilities {
+  return siteLogBoardCapabilities(moduleKey, tabKey, deps.canEdit());
 }
 
 function drawerFor(moduleKey: string, tabKey: string): HTMLElement | null {
@@ -277,7 +264,7 @@ function openDrawer(moduleKey: string, tabKey: string): void {
 function closeDrawer(moduleKey: string, tabKey: string, force = false): boolean {
   const key = keyOf(moduleKey, tabKey);
   if (!force && drawerDirtyByKey[key]) {
-    const ok = window.confirm("ØªØºÛŒÛŒØ±Ø§Øª Ø°Ø®ÛŒØ±Ù‡ Ù†Ø´Ø¯Ù‡â€ŒØ§Ù†Ø¯. ÙØ±Ù… Ø¨Ø³ØªÙ‡ Ø´ÙˆØ¯ØŸ");
+    const ok = window.confirm("تغییرات ذخیره نشده‌اند. فرم بسته شود؟");
     if (!ok) return false;
   }
   const drawer = drawerFor(moduleKey, tabKey);
@@ -304,13 +291,6 @@ function ensureShamsiInputs(moduleKey: string, tabKey: string): void {
   }
   shamsiRegistryByKey[key] = initShamsiDateInputs([`sl-form-log-date-${key}`]);
   shamsiRegistryByKey[key].syncAll();
-}
-
-function canEditField(group: "base" | "claimed" | "verified" | "note", mode: FormMode, capabilities: { canCreate: boolean; canVerify: boolean }): boolean {
-  if (mode === "detail") return false;
-  if (mode === "verify") return capabilities.canVerify && (group === "verified" || group === "note");
-  if (group === "verified" && !capabilities.canVerify) return false;
-  return capabilities.canCreate || capabilities.canVerify;
 }
 
 function currentFormMode(moduleKey: string, tabKey: string): FormMode {
@@ -349,37 +329,6 @@ function detailFieldsForSection(section: SectionKind): SectionFieldDef[] {
 
 function mainFieldsForSection(section: SectionKind): SectionFieldDef[] {
   return SECTION_DEFS[section].fields.filter((field) => !field.detail);
-}
-
-function meaningfulKeysForSection(section: SectionKind): string[] {
-  const map: Record<SectionKind, string[]> = {
-    manpower: ["role_code", "role_label", "work_section_label", "work_location", "work_floor", "claimed_count", "claimed_hours", "verified_count", "verified_hours"],
-    equipment: ["equipment_code", "equipment_label", "work_location", "work_floor", "claimed_count", "claimed_status", "claimed_hours", "verified_count", "verified_status", "verified_hours"],
-    activity: [
-      "activity_code",
-      "activity_title",
-      "location",
-      "floor",
-      "unit",
-      "personnel_count",
-      "today_quantity",
-      "cumulative_quantity",
-      "activity_status",
-      "stop_reason",
-    ],
-    material: ["material_code", "title", "consumption_location", "consumption_floor", "unit", "incoming_quantity", "consumed_quantity", "cumulative_quantity"],
-    issue: ["issue_type", "description", "responsible_party", "due_date", "status"],
-    report_attachment: ["attachment_type", "title", "reference_no", "linked_attachment_id"],
-  };
-  return map[section] || [];
-}
-
-function isMeaningfulSectionRow(section: SectionKind, row: Record<string, unknown>): boolean {
-  return meaningfulKeysForSection(section).some((key) => {
-    const value = row[key];
-    if (value === null || value === undefined) return false;
-    return String(value).trim() !== "";
-  });
 }
 
 function rowActionsHtml(
@@ -485,128 +434,16 @@ function attachmentOptionsForKey(key: string): Record<string, unknown>[] {
   return asArray(attachmentOptionsByKey[key]);
 }
 
-function attachmentDownloadUrl(row: Record<string, unknown>): string {
-  const id = Number(row.id || 0);
-  return id > 0 ? `/api/v1/site-logs/attachments/${id}/download` : "";
-}
-
-function attachmentPreviewUrl(row: Record<string, unknown>): string {
-  const id = Number(row.id || 0);
-  return id > 0 ? `/api/v1/site-logs/attachments/${id}/preview` : "";
-}
-
-function attachmentSectionCodeForRowSection(section: SectionKind): string {
-  const map: Record<string, string> = {
-    manpower: "MANPOWER",
-    equipment: "EQUIPMENT",
-    activity: "ACTIVITY",
-    material: "MATERIAL",
-    issue: "ISSUE",
-    report_attachment: "REPORT_ATTACHMENT",
-  };
-  return map[section] || "GENERAL";
-}
-
 function rowAttachmentFilesForRow(key: string, section: SectionKind, row: Record<string, unknown>, index: number): Record<string, unknown>[] {
-  const sectionCode = attachmentSectionCodeForRowSection(section);
-  const rowId = index + 1;
-  const uploaded = attachmentOptionsForKey(key).filter(
-    (item) => upper(item.section_code) === sectionCode && Number(item.row_id || 0) === rowId
-  );
-  const embedded = asArray(row.attachment_files);
-  const legacyId = Number(row.linked_attachment_id || 0);
-  const legacyName = String(row.linked_attachment_file_name || "").trim();
-  const legacyUrl = String(row.linked_attachment_download_url || "").trim();
-  const merged = [...embedded, ...uploaded];
-  if (section === "report_attachment" && legacyId > 0 && legacyName && !merged.some((item) => Number(item.id || 0) === legacyId)) {
-    merged.unshift({
-      id: legacyId,
-      file_name: legacyName,
-      file_kind: row.linked_attachment_file_kind,
-      download_url: legacyUrl,
-      preview_url: legacyId > 0 ? `/api/v1/site-logs/attachments/${legacyId}/preview` : "",
-    });
-  }
-  const seen = new Set<number>();
-  return merged.filter((item) => {
-    const id = Number(item.id || 0);
-    if (id <= 0) return true;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-}
-
-function reportAttachmentFilesForRow(key: string, row: Record<string, unknown>, index: number): Record<string, unknown>[] {
-  return rowAttachmentFilesForRow(key, "report_attachment", row, index);
-}
-
-function reportAttachmentFilesText(row: Record<string, unknown>): string {
-  const files = asArray(row.attachment_files);
-  if (files.length) return files.map((item) => String(item.file_name || "").trim()).filter(Boolean).join("، ");
-  return String(row.linked_attachment_file_name || "").trim();
-}
-
-function rowAttachmentFilesText(row: Record<string, unknown>): string {
-  const files = asArray(row.attachment_files);
-  if (!files.length) return "";
-  return files.map((item) => String(item.file_name || "").trim()).filter(Boolean).join("، ");
-}
-
-function attachmentFilesFromPayload(row: Record<string, unknown>, includeLegacyReportFile = false): Record<string, unknown>[] {
-  const files = [...asArray(row.attachment_files)];
-  if (includeLegacyReportFile) {
-    const legacyId = Number(row.linked_attachment_id || 0);
-    const legacyName = String(row.linked_attachment_file_name || "").trim();
-    if (legacyId > 0 && legacyName && !files.some((item) => Number(item.id || 0) === legacyId)) {
-      files.unshift({
-        id: legacyId,
-        file_name: legacyName,
-        file_kind: row.linked_attachment_file_kind,
-        download_url: row.linked_attachment_download_url,
-        preview_url: `/api/v1/site-logs/attachments/${legacyId}/preview`,
-      });
-    }
-  }
-  const seen = new Set<number>();
-  return files.filter((item) => {
-    const id = Number(item.id || 0);
-    if (id <= 0) return true;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-}
-
-function attachmentFileLinksHtml(files: Record<string, unknown>[]): string {
-  if (!files.length) return `<span class="sl-report-file-empty">-</span>`;
-  return `
-    <div class="sl-report-file-list">
-      ${files
-        .map((item) => {
-          const name = String(item.file_name || "").trim() || "file";
-          const previewUrl = String(item.preview_url || "").trim() || attachmentPreviewUrl(item);
-          const downloadUrl = String(item.download_url || "").trim() || attachmentDownloadUrl(item);
-          const id = Number(item.id || 0);
-          const preview = previewUrl
-            ? `<a class="sl-report-file-link" href="${stateBridge.esc(previewUrl)}" data-sl-action="preview-attachment" data-sl-attachment-id="${id}" data-sl-file-name="${stateBridge.esc(name)}">${stateBridge.esc(name)}</a>`
-            : `<span class="sl-report-file-name">${stateBridge.esc(name)}</span>`;
-          const download = downloadUrl
-            ? `<a class="sl-report-file-action" href="${stateBridge.esc(downloadUrl)}" download>دانلود</a>`
-            : "";
-          return `<span class="sl-report-file-item">${preview}${download}</span>`;
-        })
-        .join("")}
-    </div>
-  `;
+  return collectRowAttachmentFilesForRow(attachmentOptionsForKey(key), section, row, index);
 }
 
 function rowAttachmentFilesDetailHtml(row: Record<string, unknown>): string {
-  return attachmentFileLinksHtml(attachmentFilesFromPayload(row));
+  return buildRowAttachmentFilesDetailHtml(row, stateBridge.esc);
 }
 
 function reportAttachmentFilesDetailHtml(row: Record<string, unknown>): string {
-  return attachmentFileLinksHtml(attachmentFilesFromPayload(row, true));
+  return buildReportAttachmentFilesDetailHtml(row, stateBridge.esc);
 }
 
 function rowAttachmentFileCellHtml(
@@ -840,113 +677,27 @@ function optionHtml(
   current = "",
   fallbackLabel = ""
 ): string {
-  const normalizedCurrent = String(current ?? "").trim();
-  let hasCurrent = false;
-  const first = `<option value="">${stateBridge.esc(placeholder)}</option>`;
-  const extraRows = rows
-    .map((row) => {
-      const value = String(row[valueKey] ?? "").trim();
-      if (!value) return "";
-      if (normalizedCurrent && value === normalizedCurrent) hasCurrent = true;
-      const selected = value === normalizedCurrent ? " selected" : "";
-      const label = String(row[labelKey] ?? value);
-      return `<option value="${stateBridge.esc(value)}"${selected}>${stateBridge.esc(label)}</option>`;
-    })
-    .filter(Boolean)
-    .join("");
-  const legacyCurrent =
-    normalizedCurrent && !hasCurrent
-      ? `<option value="${stateBridge.esc(normalizedCurrent)}" selected data-legacy-option="1">${stateBridge.esc(
-          fallbackLabel || normalizedCurrent
-        )} (مقدار قبلی)</option>`
-      : "";
-  return first + legacyCurrent + extraRows;
+  return buildOptionHtml(rows, valueKey, labelKey, placeholder, current, fallbackLabel, stateBridge.esc);
 }
 
 function workStatusOptions(current = "ACTIVE"): string {
-  const rows = optionRowsFromCatalog("work_statuses");
-  if (!rows.length) {
-    const fallback = ["ACTIVE", "HOLIDAY", "INACTIVE"];
-    return fallback
-      .map((code) => `<option value="${code}"${upper(current) === code ? " selected" : ""}>${stateBridge.esc(workStatusLabelFa(code))}</option>`)
-      .join("");
-  }
-  const normalizedCurrent = upper(current) || "ACTIVE";
-  const hasCurrent = rows.some((row) => upper(row.code || "") === normalizedCurrent);
-  const rendered = rows
-    .map((row) => {
-      const code = upper(row.code || "");
-      if (!code) return "";
-      const selected = code === normalizedCurrent ? " selected" : "";
-      return `<option value="${stateBridge.esc(code)}"${selected}>${stateBridge.esc(String(row.label || workStatusLabelFa(code)))}</option>`;
-    })
-    .join("");
-  if (normalizedCurrent && !hasCurrent) {
-    return `${rendered}<option value="${stateBridge.esc(normalizedCurrent)}" selected>${stateBridge.esc(workStatusLabelFa(normalizedCurrent))}</option>`;
-  }
-  return rendered;
+  return buildWorkStatusOptions(optionRowsFromCatalog("work_statuses"), current, stateBridge.esc);
 }
 
 function workStatusFilterOptions(current = ""): string {
-  const rows = optionRowsFromCatalog("work_statuses");
-  const fallbackRows = [
-    { code: "ACTIVE", label: workStatusLabelFa("ACTIVE") },
-    { code: "HOLIDAY", label: workStatusLabelFa("HOLIDAY") },
-    { code: "INACTIVE", label: workStatusLabelFa("INACTIVE") },
-  ];
-  const options = rows.length ? rows : fallbackRows;
-  const normalizedCurrent = upper(current);
-  return options
-    .map((row) => {
-      const code = upper(row.code || "");
-      if (!code) return "";
-      const selected = normalizedCurrent === code ? " selected" : "";
-      return `<option value="${stateBridge.esc(code)}"${selected}>${stateBridge.esc(String(row.label || workStatusLabelFa(code)))}</option>`;
-    })
-    .join("");
+  return buildWorkStatusFilterOptions(optionRowsFromCatalog("work_statuses"), current, stateBridge.esc);
 }
 
 function workflowStatusOptions(current = "DRAFT"): string {
-  const rows = optionRowsFromCatalog("workflow_statuses");
-  if (!rows.length) {
-    const fallback = ["DRAFT", "RETURNED", "SUBMITTED", "VERIFIED"];
-    return fallback
-      .map((code) => `<option value="${code}"${upper(current) === code ? " selected" : ""}>${stateBridge.esc(statusLabelFa(code))}</option>`)
-      .join("");
-  }
-  const normalizedCurrent = upper(current);
-  const hasCurrent = rows.some((row) => upper(row.code || "") === normalizedCurrent);
-  const rendered = rows
-    .map((row) => {
-      const code = upper(row.code || "");
-      if (!code) return "";
-      const selected = code === upper(current) ? " selected" : "";
-      return `<option value="${stateBridge.esc(code)}"${selected}>${stateBridge.esc(statusLabelFa(code))}</option>`;
-    })
-    .join("");
-  if (normalizedCurrent && !hasCurrent) {
-    return `${rendered}<option value="${stateBridge.esc(normalizedCurrent)}" selected>${stateBridge.esc(statusLabelFa(normalizedCurrent))}</option>`;
-  }
-  return rendered;
+  return buildWorkflowStatusOptions(optionRowsFromCatalog("workflow_statuses"), current, stateBridge.esc);
 }
 
 function logTypeOptions(current = "DAILY"): string {
-  const rows = optionRowsFromCatalog("log_types");
-  if (!rows.length) {
-    return `<option value="DAILY"${upper(current) === "DAILY" ? " selected" : ""}>روزانه</option>`;
-  }
-  return rows
-    .map((row) => {
-      const code = upper(row.code || "");
-      if (!code) return "";
-      const selected = code === upper(current) ? " selected" : "";
-      return `<option value="${stateBridge.esc(code)}"${selected}>${stateBridge.esc(logTypeLabelFa(code))}</option>`;
-    })
-    .join("");
+  return buildLogTypeOptions(optionRowsFromCatalog("log_types"), current, stateBridge.esc);
 }
 
 function catalogCodeOptions(catalogKey: string, current = "", placeholder = "انتخاب..."): string {
-  return optionHtml(optionRowsFromCatalog(catalogKey), "code", "label", placeholder, upper(current), current);
+  return buildCatalogCodeOptions(optionRowsFromCatalog(catalogKey), current, placeholder, stateBridge.esc);
 }
 
 function optionRowsForField(key: string, field: SectionFieldDef): Record<string, unknown>[] {
@@ -957,68 +708,27 @@ function optionRowsForField(key: string, field: SectionFieldDef): Record<string,
 }
 
 function catalogDatalistOptions(rows: Record<string, unknown>[], valueKey: string, labelKey: string): string {
-  return rows
-    .map((row) => {
-      const value = String(row[valueKey] ?? "").trim();
-      if (!value) return "";
-      const label = catalogFieldLabel(row, valueKey, labelKey);
-      const hint = label && label !== value ? ` label="${stateBridge.esc(value)}"` : "";
-      return `<option value="${stateBridge.esc(label || value)}"${hint}></option>`;
-    })
-    .filter(Boolean)
-    .join("");
+  return buildCatalogDatalistOptions(rows, valueKey, labelKey, stateBridge.esc);
 }
 
 function materialCatalogRows(): Record<string, unknown>[] {
   return optionRowsFromCatalog("material_catalog");
 }
 
-function uniqueSortedValues(rows: Record<string, unknown>[], field: string): string[] {
-  const seen = new Map<string, string>();
-  rows.forEach((row) => {
-    const value = String(row[field] ?? "").trim();
-    if (!value) return;
-    const key = searchNeedle(value);
-    if (!seen.has(key)) seen.set(key, value);
-  });
-  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "fa"));
-}
-
 function materialCatalogMatchForRow(row: Record<string, unknown>): Record<string, unknown> | null {
-  const code = upper(row.material_code);
-  const title = searchNeedle(row.title);
-  if (!code && !title) return null;
-  return (
-    materialCatalogRows().find((item) => {
-      const itemCode = upper(item.code);
-      const itemTitle = searchNeedle(item.label);
-      if (code && itemCode === code) return true;
-      if (title && itemTitle === title) return true;
-      return false;
-    }) || null
-  );
+  return findMaterialCatalogMatchForRow(materialCatalogRows(), row);
 }
 
 function materialFilterValueForRow(row: Record<string, unknown>, filterKey: "category" | "main_group"): string {
-  const uiKey = filterKey === "category" ? "__material_category" : "__material_main_group";
-  const explicit = String(row[uiKey] ?? "").trim();
-  if (explicit) return explicit;
-  const match = materialCatalogMatchForRow(row);
-  return String(match?.[filterKey] ?? "").trim();
+  return resolveMaterialFilterValueForRow(materialCatalogRows(), row, filterKey);
 }
 
 function materialRowsForFilters(category: unknown, mainGroup: unknown): Record<string, unknown>[] {
-  const categoryNeedle = searchNeedle(category);
-  const groupNeedle = searchNeedle(mainGroup);
-  return materialCatalogRows().filter((row) => {
-    if (categoryNeedle && searchNeedle(row.category) !== categoryNeedle) return false;
-    if (groupNeedle && searchNeedle(row.main_group) !== groupNeedle) return false;
-    return true;
-  });
+  return filterMaterialRows(materialCatalogRows(), category, mainGroup);
 }
 
 function materialRowsForRow(row: Record<string, unknown>): Record<string, unknown>[] {
-  return materialRowsForFilters(materialFilterValueForRow(row, "category"), materialFilterValueForRow(row, "main_group"));
+  return filterMaterialRowsForRow(materialCatalogRows(), row);
 }
 
 function materialRowsForRowElement(rowEl: HTMLElement | null): Record<string, unknown>[] {
@@ -1033,22 +743,7 @@ function materialRowsForRowElement(rowEl: HTMLElement | null): Record<string, un
 }
 
 function materialFilterOptionHtml(values: string[], placeholder: string, current = ""): string {
-  const normalizedCurrent = searchNeedle(current);
-  const hasCurrent = normalizedCurrent && values.some((value) => searchNeedle(value) === normalizedCurrent);
-  const legacyCurrent =
-    normalizedCurrent && !hasCurrent
-      ? `<option value="${stateBridge.esc(current)}" selected>${stateBridge.esc(current)} (مقدار قبلی)</option>`
-      : "";
-  return (
-    `<option value="">${stateBridge.esc(placeholder)}</option>` +
-    legacyCurrent +
-    values
-      .map((value) => {
-        const selected = searchNeedle(value) === normalizedCurrent ? " selected" : "";
-        return `<option value="${stateBridge.esc(value)}"${selected}>${stateBridge.esc(value)}</option>`;
-      })
-      .join("")
-  );
+  return buildMaterialFilterOptionHtml(values, placeholder, current, stateBridge.esc);
 }
 
 function materialFilterSelectHtml(
@@ -1056,21 +751,11 @@ function materialFilterSelectHtml(
   row: Record<string, unknown>,
   disabled: string
 ): string {
-  const filterKey = field.materialFilter || "category";
-  const category = materialFilterValueForRow(row, "category");
-  const current = materialFilterValueForRow(row, filterKey);
-  const rows = filterKey === "main_group" ? materialRowsForFilters(category, "") : materialCatalogRows();
-  const values = uniqueSortedValues(rows, filterKey);
-  const placeholder = filterKey === "category" ? "رشته" : "گروه اصلی";
-  return `
-    <select class="module-crud-select sl-row-input" data-sl-field="${stateBridge.esc(field.key)}" data-sl-material-filter="${stateBridge.esc(filterKey)}"${disabled}>
-      ${materialFilterOptionHtml(values, placeholder, current)}
-    </select>
-  `;
+  return buildMaterialFilterSelectHtml(field, materialCatalogRows(), row, disabled, stateBridge.esc);
 }
 
 function materialTitleDatalistForRowElement(rowEl: HTMLElement | null): string {
-  return catalogDatalistOptions(materialRowsForRowElement(rowEl), "label", "label");
+  return buildMaterialTitleDatalistOptions(materialRowsForRowElement(rowEl), stateBridge.esc);
 }
 
 function syncMaterialTitleDatalist(rowEl: HTMLElement | null): void {
@@ -1127,195 +812,28 @@ function handleMaterialFilterChange(select: HTMLSelectElement): void {
   syncMaterialTitleDatalist(rowEl);
 }
 
-function matchCatalogTypeaheadRow(
-  rows: Record<string, unknown>[],
-  query: unknown,
-  valueKey: string,
-  labelKey: string,
-  exactOnly = false
-): Record<string, unknown> | null {
-  const q = searchNeedle(query);
-  if (!q) return null;
-  const ranked = rows
-    .map((row) => {
-      const value = String(row[valueKey] ?? "").trim();
-      const label = catalogFieldLabel(row, valueKey, labelKey);
-      const values = [value, label, `${value} ${label}`, `${label} ${value}`].filter(Boolean);
-      let rank = 999;
-      values.forEach((item) => {
-        const candidate = searchNeedle(item);
-        if (!candidate) return;
-        if (candidate === q) rank = Math.min(rank, 0);
-        else if (!exactOnly && candidate.startsWith(q)) rank = Math.min(rank, 1);
-        else if (!exactOnly && candidate.includes(q)) rank = Math.min(rank, 2);
-      });
-      return { row, rank };
-    })
-    .filter((item) => item.rank < 999)
-    .sort((a, b) => a.rank - b.rank);
-  return ranked[0]?.row || null;
-}
-
-function catalogDisplayValue(
-  rawValue: unknown,
-  rows: Record<string, unknown>[],
-  valueKey: string,
-  labelKey: string,
-  useDisplayLabel: boolean
-): string {
-  const current = String(rawValue ?? "").trim();
-  if (!current) return "";
-  const row = rows.find((item) => String(item[valueKey] ?? "").trim() === current);
-  return useDisplayLabel && row ? catalogFieldLabel(row, valueKey, labelKey) : current;
-}
-
-function activityOptionLabel(row: Record<string, unknown>): string {
-  const code = String(row.activity_code ?? "").trim();
-  const title = String(row.activity_title ?? "").trim();
-  const activityType = String(row.activity_type ?? "").trim();
-  const workPackage = String(row.work_package ?? "").trim();
-  const wbsCode = String(row.wbs_code ?? "").trim();
-  const floor = String(row.floor ?? "").trim();
-  const location = String(row.default_location ?? "").trim();
-  const unit = String(row.default_unit ?? "").trim();
-  const scopeLabel = String(row.scope_label ?? "").trim();
-  return [code, title, activityType, workPackage, wbsCode, floor, location, unit, scopeLabel].filter(Boolean).join(" | ");
-}
-
 function activityOptionDatalistOptions(key: string): string {
-  return activityOptionsForKey(key)
-    .map((row) => {
-      const id = Number(row.id || 0);
-      if (id <= 0) return "";
-      return `<option value="${stateBridge.esc(activityOptionLabel(row))}"></option>`;
-    })
-    .filter(Boolean)
-    .join("");
+  return buildActivityOptionDatalistOptions(activityOptionsForKey(key), stateBridge.esc);
 }
 
 function activityTitleDatalistOptions(key: string): string {
-  return activityOptionsForKey(key)
-    .map((row) => {
-      const label = activityOptionLabel(row);
-      if (!label) return "";
-      return `<option value="${stateBridge.esc(label)}"></option>`;
-    })
-    .filter(Boolean)
-    .join("");
+  return buildActivityTitleDatalistOptions(activityOptionsForKey(key), stateBridge.esc);
 }
 
 function matchActivityOption(key: string, query: unknown, exactOnly = false): Record<string, unknown> | null {
-  const q = searchNeedle(query);
-  if (!q) return null;
-  const ranked = activityOptionsForKey(key)
-    .map((row) => {
-      const values = [
-        activityOptionLabel(row),
-        row.activity_code,
-        row.activity_title,
-        row.activity_type,
-        row.activity_type_code,
-        row.work_package,
-        row.floor,
-        row.wbs_code,
-        row.default_quantity,
-        row.default_location,
-        row.default_unit,
-        row.scope_label,
-      ];
-      let rank = 999;
-      values.forEach((item) => {
-        const candidate = searchNeedle(item);
-        if (!candidate) return;
-        if (candidate === q) rank = Math.min(rank, 0);
-        else if (!exactOnly && candidate.startsWith(q)) rank = Math.min(rank, 1);
-        else if (!exactOnly && candidate.includes(q)) rank = Math.min(rank, 2);
-      });
-      return { row, rank };
-    })
-    .filter((item) => item.rank < 999)
-    .sort((a, b) => a.rank - b.rank);
-  return ranked[0]?.row || null;
-}
-
-function pmsStepsForActivityRow(key: string, row: Record<string, unknown>): Record<string, unknown>[] {
-  const direct = asArray(row.pms_steps);
-  if (direct.length) return direct;
-  const mappingId = Number(row.pms_mapping_id || 0);
-  const externalRef = String(row.external_ref || "");
-  const catalogId = Number((externalRef.match(/site_log_activity_catalog:(\d+)/) || [])[1] || 0);
-  const option = activityOptionsForKey(key).find((item) => {
-    if (mappingId > 0 && Number(item.pms_mapping_id || 0) === mappingId) return true;
-    if (catalogId > 0 && Number(item.id || 0) === catalogId) return true;
-    return false;
-  });
-  return asArray(option?.pms_steps);
-}
-
-function pmsStepDisplayValue(step: Record<string, unknown>): string {
-  const code = String(step.step_code ?? "").trim();
-  const title = String(step.step_title ?? code).trim();
-  const weight = Number(step.weight_pct || 0);
-  return [code, title, weight ? formatNumber(weight, 0, "%") : ""].filter(Boolean).join(" | ");
+  return findActivityOption(activityOptionsForKey(key), query, exactOnly);
 }
 
 function pmsStepTypeaheadHtml(key: string, row: Record<string, unknown>, disabled: string, listScope: string): string {
-  const steps = pmsStepsForActivityRow(key, row);
-  const current = String(row.pms_step_code ?? "").trim();
-  if (!steps.length && !current) {
-    return `<input class="module-crud-input sl-typeahead-input" type="text" value="بدون PMS" disabled>`;
-  }
-  const optionRows = steps.slice();
-  if (current && !optionRows.some((step) => String(step.step_code ?? "").trim() === current)) {
-    optionRows.push({
-      step_code: current,
-      step_title: row.pms_step_title || current,
-      weight_pct: row.pms_step_weight_pct || 0,
-    });
-  }
-  const currentStep = optionRows.find((step) => String(step.step_code ?? "").trim() === current);
-  const display = currentStep
-    ? pmsStepDisplayValue(currentStep)
-    : [current, row.pms_step_title, row.pms_step_weight_pct ? formatNumber(Number(row.pms_step_weight_pct || 0), 0, "%") : ""]
-        .filter(Boolean)
-        .join(" | ");
-  const listId = `sl-pms-step-list-${key}-${listScope}`;
-  const options = optionRows
-    .map((step) => `<option value="${stateBridge.esc(pmsStepDisplayValue(step))}"></option>`)
-    .join("");
-  return `
-    <div class="sl-typeahead-control">
-      <input type="hidden" class="sl-row-input" data-sl-field="pms_step_code" value="${stateBridge.esc(current)}">
-      <input class="module-crud-input sl-typeahead-input" type="text" list="${stateBridge.esc(listId)}" value="${stateBridge.esc(display)}" data-sl-typeahead="pms-step" data-sl-target-field="pms_step_code"${disabled} placeholder="کد یا عنوان PMS...">
-      <datalist id="${stateBridge.esc(listId)}">${options}</datalist>
-    </div>
-  `;
+  return buildPmsStepTypeaheadHtml(activityOptionsForKey(key), key, row, disabled, listScope, stateBridge.esc);
 }
 
 function activityTitleTypeaheadHtml(key: string, row: Record<string, unknown>, disabled: string, listScope: string): string {
-  const current = String(row.activity_title ?? "").trim();
-  const listId = `sl-activity-title-list-${key}-${listScope}`;
-  const placeholder = activityOptionsForKey(key).length ? "کد، عنوان، طبقه، محل یا واحد را بنویسید..." : "عنوان فعالیت را بنویسید...";
-  return `
-    <div class="sl-typeahead-control">
-      <input class="module-crud-input sl-row-input sl-typeahead-input" data-sl-field="activity_title" type="text" list="${stateBridge.esc(listId)}" value="${stateBridge.esc(current)}" data-sl-typeahead="activity-title"${disabled} placeholder="${stateBridge.esc(placeholder)}">
-      <datalist id="${stateBridge.esc(listId)}" data-sl-activity-title-list="${stateBridge.esc(key)}">${activityTitleDatalistOptions(key)}</datalist>
-    </div>
-  `;
+  return buildActivityTitleTypeaheadHtml(activityOptionsForKey(key), key, row, disabled, listScope, stateBridge.esc);
 }
 
 function activityPickerHtml(key: string): string {
-  const options = activityOptionsForKey(key);
-  const placeholder = options.length ? "کد، عنوان، محل یا واحد فعالیت را بنویسید..." : "برای این قرارداد کاتالوگ فعالیتی تعریف نشده است";
-  return `
-    <div class="sl-section-toolbar">
-      <div class="sl-typeahead-control">
-        <input id="sl-activity-picker-${key}" class="module-crud-input sl-typeahead-input" type="text" list="sl-activity-picker-list-${key}" data-sl-typeahead="activity-picker" placeholder="${stateBridge.esc(placeholder)}">
-        <datalist id="sl-activity-picker-list-${key}">${activityOptionDatalistOptions(key)}</datalist>
-      </div>
-      <button type="button" class="btn-archive-icon" data-sl-action="add-activity-option">افزودن از فهرست</button>
-    </div>
-  `;
+  return buildActivityPickerHtml(activityOptionsForKey(key), key, stateBridge.esc);
 }
 
 function sectionTableHtml(section: SectionKind, key: string): string {
@@ -1437,23 +955,7 @@ function materialTitleTypeaheadHtml(
   disabled: string,
   listScope: string
 ): string {
-  const rows = materialRowsForRow(row);
-  const rawValue = String(row[field.key] ?? "");
-  const listId = `sl-material-title-list-${key}-${listScope}`;
-  const options = catalogDatalistOptions(rows, "label", "label");
-  const placeholder = materialCatalogRows().length
-    ? "بعد از انتخاب رشته/گروه، عنوان مصالح را جستجو کنید"
-    : "برای مصالح کاتالوگی تعریف نشده است";
-  return `
-    <div class="sl-typeahead-control">
-      <input class="module-crud-input sl-row-input sl-typeahead-input" data-sl-field="title" type="text" list="${stateBridge.esc(
-        listId
-      )}" value="${stateBridge.esc(rawValue)}" data-sl-typeahead="catalog" data-sl-catalog="material_catalog" data-sl-value-key="label" data-sl-label-key="label" data-sl-target-field="title"${disabled} placeholder="${stateBridge.esc(
-        placeholder
-      )}">
-      <datalist id="${stateBridge.esc(listId)}">${options}</datalist>
-    </div>
-  `;
+  return buildMaterialTitleTypeaheadHtml(materialCatalogRows(), key, field.key, row, disabled, listScope, stateBridge.esc);
 }
 
 function rowFieldControlHtml(
@@ -1580,7 +1082,7 @@ function buildBoardCard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps)
 
       <div class="module-crud-toolbar">
         <div class="module-crud-toolbar-left">
-          ${capabilities.canCreate ? `<button type="button" class="btn btn-primary" data-sl-action="open-form">Ú¯Ø²Ø§Ø±Ø´ Ú©Ø§Ø±Ú¯Ø§Ù‡</button>` : ""}
+          ${capabilities.canCreate ? `<button type="button" class="btn btn-primary" data-sl-action="open-form">گزارش کارگاه</button>` : ""}
           <button type="button" class="btn-archive-icon" data-sl-action="refresh"><span class="material-icons-round">refresh</span></button>
         </div>
         <div class="module-crud-toolbar-right" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;flex:1 1 100%;min-width:0;width:100%;">
@@ -1859,19 +1361,8 @@ function setControlDisabled(id: string, disabled: boolean): void {
 
 function syncGeneralInfoLock(moduleKey: string, tabKey: string, mode: FormMode): void {
   const key = keyOf(moduleKey, tabKey);
-  const locked = mode === "verify" || mode === "detail";
-  [
-    `sl-form-project-${key}`,
-    `sl-form-organization-${key}`,
-    `sl-form-contract-subject-${key}`,
-    `sl-form-log-type-${key}`,
-    `sl-form-log-date-${key}`,
-    `sl-form-work-status-${key}`,
-    `sl-form-shift-${key}`,
-    `sl-form-weather-${key}`,
-    `sl-form-current-work-${key}`,
-    `sl-form-next-plan-${key}`,
-  ].forEach((id) => setControlDisabled(id, locked));
+  const locked = isSiteLogGeneralInfoLocked(mode);
+  siteLogGeneralInfoControlIds(key).forEach((id) => setControlDisabled(id, locked));
   shamsiRegistryByKey[key]?.syncAll();
 }
 
@@ -1881,7 +1372,7 @@ function setFormMode(moduleKey: string, tabKey: string, mode: FormMode): void {
   setValue(`sl-form-mode-${key}`, mode);
   syncGeneralInfoLock(moduleKey, tabKey, mode);
   const returnAction = getElement(`sl-return-action-${key}`);
-  if (returnAction instanceof HTMLElement) returnAction.hidden = mode !== "verify";
+  if (returnAction instanceof HTMLElement) returnAction.hidden = !shouldShowSiteLogReturnAction(mode);
 }
 
 function showFormMode(moduleKey: string, tabKey: string): void {
@@ -1948,7 +1439,7 @@ function rerenderSection(moduleKey: string, tabKey: string, section: SectionKind
 }
 
 function rerenderAttachmentAwareSections(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): void {
-  (["manpower", "equipment", "activity", "material", "issue", "report_attachment"] as SectionKind[]).forEach((section) => {
+  SECTION_KINDS.forEach((section) => {
     rerenderSection(moduleKey, tabKey, section, deps);
   });
 }
@@ -1991,33 +1482,13 @@ function setRowFieldValue(rowEl: HTMLElement | null, field: string, value: unkno
   if (visibleEl && visibleEl !== fieldEl) visibleEl.value = textValue;
 }
 
-function cumulativeRowKey(section: "activity" | "material", row: Record<string, unknown>): string {
-  const values =
-    section === "activity"
-      ? [row.activity_code, row.pms_step_code, row.location, row.floor, row.unit]
-      : [row.material_code, row.consumption_location, row.consumption_floor, row.unit];
-  return values.map((item) => upper(item)).join("|");
-}
-
-function previousCumulativeForRow(key: string, section: "activity" | "material", row: Record<string, unknown>): number {
-  const lookupKey = cumulativeRowKey(section, row);
-  if (!lookupKey.replace(/\|/g, "")) return 0;
-  const sectionRows = asRecord(cumulativeSnapshotByKey[key]?.[section]);
-  const matched = asRecord(sectionRows[lookupKey]);
-  return toNumber(matched.previous_cumulative_quantity) ?? 0;
-}
-
 function applyAutoCumulativeToRow(moduleKey: string, tabKey: string, section: SectionKind, rowEl: HTMLElement | null, overwrite = true): void {
   if (section !== "activity" && section !== "material") return;
   if (!(rowEl instanceof HTMLElement)) return;
   const key = keyOf(moduleKey, tabKey);
   const row = rowFieldSnapshot(rowEl);
   if (!overwrite && String(row.cumulative_quantity ?? "").trim()) return;
-  const dailyField = section === "activity" ? "today_quantity" : "consumed_quantity";
-  const dailyValue = toNumber(row[dailyField]) ?? 0;
-  const previousValue = previousCumulativeForRow(key, section, row);
-  const total = previousValue + dailyValue;
-  setRowFieldValue(rowEl, "cumulative_quantity", total > 0 ? formatInputNumber(total) : "");
+  setRowFieldValue(rowEl, "cumulative_quantity", autoCumulativeValueForRow(cumulativeSnapshotByKey[key], section, row));
 }
 
 function applyAutoCumulativeFromTarget(moduleKey: string, tabKey: string, target: HTMLElement | null): void {
@@ -2029,10 +1500,7 @@ function applyAutoCumulativeFromTarget(moduleKey: string, tabKey: string, target
   if (!rowEl) return;
   const field = String((target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).dataset?.slField || "").trim();
   const targetField = String((target as HTMLInputElement).dataset?.slTargetField || "").trim();
-  const triggerFields =
-    section === "activity"
-      ? ["activity_code", "activity_title", "pms_step_code", "location", "floor", "unit", "today_quantity"]
-      : ["material_code", "title", "consumption_location", "consumption_floor", "unit", "consumed_quantity"];
+  const triggerFields = cumulativeTriggerFields(section);
   if (!triggerFields.includes(field) && !triggerFields.includes(targetField)) return;
   applyAutoCumulativeToRow(moduleKey, tabKey, section, rowEl);
 }
@@ -2040,7 +1508,7 @@ function applyAutoCumulativeFromTarget(moduleKey: string, tabKey: string, target
 function applyAutoCumulativeToVisibleRows(moduleKey: string, tabKey: string): void {
   const key = keyOf(moduleKey, tabKey);
   if (currentFormMode(moduleKey, tabKey) !== "create") return;
-  (["activity", "material"] as SectionKind[]).forEach((section) => {
+  AUTO_CUMULATIVE_SECTION_KINDS.forEach((section) => {
     const body = getElement(sectionBodyId(section, key));
     body?.querySelectorAll<HTMLElement>("tr[data-sl-row-index]").forEach((rowEl) => {
       applyAutoCumulativeToRow(moduleKey, tabKey, section, rowEl, false);
@@ -2244,24 +1712,7 @@ function applyActivityTitleTypeaheadValue(moduleKey: string, tabKey: string, inp
 }
 
 function matchPmsStep(key: string, row: Record<string, unknown>, query: unknown, exactOnly = false): Record<string, unknown> | null {
-  const q = searchNeedle(query);
-  if (!q) return null;
-  const ranked = pmsStepsForActivityRow(key, row)
-    .map((step) => {
-      const values = [pmsStepDisplayValue(step), step.step_code, step.step_title, step.weight_pct];
-      let rank = 999;
-      values.forEach((item) => {
-        const candidate = searchNeedle(item);
-        if (!candidate) return;
-        if (candidate === q) rank = Math.min(rank, 0);
-        else if (!exactOnly && candidate.startsWith(q)) rank = Math.min(rank, 1);
-        else if (!exactOnly && candidate.includes(q)) rank = Math.min(rank, 2);
-      });
-      return { step, rank };
-    })
-    .filter((item) => item.rank < 999)
-    .sort((a, b) => a.rank - b.rank);
-  return ranked[0]?.step || null;
+  return findPmsStep(activityOptionsForKey(key), row, query, exactOnly);
 }
 
 function applyPmsStepTypeaheadValue(moduleKey: string, tabKey: string, input: HTMLInputElement, commit = false): void {
@@ -2399,97 +1850,8 @@ function fillFormFromLog(moduleKey: string, tabKey: string, row: Record<string, 
   setDrawerDirty(moduleKey, tabKey, false);
 }
 
-function sumRows(rows: Record<string, unknown>[], key: string): number | null {
-  let hasValue = false;
-  const total = rows.reduce((sum, row) => {
-    const value = toNumber(row[key]);
-    if (value === null) return sum;
-    hasValue = true;
-    return sum + value;
-  }, 0);
-  return hasValue ? total : null;
-}
-
-function avgRows(rows: Record<string, unknown>[], key: string): number | null {
-  const values = rows
-    .map((row) => toNumber(row[key]))
-    .filter((value): value is number => value !== null);
-  if (!values.length) return null;
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function renderDetailPill(label: string, value: string, tone = "muted"): string {
-  return `
-    <div class="sl-report-pill ${tone ? `is-${tone}` : ""}">
-      <span class="sl-report-pill-label">${stateBridge.esc(label)}</span>
-      <strong class="sl-report-pill-value">${stateBridge.esc(value)}</strong>
-    </div>
-  `;
-}
-
-function renderMetaItem(label: string, value: unknown, extraClass = ""): string {
-  return `
-    <div class="sl-report-meta-item ${extraClass}">
-      <span class="sl-report-meta-label">${stateBridge.esc(label)}</span>
-      <strong class="sl-report-meta-value">${stateBridge.esc(textValue(value))}</strong>
-    </div>
-  `;
-}
-
-function renderCompareMetric(
-  title: string,
-  icon: string,
-  claimedValue: string,
-  verifiedValue: string,
-  note: string,
-  claimedLabel = "اعلامی پیمانکار",
-  verifiedLabel = "تایید مشاور"
-): string {
-  return `
-    <article class="sl-report-metric">
-      <div class="sl-report-metric-head">
-        <span class="material-icons-round">${stateBridge.esc(icon)}</span>
-        <strong>${stateBridge.esc(title)}</strong>
-      </div>
-      <div class="sl-report-metric-values">
-        <div class="sl-report-metric-side is-claimed">
-          <span>${stateBridge.esc(claimedLabel)}</span>
-          <strong>${stateBridge.esc(claimedValue)}</strong>
-        </div>
-        <div class="sl-report-metric-side is-verified">
-          <span>${stateBridge.esc(verifiedLabel)}</span>
-          <strong>${stateBridge.esc(verifiedValue)}</strong>
-        </div>
-      </div>
-      <div class="sl-report-metric-note">${stateBridge.esc(note)}</div>
-    </article>
-  `;
-}
-
-function renderSectionCard(title: string, subtitle: string, body: string, count = 0): string {
-  return `
-    <section class="sl-report-section">
-      <div class="sl-report-section-head">
-        <div>
-          <h4 class="sl-report-section-title">${stateBridge.esc(title)}</h4>
-          <p class="sl-report-section-subtitle">${stateBridge.esc(subtitle)}</p>
-        </div>
-        <span class="doc-muted-pill">${count} ردیف</span>
-      </div>
-      ${body}
-    </section>
-  `;
-}
-
-function renderEmptySection(message: string): string {
-  return `<div class="sl-report-empty">${stateBridge.esc(message)}</div>`;
-}
-
 function catalogLabel(listKey: string, matchKey: string, value: unknown, labelKey: string): string {
-  const target = String(value ?? "").trim();
-  if (!target) return "—";
-  const row = optionRowsFromCatalog(listKey).find((item) => String(item[matchKey] ?? "").trim() === target);
-  return String(row?.[labelKey] ?? target).trim() || target;
+  return catalogRowsLabel(optionRowsFromCatalog(listKey), matchKey, value, labelKey);
 }
 
 function projectName(value: unknown): string {
@@ -2498,610 +1860,6 @@ function projectName(value: unknown): string {
 
 function disciplineName(value: unknown): string {
   return catalogLabel("disciplines", "code", value, "name");
-}
-
-function renderSignatureStage(title: string, person: unknown, dateValue: unknown, tone = "default"): string {
-  const personText = textValue(person, "ثبت نشده");
-  const dateText = personText === "ثبت نشده" ? "—" : formatShamsiDateTime(dateValue);
-  return `
-    <article class="sl-report-signature-card is-${tone}">
-      <div class="sl-report-signature-title">${stateBridge.esc(title)}</div>
-      <div class="sl-report-signature-name">${stateBridge.esc(personText)}</div>
-      <div class="sl-report-signature-date">${stateBridge.esc(dateText)}</div>
-      <div class="sl-report-signature-line">مهر / امضا</div>
-    </article>
-  `;
-}
-
-function renderApprovalFlow(row: Record<string, unknown>): string {
-  const body = `
-    <div class="sl-report-signature-grid">
-      ${renderSignatureStage("ثبت اولیه", row.created_by_name, row.created_at, "created")}
-      ${renderSignatureStage("ارسال پیمانکار", row.submitted_by_name, row.submitted_at, "submitted")}
-      ${renderSignatureStage("تایید مشاور", row.verified_by_name, row.verified_at, "verified")}
-    </div>
-  `;
-  return renderSectionCard("گردش ثبت و تایید", "این بخش برای نسخه‌ی چاپی و بایگانی گزارش قابل استفاده است.", body, 3);
-}
-
-function summaryBlockText(row: Record<string, unknown>, key: "current_work_summary" | "next_plan_summary"): string {
-  const direct = String(row[key] ?? "").trim();
-  if (direct) return direct;
-  if (key === "current_work_summary") return String(row.summary ?? "").trim();
-  return "";
-}
-
-function renderNarrativeSummaryBoxes(row: Record<string, unknown>, printable = false): string {
-  const currentText = summaryBlockText(row, "current_work_summary");
-  const nextPlanText = summaryBlockText(row, "next_plan_summary");
-  const emptyText = printable ? "—" : "ثبت نشده";
-  return `
-    <div class="sl-report-summary-grid">
-      <article class="sl-report-summary-box">
-        <div class="sl-report-summary-box-title">کارهای در حال انجام</div>
-        <div class="sl-report-summary-box-text">${stateBridge.esc(currentText || emptyText)}</div>
-      </article>
-      <article class="sl-report-summary-box">
-        <div class="sl-report-summary-box-title">برنامه بعدی</div>
-        <div class="sl-report-summary-box-text">${stateBridge.esc(nextPlanText || emptyText)}</div>
-      </article>
-    </div>
-  `;
-}
-
-function buildPrintMetricsHtml(row: Record<string, unknown>): string {
-  const manpowerRows = asArray(row.manpower_rows);
-  const equipmentRows = asArray(row.equipment_rows);
-  const activityRows = asArray(row.activity_rows);
-  const blockedActivities = activityRows.filter((item) => String(item.stop_reason ?? "").trim()).length;
-  return `
-    <section class="summary-grid">
-      <div class="summary-card">
-        <span>تعداد نفرات</span>
-        <strong>${escHtml(formatNumber(sumRows(manpowerRows, "claimed_count"), 0, " نفر"))}</strong>
-        <em>تاییدی: ${escHtml(formatNumber(sumRows(manpowerRows, "verified_count"), 0, " نفر"))}</em>
-      </div>
-      <div class="summary-card">
-        <span>ساعات نفرات</span>
-        <strong>${escHtml(formatNumber(sumRows(manpowerRows, "claimed_hours"), 1, " ساعت"))}</strong>
-        <em>تاییدی: ${escHtml(formatNumber(sumRows(manpowerRows, "verified_hours"), 1, " ساعت"))}</em>
-      </div>
-      <div class="summary-card">
-        <span>تعداد تجهیزات</span>
-        <strong>${escHtml(formatNumber(sumRows(equipmentRows, "claimed_count"), 0, " دستگاه"))}</strong>
-        <em>تاییدی: ${escHtml(formatNumber(sumRows(equipmentRows, "verified_count"), 0, " دستگاه"))}</em>
-      </div>
-      <div class="summary-card">
-        <span>ساعات تجهیزات</span>
-        <strong>${escHtml(formatNumber(sumRows(equipmentRows, "claimed_hours"), 1, " ساعت"))}</strong>
-        <em>تاییدی: ${escHtml(formatNumber(sumRows(equipmentRows, "verified_hours"), 1, " ساعت"))}</em>
-      </div>
-      <div class="summary-card">
-        <span>فعالیت‌های اجرایی</span>
-        <strong>${escHtml(formatNumber(activityRows.length || 0, 0, " ردیف"))}</strong>
-        <em>متوقف: ${escHtml(formatNumber(blockedActivities, 0, " ردیف"))}</em>
-      </div>
-    </section>
-  `;
-}
-
-function buildPrintTableHtml(
-  title: string,
-  subtitle: string,
-  headers: string[],
-  rowsHtml: string,
-  emptyMessage: string
-): string {
-  const body = rowsHtml || `<tr><td colspan="${headers.length}" class="empty-row">${escHtml(emptyMessage)}</td></tr>`;
-  return `
-    <section class="print-section">
-      <div class="print-section-head">
-        <div>
-          <h3>${escHtml(title)}</h3>
-          <p>${escHtml(subtitle)}</p>
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>${headers.map((header) => `<th>${escHtml(header)}</th>`).join("")}</tr>
-        </thead>
-        <tbody>${body}</tbody>
-      </table>
-    </section>
-  `;
-}
-
-function printRows(rows: Record<string, unknown>[], maxRows: number): Record<string, unknown>[] {
-  return rows.slice(0, Math.max(0, maxRows));
-}
-
-function printOmittedRow(totalRows: number, maxRows: number, colSpan: number): string {
-  const omitted = totalRows - maxRows;
-  if (omitted <= 0) return "";
-  return `<tr class="omitted-row"><td colspan="${colSpan}">ادامه ${escHtml(formatNumber(omitted, 0))} ردیف دیگر در سامانه ثبت شده است.</td></tr>`;
-}
-
-function buildSiteLogPrintInfoTableHtml(row: Record<string, unknown>): string {
-  return `
-    <table class="info-table">
-      <tbody>
-        <tr>
-          <td><span>شماره گزارش</span><strong>${escHtml(textValue(row.log_no))}</strong></td>
-          <td><span>تاریخ گزارش</span><strong>${escHtml(formatShamsiDate(row.log_date))}</strong></td>
-          <td><span>نوع گزارش</span><strong>${escHtml(logTypeLabelFa(row.log_type))}</strong></td>
-          <td><span>وضعیت</span><strong>${escHtml(statusLabelFa(row.status_code))}</strong></td>
-          <td><span>وضعیت کارگاه</span><strong>${escHtml(workStatusLabelFa(row.work_status))}</strong></td>
-          <td><span>شیفت</span><strong>${escHtml(textValue(row.shift_label || row.shift))}</strong></td>
-        </tr>
-        <tr>
-          <td><span>پروژه</span><strong>${escHtml(projectName(row.project_code))}</strong></td>
-          <td><span>سازمان</span><strong>${escHtml(textValue(row.organization_name))}</strong></td>
-          <td><span>موضوع قرارداد</span><strong>${escHtml(textValue(row.contract_subject))}</strong></td>
-          <td><span>شماره قرارداد</span><strong>${escHtml(textValue(row.contract_number))}</strong></td>
-          <td><span>بلوک قرارداد</span><strong>${escHtml(textValue(row.contract_block))}</strong></td>
-          <td><span>وضعیت جوی</span><strong>${escHtml(textValue(row.weather_label || row.weather))}</strong></td>
-        </tr>
-      </tbody>
-    </table>
-  `;
-}
-
-function buildSiteLogPrintHtml(row: Record<string, unknown>, mode: "summary" | "full" = "full"): string {
-  const projectTitle = projectName(row.project_code);
-  const organizationTitle = textValue(row.organization_name);
-  const manpowerRows = asArray(row.manpower_rows);
-  const equipmentRows = asArray(row.equipment_rows);
-  const activityRows = asArray(row.activity_rows);
-  const materialRows = asArray(row.material_rows);
-  const issueRows = asArray(row.issue_rows);
-  const printTime = formatShamsiDateTime(new Date().toISOString());
-  const compactActivityRows = printRows(activityRows, 4);
-  const compactManpowerRows = printRows(manpowerRows, 3);
-  const compactEquipmentRows = printRows(equipmentRows, 3);
-  const compactMaterialRows = printRows(materialRows, 2);
-  const compactIssueRows = printRows(issueRows, 3);
-
-  const manpowerTable = buildPrintTableHtml(
-    "نفرات",
-    "اعلام پیمانکار و تایید مشاور",
-    ["#", "کد", "عنوان", "واحد کاری", "محل", "طبقه", "تعداد اعلامی", "ساعت اعلامی", "تعداد تاییدی", "ساعت تاییدی", "توضیحات"],
-    compactManpowerRows
-      .map(
-        (item, index) => `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escHtml(textValue(item.role_code))}</td>
-            <td>${escHtml(textValue(item.role_label))}</td>
-            <td>${escHtml(textValue(item.work_section_label))}</td>
-            <td>${escHtml(textValue(item.work_location))}</td>
-            <td>${escHtml(textValue(item.work_floor))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.claimed_count), 0))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.claimed_hours), 1))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.verified_count), 0))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.verified_hours), 1))}</td>
-            <td>${escHtml(textValue(item.note))}</td>
-          </tr>
-        `
-      )
-      .join("") + printOmittedRow(manpowerRows.length, compactManpowerRows.length, 11),
-    "ردیف نفرات برای این گزارش ثبت نشده است."
-  );
-
-  const equipmentTable = buildPrintTableHtml(
-    "تجهیزات",
-    "تعداد، وضعیت و ساعات تجهیز",
-    ["#", "کد", "عنوان", "محل کارکرد", "طبقه کارکرد", "تعداد اعلامی", "وضعیت اعلامی", "ساعت اعلامی", "تعداد تاییدی", "وضعیت تاییدی", "ساعت تاییدی", "توضیحات"],
-    compactEquipmentRows
-      .map(
-        (item, index) => `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escHtml(textValue(item.equipment_code))}</td>
-            <td>${escHtml(textValue(item.equipment_label))}</td>
-            <td>${escHtml(textValue(item.work_location))}</td>
-            <td>${escHtml(textValue(item.work_floor))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.claimed_count), 0))}</td>
-            <td>${escHtml(textValue(item.claimed_status))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.claimed_hours), 1))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.verified_count), 0))}</td>
-            <td>${escHtml(textValue(item.verified_status))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.verified_hours), 1))}</td>
-            <td>${escHtml(textValue(item.note))}</td>
-          </tr>
-        `
-      )
-      .join("") + printOmittedRow(equipmentRows.length, compactEquipmentRows.length, 12),
-    "ردیف تجهیز برای این گزارش ثبت نشده است."
-  );
-
-  const activityTable = buildPrintTableHtml(
-    "فعالیت‌های اجرایی",
-    "فعالیت‌های روز و مقدار تجمیعی",
-    ["#", "کد", "عنوان فعالیت", "مرحله PMS", "محل", "طبقه", "واحد", "نفرات", "امروز", "تجمیعی", "وضعیت", "علت توقف", "توضیح"],
-    compactActivityRows
-      .map(
-        (item, index) => `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escHtml(textValue(item.activity_code))}</td>
-            <td>${escHtml(textValue(item.activity_title))}</td>
-            <td>${escHtml([textValue(item.pms_step_title), item.pms_step_weight_pct ? formatNumber(toNumber(item.pms_step_weight_pct), 0, "%") : ""].filter(Boolean).join(" - ") || "-")}</td>
-            <td>${escHtml(textValue(item.location))}</td>
-            <td>${escHtml(textValue(item.floor))}</td>
-            <td>${escHtml(textValue(item.unit))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.personnel_count), 0))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.today_quantity), 2))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.cumulative_quantity), 2))}</td>
-            <td>${escHtml(textValue(item.activity_status))}</td>
-            <td>${escHtml(textValue(item.stop_reason))}</td>
-            <td>${escHtml(textValue(item.note))}</td>
-          </tr>
-        `
-      )
-      .join("") + printOmittedRow(activityRows.length, compactActivityRows.length, 13),
-    "ردیف فعالیت برای این گزارش ثبت نشده است."
-  );
-
-  const materialTable = buildPrintTableHtml(
-    "مصالح",
-    "ورودی، مصرف و مقدار تجمیعی",
-    ["#", "کد", "عنوان", "محل مصرف", "طبقه مصرف", "واحد", "ورودی", "مصرف", "تجمیعی", "توضیح"],
-    compactMaterialRows
-      .map(
-        (item, index) => `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escHtml(textValue(item.material_code))}</td>
-            <td>${escHtml(textValue(item.title))}</td>
-            <td>${escHtml(textValue(item.consumption_location))}</td>
-            <td>${escHtml(textValue(item.consumption_floor))}</td>
-            <td>${escHtml(textValue(item.unit))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.incoming_quantity), 2))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.consumed_quantity), 2))}</td>
-            <td>${escHtml(formatNumber(toNumber(item.cumulative_quantity), 2))}</td>
-            <td>${escHtml(textValue(item.note))}</td>
-          </tr>
-        `
-      )
-      .join("") + printOmittedRow(materialRows.length, compactMaterialRows.length, 10),
-    "ردیف مصالح برای این گزارش ثبت نشده است."
-  );
-
-  const issueTable = buildPrintTableHtml(
-    "موانع / ریسک‌ها",
-    "مشکلات، کمبودها، پیگیری‌ها و نظر مشاور",
-    ["#", "نوع", "شرح", "مسئول", "موعد", "وضعیت", "توضیح پیمانکار", "نظر مشاور"],
-    compactIssueRows
-      .map(
-        (item, index) => `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escHtml(textValue(item.issue_type_label || item.issue_type))}</td>
-            <td>${escHtml(textValue(item.description))}</td>
-            <td>${escHtml(textValue(item.responsible_party))}</td>
-            <td>${escHtml(formatShamsiDate(item.due_date))}</td>
-            <td>${escHtml(textValue(item.status))}</td>
-            <td>${escHtml(textValue(item.note))}</td>
-            <td>${escHtml(textValue(item.review_note))}</td>
-          </tr>
-        `
-      )
-      .join("") + printOmittedRow(issueRows.length, compactIssueRows.length, 8),
-    "موردی برای موانع / ریسک‌ها ثبت نشده است."
-  );
-
-  const summarySection = `
-    <section class="print-section print-summary-section">
-      <div class="print-section-head">
-        <h3>خلاصه مدیریت</h3>
-        <p>کارهای روز و برنامه بعدی</p>
-      </div>
-      ${renderNarrativeSummaryBoxes(row, true)}
-    </section>
-  `;
-
-  const qcSection = `
-    <section class="print-section qc-print-section">
-      <div class="print-section-head">
-        <h3>کنترل کیفیت</h3>
-        <p>خلاصه تست‌ها، بازرسی‌ها و موارد اصلاحی</p>
-      </div>
-      <section class="summary-grid">
-        <div class="summary-card"><span>تست</span><strong>${escHtml(String(Number(row.qc_test_count || 0)))}</strong></div>
-        <div class="summary-card"><span>بازرسی</span><strong>${escHtml(String(Number(row.qc_inspection_count || 0)))}</strong></div>
-        <div class="summary-card"><span>موارد پانچ باز</span><strong>${escHtml(String(Number(row.qc_open_punch_count || 0)))}</strong></div>
-        <div class="summary-card"><span>عدم انطباق باز</span><strong>${escHtml(String(Number(row.qc_open_ncr_count || 0)))}</strong></div>
-      </section>
-      <section class="section-box">
-        <div class="section-title">شرح کیفیت / اقدام اصلاحی</div>
-        <div class="section-content">${escHtml(textValue(row.qc_summary_note))}</div>
-      </section>
-    </section>
-  `;
-
-  return `
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <title>چاپ گزارش کارگاهی - ${escHtml(textValue(row.log_no))}</title>
-  <style>
-    @page { size: A4; margin: 6mm; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: Tahoma, "Segoe UI", Arial, sans-serif; font-size: 8.4px; color: #0f172a; background: #ffffff; }
-    .sheet {
-      position: relative;
-      max-height: 282mm;
-      overflow: hidden;
-      border-top: 3px solid #1d4ed8;
-      padding: 3px 0 7mm;
-    }
-    .letterhead {
-      display: grid;
-      grid-template-columns: 34px 1fr 120px;
-      gap: 5px;
-      align-items: center;
-      border: 1px solid #c7d2fe;
-      border-radius: 9px;
-      background: linear-gradient(180deg, #eff6ff 0%, #ffffff 100%);
-      padding: 4px 6px;
-      margin-bottom: 4px;
-    }
-    .brand-mark {
-      width: 28px;
-      height: 28px;
-      border-radius: 8px;
-      border: 1px solid #1d4ed8;
-      color: #1d4ed8;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 7.4px;
-      font-weight: 900;
-      background: linear-gradient(180deg, #eff6ff 0%, #ffffff 100%);
-    }
-    .letterhead-title { text-align: center; }
-    .letterhead-title h1 {
-      display: inline-block;
-      margin: 0;
-      padding: 2px 18px;
-      border-radius: 999px;
-      background: #dbeafe;
-      color: #0b3a7a;
-      font-size: 14px;
-      font-weight: 900;
-      line-height: 1.08;
-      box-shadow: inset 0 0 0 1px #bfdbfe;
-    }
-    .letterhead-title p { margin: 1px 0 0; font-size: 7.3px; color: #475569; }
-    .letterhead-meta {
-      border-right: 1px solid #cbd5e1;
-      padding-right: 5px;
-      font-size: 7.2px;
-      line-height: 1.28;
-    }
-    .info-table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 4px;
-    }
-    .info-table td {
-      border: 1px solid #c7d2fe;
-      border-radius: 8px;
-      padding: 2px 4px;
-      vertical-align: top;
-      text-align: right;
-    }
-    .info-table span, .summary-card span { display: block; font-size: 6.9px; color: #475569; margin-bottom: 1px; }
-    .info-table strong, .summary-card strong { display: block; font-size: 7.8px; line-height: 1.18; }
-    .summary-card {
-      border: 1px solid #d2dcf5;
-      border-radius: 8px;
-      background: #f8fbff;
-      padding: 3px 4px;
-      min-height: 0;
-    }
-    .summary-card em { display: block; margin-top: 1px; font-size: 7.2px; color: #166534; font-style: normal; }
-    .summary-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 3px;
-      margin-bottom: 4px;
-    }
-    .sl-report-summary-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 3px;
-    }
-    .sl-report-summary-box {
-      border: 1px solid #cbd5e1;
-      border-radius: 7px;
-      background: #f8fbff;
-      padding: 2px 5px;
-      min-height: 0;
-      max-height: 38px;
-      overflow: hidden;
-    }
-    .sl-report-summary-box-title {
-      font-size: 7.3px;
-      font-weight: 800;
-      color: #1d4ed8;
-      margin-bottom: 2px;
-    }
-    .sl-report-summary-box-text {
-      font-size: 7.7px;
-      line-height: 1.24;
-      white-space: normal;
-      word-break: break-word;
-    }
-    .print-summary-section .sl-report-summary-grid {
-      border: 1px solid #c8d7f1;
-      border-top: 0;
-      border-radius: 0 0 8px 8px;
-      padding: 3px;
-      margin-bottom: 0;
-    }
-    .section-box {
-      border: 1px solid #c8d7f1;
-      border-radius: 8px;
-      overflow: hidden;
-      margin-bottom: 4px;
-    }
-    .section-title {
-      background: #edf4ff;
-      padding: 2px 7px;
-      font-weight: 800;
-      font-size: 9.2px;
-      color: #0b3a7a;
-      border-bottom: 1px solid #c8d7f1;
-    }
-    .section-content {
-      padding: 3px 5px;
-      line-height: 1.3;
-      font-size: 7.7px;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .print-section { margin-bottom: 4px; break-inside: avoid; }
-    .print-section-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-end;
-      background: #edf4ff;
-      border: 1px solid #c8d7f1;
-      border-bottom: 0;
-      border-radius: 8px 8px 0 0;
-      padding: 2px 5px;
-    }
-    .print-section-head h3 { margin: 0; font-size: 9.6px; font-weight: 900; color: #0b3a7a; }
-    .print-section-head p { margin: 0; font-size: 6.9px; color: #475569; }
-    table { width: 100%; border-collapse: collapse; font-size: 7.25px; }
-    thead { display: table-header-group; }
-    tr { page-break-inside: avoid; }
-    th, td { border: 1px solid #cfd9ea; padding: 1.4px 2.4px; vertical-align: top; text-align: right; line-height: 1.13; }
-    thead th { background: #f0f6ff; font-weight: 900; color: #0b3a7a; }
-    .empty-row, .omitted-row td { text-align: center; color: #64748b; padding: 3px; }
-    .two-column-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 5px;
-      align-items: start;
-      margin-bottom: 4px;
-    }
-    .two-column-grid .qc-print-section .summary-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 3px;
-    }
-    .qc-print-section .section-box { margin-bottom: 0; }
-    .qc-print-section .section-content {
-      max-height: 24px;
-      overflow: hidden;
-    }
-    .signature-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 4px;
-      margin-top: 3px;
-    }
-    .signature-card {
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      min-height: 42px;
-      padding: 3px 5px;
-      break-inside: avoid;
-    }
-    .signature-card h4 { margin: 0 0 1px; font-size: 7.8px; }
-    .signature-card .name { font-weight: 700; min-height: 9px; line-height: 1.15; font-size: 7.4px; }
-    .signature-card .date { color: #475569; margin-top: 1px; font-size: 6.5px; }
-    .signature-card .line { margin-top: 5px; border-top: 1px dashed #64748b; padding-top: 1px; font-size: 6.4px; color: #64748b; }
-    .print-footer {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 6.9px;
-      color: #475569;
-      border-top: 1px solid #cbd5e1;
-      padding-top: 2px;
-      background: #ffffff;
-    }
-    .print-page-number::after { content: counter(page); }
-  </style>
-</head>
-<body>
-  <div class="sheet">
-    <header class="letterhead">
-      <div class="brand-mark">لوگو</div>
-      <div class="letterhead-title">
-        <h1>گزارش کارگاهی</h1>
-        <p>فرم فشرده روزانه برای بایگانی، بررسی و امضا</p>
-      </div>
-      <div class="letterhead-meta">
-        <div><strong>شماره گزارش:</strong> ${escHtml(textValue(row.log_no))}</div>
-        <div><strong>تاریخ گزارش:</strong> ${escHtml(formatShamsiDate(row.log_date))}</div>
-        <div><strong>پروژه:</strong> ${escHtml(projectTitle)}</div>
-        <div><strong>سازمان:</strong> ${escHtml(organizationTitle)}</div>
-        <div><strong>وضعیت:</strong> ${escHtml(statusLabelFa(row.status_code))}</div>
-        <div><strong>وضعیت کارگاه:</strong> ${escHtml(workStatusLabelFa(row.work_status))}</div>
-      </div>
-    </header>
-
-    ${buildSiteLogPrintInfoTableHtml(row)}
-
-    ${buildPrintMetricsHtml(row)}
-
-    ${summarySection}
-
-    ${activityTable}
-    ${mode === "full" ? `<div class="two-column-grid">${manpowerTable}${equipmentTable}</div>` : ""}
-    <div class="two-column-grid">${materialTable}${qcSection}</div>
-    ${issueTable}
-
-    <section class="print-section">
-      <div class="print-section-head">
-        <h3>نظرات و تاییدات</h3>
-        <p>جای امضا برای نسخه بایگانی</p>
-      </div>
-      <div class="signature-grid">
-        <div class="signature-card">
-          <h4>ثبت</h4>
-          <div class="name">${escHtml(textValue(row.created_by_name, "ثبت نشده"))}</div>
-          <div class="date">تاریخ: ${escHtml(formatShamsiDateTime(row.created_at))}</div>
-          <div class="line">مهر / امضا</div>
-        </div>
-        <div class="signature-card">
-          <h4>ارسال</h4>
-          <div class="name">${escHtml(textValue(row.submitted_by_name, "ثبت نشده"))}</div>
-          <div class="date">تاریخ: ${escHtml(formatShamsiDateTime(row.submitted_at))}</div>
-          <div class="line">مهر / امضا</div>
-        </div>
-        <div class="signature-card">
-          <h4>تایید</h4>
-          <div class="name">${escHtml(textValue(row.verified_by_name, "ثبت نشده"))}</div>
-          <div class="date">تاریخ: ${escHtml(formatShamsiDateTime(row.verified_at))}</div>
-          <div class="line">مهر / امضا</div>
-        </div>
-      </div>
-    </section>
-  </div>
-
-  <div class="print-footer">
-    <span>گزارش کارگاهی</span>
-    <span>تاریخ چاپ: ${escHtml(printTime)}</span>
-    <span>صفحه <span class="print-page-number"></span></span>
-  </div>
-
-  <script>
-    window.addEventListener('load', function () {
-      setTimeout(function () { window.print(); }, 250);
-    });
-  </script>
-</body>
-</html>
-`;
 }
 
 function openPrintHtml(html: string, title: string): boolean {
@@ -3145,20 +1903,6 @@ async function downloadDetailPdf(moduleKey: string, tabKey: string, deps: SiteLo
   } finally {
     if (button) button.disabled = false;
   }
-}
-
-function siteLogPreviewUnsupportedMessage(): string {
-  return "پیش‌نمایش فقط برای فایل‌های PDF و تصویری پشتیبانی می‌شود. برای این فایل از دانلود استفاده کنید.";
-}
-
-function siteLogPreviewType(contentType: string, fileName: string): "pdf" | "image" | "" {
-  const type = String(contentType || "").split(";", 1)[0].trim().toLowerCase();
-  if (type === "application/pdf" || type === "application/x-pdf") return "pdf";
-  if (type.startsWith("image/")) return "image";
-  const name = String(fileName || "").toLowerCase();
-  if (name.endsWith(".pdf")) return "pdf";
-  if (/\.(png|jpe?g|gif|webp|bmp)$/.test(name)) return "image";
-  return "";
 }
 
 function closeSiteLogAttachmentPreview(): void {
@@ -3249,12 +1993,7 @@ async function previewSiteLogAttachment(attachmentId: number, fallbackName: stri
       download.href = url;
       download.download = fileName;
     }
-    if (body) {
-      body.innerHTML =
-        previewType === "pdf"
-          ? `<iframe class="sl-preview-frame" src="${url}" title="${stateBridge.esc(fileName)}"></iframe>`
-          : `<img class="sl-preview-image" src="${url}" alt="${stateBridge.esc(fileName)}">`;
-    }
+    if (body) body.innerHTML = siteLogPreviewBodyHtml(previewType, url, fileName, stateBridge.esc);
     modal.style.display = "flex";
     modal.setAttribute("aria-hidden", "false");
   } catch (error) {
@@ -3262,481 +2001,16 @@ async function previewSiteLogAttachment(attachmentId: number, fallbackName: stri
   }
 }
 
-function renderManpowerDetail(rows: Record<string, unknown>[]): string {
-  if (!rows.length) {
-    return renderSectionCard("نفرات", "نمایش مقایسه تعداد و ساعات اعلامی با تاییدی.", renderEmptySection("برای این گزارش ردیف نفرات ثبت نشده است."), 0);
-  }
-  const body = `
-    <div class="sl-report-table-wrap">
-      <table class="module-crud-table sl-report-table">
-        <thead>
-          <tr>
-            <th rowspan="2">#</th>
-            <th rowspan="2">کد نقش</th>
-            <th rowspan="2">عنوان نقش</th>
-            <th rowspan="2">واحد / بخش کاری</th>
-            <th rowspan="2">محل</th>
-            <th rowspan="2">طبقه</th>
-            <th colspan="2">اعلامی پیمانکار</th>
-            <th colspan="2">تایید مشاور</th>
-            <th rowspan="2">فایل‌ها</th>
-            <th rowspan="2">توضیحات</th>
-          </tr>
-          <tr>
-            <th>تعداد</th>
-            <th>ساعت</th>
-            <th>تعداد</th>
-            <th>ساعت</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows
-            .map((row, index) => {
-              return `
-                <tr>
-                  <td>${index + 1}</td>
-                  <td class="sl-report-code-cell">${stateBridge.esc(textValue(row.role_code))}</td>
-                  <td>${stateBridge.esc(textValue(row.role_label))}</td>
-                  <td>${stateBridge.esc(textValue(row.work_section_label))}</td>
-                  <td>${stateBridge.esc(textValue(row.work_location))}</td>
-                  <td>${stateBridge.esc(textValue(row.work_floor))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.claimed_count), 0))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.claimed_hours), 1))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.verified_count), 0))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.verified_hours), 1))}</td>
-                  <td>${rowAttachmentFilesDetailHtml(row)}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
-                </tr>
-              `;
-            })
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-  return renderSectionCard("نفرات", "نمایش مقایسه تعداد و ساعات اعلامی با تاییدی.", body, rows.length);
-}
-
-function renderEquipmentDetail(rows: Record<string, unknown>[]): string {
-  if (!rows.length) {
-    return renderSectionCard("تجهیزات", "تعداد، وضعیت و ساعات تجهیز در دو ستون اعلامی و تاییدی.", renderEmptySection("برای این گزارش ردیف تجهیز ثبت نشده است."), 0);
-  }
-  const body = `
-    <div class="sl-report-table-wrap">
-      <table class="module-crud-table sl-report-table">
-        <thead>
-          <tr>
-            <th rowspan="2">#</th>
-            <th rowspan="2">کد تجهیز</th>
-            <th rowspan="2">عنوان تجهیز</th>
-            <th rowspan="2">محل کارکرد</th>
-            <th rowspan="2">طبقه کارکرد</th>
-            <th colspan="3">اعلامی پیمانکار</th>
-            <th colspan="3">تایید مشاور</th>
-            <th rowspan="2">فایل‌ها</th>
-            <th rowspan="2">توضیحات</th>
-          </tr>
-          <tr>
-            <th>تعداد</th>
-            <th>وضعیت</th>
-            <th>ساعت</th>
-            <th>تعداد</th>
-            <th>وضعیت</th>
-            <th>ساعت</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows
-            .map((row, index) => {
-              return `
-                <tr>
-                  <td>${index + 1}</td>
-                  <td class="sl-report-code-cell">${stateBridge.esc(textValue(row.equipment_code))}</td>
-                  <td>${stateBridge.esc(textValue(row.equipment_label))}</td>
-                  <td>${stateBridge.esc(textValue(row.work_location))}</td>
-                  <td>${stateBridge.esc(textValue(row.work_floor))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.claimed_count), 0))}</td>
-                  <td>${stateBridge.esc(textValue(row.claimed_status))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.claimed_hours), 1))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.verified_count), 0))}</td>
-                  <td>${stateBridge.esc(textValue(row.verified_status))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.verified_hours), 1))}</td>
-                  <td>${rowAttachmentFilesDetailHtml(row)}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
-                </tr>
-              `;
-            })
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-  return renderSectionCard("تجهیزات", "تعداد، وضعیت و ساعات تجهیز در دو ستون اعلامی و تاییدی.", body, rows.length);
-}
-
-function renderActivityDetail(rows: Record<string, unknown>[]): string {
-  if (!rows.length) {
-    return renderSectionCard("فعالیت‌های اجرایی", "نمایش جزئیات روزانه و تجمیعی فعالیت‌های ثبت‌شده.", renderEmptySection("برای این گزارش فعالیتی ثبت نشده است."), 0);
-  }
-  const body = `
-    <div class="sl-report-table-wrap">
-      <table class="module-crud-table sl-report-table">
-        <thead>
-          <tr>
-            <th>ردیف</th>
-            <th>کد</th>
-            <th>عنوان فعالیت</th>
-            <th>مرحله PMS</th>
-            <th>محل</th>
-            <th>طبقه</th>
-            <th>واحد</th>
-            <th>نفرات</th>
-            <th>امروز</th>
-            <th>تجمیعی</th>
-            <th>وضعیت</th>
-            <th>علت توقف</th>
-            <th>فایل‌ها</th>
-            <th>توضیح</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows
-            .map((row, index) => {
-              return `
-                <tr>
-                  <td>${index + 1}</td>
-                  <td class="sl-report-code-cell">${stateBridge.esc(textValue(row.activity_code))}</td>
-                  <td>${stateBridge.esc(textValue(row.activity_title))}</td>
-                  <td>${stateBridge.esc([textValue(row.pms_step_title), row.pms_step_weight_pct ? formatNumber(toNumber(row.pms_step_weight_pct), 0, "%") : ""].filter(Boolean).join(" - ") || "-")}</td>
-                  <td>${stateBridge.esc(textValue(row.location))}</td>
-                  <td>${stateBridge.esc(textValue(row.floor))}</td>
-                  <td>${stateBridge.esc(textValue(row.unit))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.personnel_count), 0))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.today_quantity), 2))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.cumulative_quantity), 2))}</td>
-                  <td>${stateBridge.esc(textValue(row.activity_status))}</td>
-                  <td>${stateBridge.esc(textValue(row.stop_reason))}</td>
-                  <td>${rowAttachmentFilesDetailHtml(row)}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
-                </tr>
-              `;
-            })
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-  return renderSectionCard("فعالیت‌های اجرایی", "نمایش جزئیات روزانه و تجمیعی فعالیت‌های ثبت‌شده.", body, rows.length);
-}
-
-function renderMaterialDetail(rows: Record<string, unknown>[]): string {
-  if (!rows.length) {
-    return renderSectionCard("مصالح", "ورودی، مصرف و مقدار تجمیعی مصالح در این گزارش.", renderEmptySection("برای این گزارش ردیف مصالح ثبت نشده است."), 0);
-  }
-  const body = `
-    <div class="sl-report-table-wrap">
-      <table class="module-crud-table sl-report-table">
-        <thead>
-          <tr>
-            <th>ردیف</th>
-            <th>کد</th>
-            <th>عنوان</th>
-            <th>محل مصرف</th>
-            <th>طبقه مصرف</th>
-            <th>واحد</th>
-            <th>ورودی</th>
-            <th>مصرف</th>
-            <th>تجمیعی</th>
-            <th>فایل‌ها</th>
-            <th>توضیح</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows
-            .map(
-              (row, index) => `
-                <tr>
-                  <td>${index + 1}</td>
-                  <td class="sl-report-code-cell">${stateBridge.esc(textValue(row.material_code))}</td>
-                  <td>${stateBridge.esc(textValue(row.title))}</td>
-                  <td>${stateBridge.esc(textValue(row.consumption_location))}</td>
-                  <td>${stateBridge.esc(textValue(row.consumption_floor))}</td>
-                  <td>${stateBridge.esc(textValue(row.unit))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.incoming_quantity), 2))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.consumed_quantity), 2))}</td>
-                  <td>${stateBridge.esc(formatNumber(toNumber(row.cumulative_quantity), 2))}</td>
-                  <td>${rowAttachmentFilesDetailHtml(row)}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
-                </tr>
-              `
-            )
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-  return renderSectionCard("مصالح", "ورودی، مصرف و مقدار تجمیعی مصالح در این گزارش.", body, rows.length);
-}
-
-function renderIssueDetail(rows: Record<string, unknown>[]): string {
-  if (!rows.length) {
-    return renderSectionCard("موانع / ریسک‌ها", "ثبت مشکلات، کمبودها و موارد نیازمند پیگیری.", renderEmptySection("برای این گزارش موردی در بخش موانع / ریسک‌ها ثبت نشده است."), 0);
-  }
-  const body = `
-    <div class="sl-report-table-wrap">
-      <table class="module-crud-table sl-report-table">
-        <thead>
-          <tr>
-            <th>ردیف</th>
-            <th>نوع</th>
-            <th>شرح</th>
-            <th>مسئول</th>
-            <th>موعد</th>
-            <th>وضعیت</th>
-            <th>فایل‌ها</th>
-            <th>توضیح</th>
-            <th>نظر مشاور</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows
-            .map(
-              (row, index) => `
-                <tr>
-                  <td>${index + 1}</td>
-                  <td>${stateBridge.esc(textValue(row.issue_type_label || row.issue_type))}</td>
-                  <td>${stateBridge.esc(textValue(row.description))}</td>
-                  <td>${stateBridge.esc(textValue(row.responsible_party))}</td>
-                  <td>${stateBridge.esc(formatShamsiDate(row.due_date))}</td>
-                  <td>${stateBridge.esc(textValue(row.status))}</td>
-                  <td>${rowAttachmentFilesDetailHtml(row)}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.review_note))}</td>
-                </tr>
-              `
-            )
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-  return renderSectionCard("موانع / ریسک‌ها", "ثبت مشکلات، کمبودها و موارد نیازمند پیگیری.", body, rows.length);
-}
-
-function renderReportAttachmentDetail(rows: Record<string, unknown>[]): string {
-  if (!rows.length) {
-    return renderSectionCard("پیوست‌ها", "ثبت ساختاریافته‌ی پیوست‌ها و ارجاع به فایل‌های گزارش.", renderEmptySection("برای این گزارش ردیف پیوست ساختاریافته ثبت نشده است."), 0);
-  }
-  const body = `
-    <div class="sl-report-table-wrap">
-      <table class="module-crud-table sl-report-table">
-        <thead>
-          <tr>
-            <th>ردیف</th>
-            <th>نوع</th>
-            <th>عنوان</th>
-            <th>مرجع</th>
-            <th>توضیح</th>
-            <th>فایل</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows
-            .map(
-              (row, index) => `
-                <tr>
-                  <td>${index + 1}</td>
-                  <td>${stateBridge.esc(textValue(row.attachment_type))}</td>
-                  <td>${stateBridge.esc(textValue(row.title))}</td>
-                  <td>${stateBridge.esc(textValue(row.reference_no))}</td>
-                  <td class="sl-report-note-cell">${stateBridge.esc(textValue(row.note))}</td>
-                  <td>${reportAttachmentFilesDetailHtml(row)}</td>
-                </tr>
-              `
-            )
-            .join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
-  return renderSectionCard("پیوست‌ها", "ثبت ساختاریافته‌ی پیوست‌ها و ارجاع به فایل‌های گزارش.", body, rows.length);
-}
-
-function renderQcDetail(row: Record<string, unknown>): string {
-  const cards = `
-    <div class="sl-qc-grid sl-qc-grid-detail">
-      <article class="sl-qc-card"><span>تست</span><strong>${stateBridge.esc(String(Number(row.qc_test_count || 0)))}</strong></article>
-      <article class="sl-qc-card"><span>بازرسی</span><strong>${stateBridge.esc(String(Number(row.qc_inspection_count || 0)))}</strong></article>
-      <article class="sl-qc-card"><span>Punch باز</span><strong>${stateBridge.esc(String(Number(row.qc_open_punch_count || 0)))}</strong></article>
-      <article class="sl-qc-card"><span>NCR باز</span><strong>${stateBridge.esc(String(Number(row.qc_open_ncr_count || 0)))}</strong></article>
-    </div>
-  `;
-  const note = `
-    <div class="sl-report-summary-box">
-      <div class="sl-report-summary-box-title">شرح کیفیت / اقدام اصلاحی</div>
-      <div class="sl-report-summary-box-text">${stateBridge.esc(textValue(row.qc_summary_note))}</div>
-    </div>
-  `;
-  return renderSectionCard("QC", "خلاصه تست‌ها، بازرسی‌ها، NCR و موارد اصلاحی این گزارش.", cards + note, 4);
-}
-
 function renderDetailCard(moduleKey: string, tabKey: string, row: Record<string, unknown>): void {
   const key = keyOf(moduleKey, tabKey);
   const host = getElement(`sl-detail-wrap-${key}`);
   if (!(host instanceof HTMLElement)) return;
   detailRowByKey[key] = row;
-  const manpowerRows = asArray(row.manpower_rows);
-  const equipmentRows = asArray(row.equipment_rows);
-  const activityRows = asArray(row.activity_rows);
-  const materialRows = asArray(row.material_rows);
-  const issueRows = asArray(row.issue_rows);
-  const attachmentRows = asArray(row.attachment_rows);
-  const claimedManpowerCount = formatNumber(sumRows(manpowerRows, "claimed_count"), 0, " نفر");
-  const verifiedManpowerCount = formatNumber(sumRows(manpowerRows, "verified_count"), 0, " نفر");
-  const claimedManpowerHours = formatNumber(sumRows(manpowerRows, "claimed_hours"), 1, " ساعت");
-  const verifiedManpowerHours = formatNumber(sumRows(manpowerRows, "verified_hours"), 1, " ساعت");
-  const claimedEquipmentCount = formatNumber(sumRows(equipmentRows, "claimed_count"), 0, " دستگاه");
-  const verifiedEquipmentCount = formatNumber(sumRows(equipmentRows, "verified_count"), 0, " دستگاه");
-  const claimedEquipmentHours = formatNumber(sumRows(equipmentRows, "claimed_hours"), 1, " ساعت");
-  const verifiedEquipmentHours = formatNumber(sumRows(equipmentRows, "verified_hours"), 1, " ساعت");
-  const activityCount = formatNumber(activityRows.length || 0, 0, " ردیف");
-  const blockedActivities = formatNumber(
-    activityRows.filter((row) => String(row.stop_reason ?? "").trim()).length,
-    0,
-    " ردیف"
-  );
-  host.innerHTML = `
-    <article class="sl-report-detail">
-      <div class="sl-report-print-actions">
-        <button type="button" class="btn btn-secondary" data-sl-action="download-detail-pdf">
-          <span class="material-icons-round">picture_as_pdf</span>
-          دانلود PDF
-        </button>
-        <button type="button" class="btn btn-secondary" data-sl-action="print-detail-full">
-          <span class="material-icons-round">print</span>
-          چاپ کامل
-        </button>
-      </div>
-
-      <section class="sl-report-hero">
-        <div class="sl-report-hero-main">
-          <div class="sl-report-kicker">گزارش کارگاهی</div>
-          <h3 class="sl-report-no">${stateBridge.esc(textValue(row.log_no))}</h3>
-          <div class="sl-report-pills">
-            <span class="module-crud-status is-${stateBridge.statusClass(row.status_code)}">${stateBridge.esc(
-              statusLabelFa(row.status_code)
-            )}</span>
-            ${renderDetailPill("نوع", logTypeLabelFa(row.log_type))}
-            ${renderDetailPill("وضعیت کارگاه", workStatusLabelFa(row.work_status))}
-            ${renderDetailPill("تاریخ", formatShamsiDate(row.log_date))}
-            ${renderDetailPill("شیفت", textValue(row.shift_label || row.shift))}
-            ${renderDetailPill("موضوع قرارداد", textValue(row.contract_subject))}
-            ${renderDetailPill("شماره قرارداد", textValue(row.contract_number))}
-            ${renderDetailPill("وضعیت جوی", textValue(row.weather_label || row.weather))}
-            ${renderDetailPill("نام پروژه", projectName(row.project_code))}
-          </div>
-        </div>
-        <div class="sl-report-hero-side">
-          ${renderMetaItem("کد پروژه", row.project_code)}
-          ${renderMetaItem("پروژه", projectName(row.project_code))}
-          ${renderMetaItem("سازمان", row.organization_name)}
-          ${renderMetaItem("موضوع قرارداد", row.contract_subject)}
-          ${renderMetaItem("شماره قرارداد", row.contract_number)}
-          ${renderMetaItem("بلوک قرارداد", row.contract_block)}
-          ${renderMetaItem("شیفت", row.shift_label || row.shift)}
-          ${renderMetaItem("ثبت‌کننده", row.created_by_name)}
-        </div>
-      </section>
-
-      <section class="sl-report-section">
-        <div class="sl-report-section-head">
-          <div>
-            <h4 class="sl-report-section-title">اطلاعات پایه گزارش</h4>
-            <p class="sl-report-section-subtitle">شناسه‌ها، وضعیت گردش‌کار و اطلاعات ثبت و تایید گزارش.</p>
-          </div>
-        </div>
-        <div class="sl-report-meta-grid">
-          ${renderMetaItem("شناسه گزارش", row.id)}
-          ${renderMetaItem("تاریخ گزارش", formatShamsiDate(row.log_date))}
-          ${renderMetaItem("وضعیت", statusLabelFa(row.status_code))}
-          ${renderMetaItem("وضعیت کارگاه", workStatusLabelFa(row.work_status))}
-          ${renderMetaItem("نوع گزارش", logTypeLabelFa(row.log_type))}
-          ${renderMetaItem("موضوع قرارداد", row.contract_subject)}
-          ${renderMetaItem("شماره قرارداد", row.contract_number)}
-          ${renderMetaItem("بلوک قرارداد", row.contract_block)}
-          ${renderMetaItem("شیفت", row.shift_label || row.shift)}
-          ${renderMetaItem("تاریخ ایجاد", formatShamsiDateTime(row.created_at))}
-          ${renderMetaItem("آخرین بروزرسانی", formatShamsiDateTime(row.updated_at))}
-          ${renderMetaItem("ارسال‌شده توسط", row.submitted_by_name)}
-          ${renderMetaItem("تاریخ ارسال", formatShamsiDateTime(row.submitted_at))}
-          ${renderMetaItem("تاییدشده توسط", row.verified_by_name)}
-          ${renderMetaItem("تاریخ تایید", formatShamsiDateTime(row.verified_at))}
-        </div>
-      </section>
-
-      <section class="sl-report-summary-card">
-        <div class="sl-report-summary-head">
-          <span class="material-icons-round">notes</span>
-          <strong>خلاصه مدیریت</strong>
-        </div>
-        ${renderNarrativeSummaryBoxes(row)}
-      </section>
-
-      <section class="sl-report-section">
-        <div class="sl-report-section-head">
-          <div>
-            <h4 class="sl-report-section-title">خلاصه اعلامی و تاییدی</h4>
-            <p class="sl-report-section-subtitle">مرور سریع خروجی پیمانکار در کنار مقدار تاییدشده توسط مشاور.</p>
-          </div>
-        </div>
-        <div class="sl-report-metrics-grid">
-          ${renderCompareMetric("تعداد نفرات", "groups", claimedManpowerCount, verifiedManpowerCount, "جمع تعداد نیروهای ثبت‌شده در این گزارش")}
-          ${renderCompareMetric("ساعات نفرات", "schedule", claimedManpowerHours, verifiedManpowerHours, "جمع ساعات کارکرد ثبت‌شده برای نفرات")}
-          ${renderCompareMetric("تعداد تجهیزات", "construction", claimedEquipmentCount, verifiedEquipmentCount, "جمع تعداد تجهیزات ثبت‌شده در این گزارش")}
-          ${renderCompareMetric("ساعات تجهیزات", "precision_manufacturing", claimedEquipmentHours, verifiedEquipmentHours, "جمع ساعات کارکرد تجهیزات")}
-          ${renderCompareMetric("فعالیت‌های اجرایی", "insights", activityCount, blockedActivities, "تعداد کل فعالیت‌ها در کنار تعداد ردیف‌های متوقف", "کل ردیف‌ها", "دارای توقف")}
-        </div>
-      </section>
-
-      ${renderManpowerDetail(manpowerRows)}
-      ${renderEquipmentDetail(equipmentRows)}
-      ${renderActivityDetail(activityRows)}
-      ${renderMaterialDetail(materialRows)}
-      ${renderIssueDetail(issueRows)}
-      ${renderReportAttachmentDetail(attachmentRows)}
-      ${renderQcDetail(row)}
-      ${renderApprovalFlow(row)}
-    </article>
-  `;
+  host.innerHTML = renderDetailCardHtml(row);
 }
 
 function activityRowFromCatalogItem(item: Record<string, unknown>, index: number): Record<string, unknown> {
-  return {
-    activity_code: String(item.activity_code ?? "").trim(),
-    activity_title: String(item.activity_title ?? "").trim(),
-    source_system: "CATALOG",
-    external_ref: `site_log_activity_catalog:${Number(item.id || 0)}`,
-    claimed_progress_pct: "",
-    verified_progress_pct: "",
-    location: String(item.default_location ?? "").trim(),
-    floor: String(item.floor ?? "").trim(),
-    unit: String(item.default_unit ?? "").trim(),
-    personnel_count: "",
-    pms_mapping_id: Number(item.pms_mapping_id || 0) || "",
-    pms_template_code: String(item.pms_template_code ?? "").trim(),
-    pms_template_title: String(item.pms_template_title ?? "").trim(),
-    pms_template_version: Number(item.pms_snapshot_version || item.pms_template_version || 0) || "",
-    pms_step_code: "",
-    pms_step_title: "",
-    pms_step_weight_pct: "",
-    pms_steps: asArray(item.pms_steps),
-    today_quantity: item.default_quantity ?? "",
-    cumulative_quantity: "",
-    activity_status: "",
-    stop_reason: "",
-    note: "",
-    sort_order: index,
-  };
+  return buildActivityRowFromCatalogItem(item, index);
 }
 
 async function refreshFormRuntimeData(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): Promise<void> {
@@ -3845,11 +2119,8 @@ function addActivityOptionRow(moduleKey: string, tabKey: string, deps: SiteLogsU
   }
   const rows = collectSectionRows(moduleKey, tabKey, "activity");
   const nextRow = activityRowFromCatalogItem(selected, rows.length);
-  const previousValue = previousCumulativeForRow(key, "activity", nextRow);
-  const todayValue = toNumber(nextRow.today_quantity) ?? 0;
-  if (previousValue || todayValue) {
-    nextRow.cumulative_quantity = formatInputNumber(previousValue + todayValue);
-  }
+  const cumulativeValue = initialActivityCumulativeValueForRow(cumulativeSnapshotByKey[key], nextRow);
+  if (cumulativeValue) nextRow.cumulative_quantity = cumulativeValue;
   rows.push(nextRow);
   renderSectionRows(moduleKey, tabKey, "activity", rows, currentFormMode(moduleKey, tabKey), boardCapabilities(moduleKey, tabKey, deps));
   focusSectionRow(moduleKey, tabKey, "activity", rows.length - 1);
@@ -3965,90 +2236,8 @@ function validateAndNotify(errors: string[], deps: SiteLogsUiDeps): boolean {
   return false;
 }
 
-function catalogPairMatches(catalogKey: string, codeValue: unknown, labelValue: unknown): boolean {
-  const rows = optionRowsFromCatalog(catalogKey);
-  const code = upper(codeValue);
-  const label = searchNeedle(labelValue);
-  if (!code && !label) return true;
-  if (!rows.length) return false;
-  return rows.some((row) => {
-    const rowCode = upper(row.code);
-    const rowLabel = searchNeedle(catalogFieldLabel(row, "code", "label"));
-    const codeMatches = !code || rowCode === code;
-    const labelMatches = !label || rowLabel === label;
-    return codeMatches && labelMatches;
-  });
-}
-
-function activityCatalogRowMatches(key: string, row: Record<string, unknown>): boolean {
-  const code = upper(row.activity_code);
-  const title = searchNeedle(row.activity_title);
-  const externalRef = String(row.external_ref || "").trim();
-  const catalogId = Number((externalRef.match(/site_log_activity_catalog:(\d+)/) || [])[1] || 0);
-  if (!isMeaningfulSectionRow("activity", row)) return true;
-  if (!code && !title && catalogId <= 0) return false;
-  const rows = activityOptionsForKey(key);
-  if (!rows.length) return false;
-  return rows.some((item) => {
-    const itemId = Number(item.id || 0);
-    const itemCode = upper(item.activity_code);
-    const itemTitle = searchNeedle(item.activity_title);
-    const itemLabel = searchNeedle(activityOptionLabel(item));
-    if (catalogId > 0 && itemId === catalogId) return true;
-    if (code && itemCode !== code) return false;
-    if (title && itemTitle !== title && itemLabel !== title) return false;
-    return Boolean(code || title);
-  });
-}
-
 function validateRestrictedCatalogRows(input: Record<string, unknown>, key: string): string[] {
-  const errors: string[] = [];
-  const add = (message: string) => {
-    if (!errors.length) errors.push(message);
-  };
-  asArray(input.manpower_rows).forEach((row, index) => {
-    const isNewMeaningfulRow = Number(row.id || 0) <= 0 && isMeaningfulSectionRow("manpower", row);
-    const hasRole = Boolean(upper(row.role_code) || searchNeedle(row.role_label));
-    const hasWorkSection = Boolean(searchNeedle(row.work_section_label));
-    if (isNewMeaningfulRow && (!hasRole || !catalogPairMatches("role_catalog", row.role_code, row.role_label))) {
-      add(`نفرات، ردیف ${formatFaCount(index + 1)}: نقش باید از کاتالوگ انتخاب شود.`);
-    }
-    if (isNewMeaningfulRow && (!hasWorkSection || !catalogPairMatches("work_section_catalog", null, row.work_section_label))) {
-      add(`نفرات، ردیف ${formatFaCount(index + 1)}: واحد / بخش کاری باید از کاتالوگ انتخاب شود.`);
-    }
-  });
-  asArray(input.equipment_rows).forEach((row, index) => {
-    if (Number(row.id || 0) <= 0 && !catalogPairMatches("equipment_catalog", row.equipment_code, row.equipment_label)) {
-      add(`تجهیزات، ردیف ${formatFaCount(index + 1)}: عنوان تجهیز باید از کاتالوگ انتخاب شود.`);
-    }
-    if (!catalogPairMatches("equipment_status_catalog", row.claimed_status, null)) {
-      add(`تجهیزات، ردیف ${formatFaCount(index + 1)}: وضعیت اعلامی باید از کاتالوگ انتخاب شود.`);
-    }
-    if (!catalogPairMatches("equipment_status_catalog", row.verified_status, null)) {
-      add(`تجهیزات، ردیف ${formatFaCount(index + 1)}: وضعیت تاییدی باید از کاتالوگ انتخاب شود.`);
-    }
-  });
-  asArray(input.activity_rows).forEach((row, index) => {
-    if (Number(row.id || 0) <= 0 && !activityCatalogRowMatches(key, row)) {
-      add(`فعالیت‌ها، ردیف ${formatFaCount(index + 1)}: عنوان فعالیت باید از کاتالوگ انتخاب شود.`);
-    }
-  });
-  asArray(input.material_rows).forEach((row, index) => {
-    if (Number(row.id || 0) <= 0 && !catalogPairMatches("material_catalog", row.material_code, row.title)) {
-      add(`مصالح، ردیف ${formatFaCount(index + 1)}: عنوان مصالح باید از کاتالوگ انتخاب شود.`);
-    }
-  });
-  asArray(input.issue_rows).forEach((row, index) => {
-    if (!catalogPairMatches("issue_type_catalog", row.issue_type, null)) {
-      add(`موانع / ریسک‌ها، ردیف ${formatFaCount(index + 1)}: نوع باید از کاتالوگ انتخاب شود.`);
-    }
-  });
-  asArray(input.attachment_rows).forEach((row, index) => {
-    if (!catalogPairMatches("attachment_type_catalog", row.attachment_type, null)) {
-      add(`پیوست‌ها، ردیف ${formatFaCount(index + 1)}: نوع پیوست باید از کاتالوگ انتخاب شود.`);
-    }
-  });
-  return errors;
+  return validateRestrictedCatalogRowsFromHelpers(input, optionRowsFromCatalog, activityOptionsForKey(key));
 }
 
 async function saveForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): Promise<number> {
@@ -4198,15 +2387,7 @@ async function uploadAttachment(moduleKey: string, tabKey: string, deps: SiteLog
 }
 
 function rowAttachmentNote(section: SectionKind, rowMeta: Record<string, unknown>): string {
-  const keysBySection: Record<string, string[]> = {
-    manpower: ["role_code", "role_label", "work_section_label", "work_location", "work_floor", "note"],
-    equipment: ["equipment_code", "equipment_label", "work_location", "work_floor", "note"],
-    activity: ["activity_code", "activity_title", "location", "floor", "note"],
-    material: ["material_code", "title", "consumption_location", "consumption_floor", "unit", "note"],
-    issue: ["issue_type", "description", "responsible_party", "note"],
-    report_attachment: ["title", "reference_no", "note"],
-  };
-  return (keysBySection[section] || ["note"])
+  return (SECTION_ATTACHMENT_NOTE_KEYS[section] || ["note"])
     .map((key) => String(rowMeta[key] || "").trim())
     .filter(Boolean)
     .join(" | ");
@@ -4453,6 +2634,20 @@ function contextFromElement(el: HTMLElement | null): { moduleKey: string; tabKey
 
 function bindActions(deps: SiteLogsUiDeps): void {
   if (actionsBound) return;
+  const workflowActionHandlers = {
+    saveForm: (moduleKey: string, tabKey: string) => {
+      void saveForm(moduleKey, tabKey, deps);
+    },
+    submitForm: (moduleKey: string, tabKey: string) => {
+      void submitForm(moduleKey, tabKey, deps);
+    },
+    verifyForm: (moduleKey: string, tabKey: string) => {
+      void verifyForm(moduleKey, tabKey, deps);
+    },
+    returnForm: (moduleKey: string, tabKey: string) => {
+      void returnForRevisionForm(moduleKey, tabKey, deps);
+    },
+  };
 
   document.addEventListener("click", (event) => {
     const actionEl = event.target && (event.target as HTMLElement).closest ? (event.target as HTMLElement).closest("[data-sl-action]") : null;
@@ -4488,16 +2683,9 @@ function bindActions(deps: SiteLogsUiDeps): void {
       void openCreateDrawer(context.moduleKey, context.tabKey, deps);
       return;
     }
-    if (action === "open-edit") {
-      void openExistingDrawer(context.moduleKey, context.tabKey, Number(actionEl.dataset.slId || 0), "edit", deps);
-      return;
-    }
-    if (action === "open-detail") {
-      void openExistingDrawer(context.moduleKey, context.tabKey, Number(actionEl.dataset.slId || 0), "detail", deps);
-      return;
-    }
-    if (action === "open-verify") {
-      void openExistingDrawer(context.moduleKey, context.tabKey, Number(actionEl.dataset.slId || 0), "verify", deps);
+    const openMode = siteLogOpenModeForAction(action);
+    if (openMode) {
+      void openExistingDrawer(context.moduleKey, context.tabKey, Number(actionEl.dataset.slId || 0), openMode, deps);
       return;
     }
     if (action === "refresh") {
@@ -4534,55 +2722,35 @@ function bindActions(deps: SiteLogsUiDeps): void {
       }
       return;
     }
-    if (action === "save-form") {
-      void saveForm(context.moduleKey, context.tabKey, deps);
-      return;
-    }
-    if (action === "submit-form") {
-      void submitForm(context.moduleKey, context.tabKey, deps);
-      return;
-    }
-    if (action === "verify-form") {
-      void verifyForm(context.moduleKey, context.tabKey, deps);
-      return;
-    }
-    if (action === "return-form") {
-      void returnForRevisionForm(context.moduleKey, context.tabKey, deps);
-      return;
-    }
+    if (handleSiteLogWorkflowAction(action, context, workflowActionHandlers)) return;
     if (action === "upload-attachment") {
       void uploadAttachment(context.moduleKey, context.tabKey, deps);
       return;
     }
-    if (action === "upload-row-attachment" || action === "upload-report-attachment-row") {
-      const section = action === "upload-row-attachment" ? (normalize(actionEl.dataset.slSection) as SectionKind) : "report_attachment";
-      void uploadRowAttachment(context.moduleKey, context.tabKey, section, Number(actionEl.dataset.slIndex || 0), deps);
+    const rowAttachmentSection = siteLogRowAttachmentSectionForAction(action, actionEl.dataset.slSection);
+    if (rowAttachmentSection) {
+      void uploadRowAttachment(context.moduleKey, context.tabKey, rowAttachmentSection, Number(actionEl.dataset.slIndex || 0), deps);
       return;
     }
     if (action === "delete-attachment") {
       void deleteAttachment(context.moduleKey, context.tabKey, Number(actionEl.dataset.slAttachmentId || 0), deps);
       return;
     }
-    if (action === "add-row") {
-      addSectionRow(context.moduleKey, context.tabKey, normalize(actionEl.dataset.slSection) as SectionKind, deps);
-      return;
-    }
-    if (action === "copy-last-row") {
-      copyLastSectionRow(context.moduleKey, context.tabKey, normalize(actionEl.dataset.slSection) as SectionKind, deps);
-      return;
-    }
     if (action === "add-activity-option") {
       addActivityOptionRow(context.moduleKey, context.tabKey, deps);
       return;
     }
-    if (action === "remove-row") {
-      removeSectionRow(
-        context.moduleKey,
-        context.tabKey,
-        normalize(actionEl.dataset.slSection) as SectionKind,
-        Number(actionEl.dataset.slIndex || -1),
-        deps
-      );
+    const sectionRowAction = siteLogSectionRowActionForAction(action);
+    if (sectionRowAction) {
+      const section = normalize(actionEl.dataset.slSection) as SectionKind;
+      if (sectionRowAction === "add") {
+        addSectionRow(context.moduleKey, context.tabKey, section, deps);
+      } else if (sectionRowAction === "copy-last") {
+        copyLastSectionRow(context.moduleKey, context.tabKey, section, deps);
+      } else {
+        removeSectionRow(context.moduleKey, context.tabKey, section, Number(actionEl.dataset.slIndex || -1), deps);
+      }
+      return;
     }
   });
 
@@ -4637,22 +2805,13 @@ function bindActions(deps: SiteLogsUiDeps): void {
     }
     if (actionEl instanceof HTMLElement) {
       const action = normalize(actionEl.dataset.slAction);
-      if (action === "filter-organization") {
+      const filterAction = siteLogBoardFilterActionForAction(action);
+      if (filterAction === "organization") {
         syncBoardContractFilterOptions(context.moduleKey, context.tabKey);
         void loadBoard(context.moduleKey, context.tabKey, deps, true);
         return;
       }
-      if (
-        [
-          "filter-project",
-          "filter-contract",
-          "filter-log-type",
-          "filter-status",
-          "filter-work-status",
-          "filter-date-from",
-          "filter-date-to",
-        ].includes(action)
-      ) {
+      if (filterAction === "reload") {
         void loadBoard(context.moduleKey, context.tabKey, deps, true);
         return;
       }
@@ -4821,4 +2980,3 @@ if (typeof window !== "undefined") {
     catalogCache = null;
   });
 }
-

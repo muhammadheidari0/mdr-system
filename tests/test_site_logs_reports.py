@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import csv
 from datetime import datetime
+from io import StringIO
+from urllib.parse import urlencode
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -27,15 +31,20 @@ def _create_log(
     claimed_count: int,
     claimed_hours: float,
     claimed_progress: float,
+    log_date: datetime | None = None,
+    summary: str | None = None,
+    activity_title: str = "Execution",
+    material_title: str = "Cement",
+    issue_description: str = "Material delivery delayed",
 ) -> int:
     payload = {
         "log_type": log_type,
         "project_code": project_code,
         "discipline_code": discipline_code,
         "organization_id": int(organization_id),
-        "log_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+        "log_date": (log_date or datetime.utcnow()).strftime("%Y-%m-%dT00:00:00"),
         "weather": "CLEAR",
-        "summary": f"{log_type} report",
+        "summary": summary or f"{log_type} report",
         "manpower_rows": [
             {
                 "role_code": "WORKER",
@@ -62,7 +71,7 @@ def _create_log(
         "activity_rows": [
             {
                 "activity_code": "A-1",
-                "activity_title": "Execution",
+                "activity_title": activity_title,
                 "floor": "B2",
                 "claimed_progress_pct": claimed_progress,
                 "sort_order": 0,
@@ -71,7 +80,7 @@ def _create_log(
         "material_rows": [
             {
                 "material_code": "CEM",
-                "title": "Cement",
+                "title": material_title,
                 "consumption_location": "Batching plant",
                 "consumption_floor": "B3",
                 "unit": "bag",
@@ -84,7 +93,7 @@ def _create_log(
         "issue_rows": [
             {
                 "issue_type": "MATERIAL",
-                "description": "Material delivery delayed",
+                "description": issue_description,
                 "responsible_party": "Contractor",
                 "due_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
                 "status": "OPEN",
@@ -96,6 +105,157 @@ def _create_log(
     res = client.post("/api/v1/site-logs/create", json=payload, headers=headers)
     assert res.status_code == 200, res.text
     return int(res.json().get("data", {}).get("id") or 0)
+
+
+COMMON_REPORT_COLUMNS = [
+    "log_no",
+    "log_date",
+    "project_code",
+    "discipline_code",
+    "organization_name",
+    "contract_number",
+    "contract_subject",
+    "contract_block",
+    "log_type_label",
+    "work_status_label",
+    "shift_label",
+    "status_label",
+]
+
+REPORT_SECTION_COLUMNS = {
+    "general": COMMON_REPORT_COLUMNS
+    + [
+        "claimed_manpower_count",
+        "verified_manpower_count",
+        "manpower_count_delta",
+        "claimed_manpower_hours",
+        "verified_manpower_hours",
+        "manpower_hours_delta",
+        "claimed_equipment_count",
+        "verified_equipment_count",
+        "equipment_count_delta",
+        "claimed_equipment_hours",
+        "verified_equipment_hours",
+        "equipment_hours_delta",
+        "activity_count",
+        "claimed_avg_progress_pct",
+        "verified_avg_progress_pct",
+        "progress_delta_pct",
+        "qc_test_count",
+        "qc_inspection_count",
+        "qc_open_ncr_count",
+        "qc_open_punch_count",
+        "issue_count",
+        "attachment_count",
+        "log_id",
+    ],
+    "manpower": COMMON_REPORT_COLUMNS
+    + [
+        "work_section_label",
+        "work_location",
+        "work_floor",
+        "role_code",
+        "role_label",
+        "claimed_count",
+        "verified_count",
+        "count_delta",
+        "claimed_hours",
+        "verified_hours",
+        "hours_delta",
+        "note",
+        "row_attachment_count",
+        "log_id",
+        "row_id",
+    ],
+    "equipment": COMMON_REPORT_COLUMNS
+    + [
+        "equipment_code",
+        "equipment_label",
+        "work_location",
+        "work_floor",
+        "claimed_count",
+        "verified_count",
+        "count_delta",
+        "claimed_status",
+        "verified_status",
+        "claimed_hours",
+        "verified_hours",
+        "hours_delta",
+        "note",
+        "row_attachment_count",
+        "log_id",
+        "row_id",
+    ],
+    "material": COMMON_REPORT_COLUMNS
+    + [
+        "material_code",
+        "material_title",
+        "consumption_location",
+        "consumption_floor",
+        "unit",
+        "incoming_quantity",
+        "consumed_quantity",
+        "cumulative_quantity",
+        "note",
+        "row_attachment_count",
+        "log_id",
+        "row_id",
+    ],
+    "activity": COMMON_REPORT_COLUMNS
+    + [
+        "activity_code",
+        "activity_title",
+        "pms_step_title",
+        "location",
+        "floor",
+        "unit",
+        "today_quantity",
+        "cumulative_quantity",
+        "personnel_count",
+        "claimed_progress_pct",
+        "verified_progress_pct",
+        "progress_delta_pct",
+        "activity_status",
+        "stop_reason",
+        "note",
+        "row_attachment_count",
+        "log_id",
+        "row_id",
+    ],
+    "issue": COMMON_REPORT_COLUMNS
+    + [
+        "issue_type",
+        "issue_type_label",
+        "description",
+        "responsible_party",
+        "due_date",
+        "status",
+        "note",
+        "review_note",
+        "reviewed_by_name",
+        "reviewed_at",
+        "row_attachment_count",
+        "log_id",
+        "row_id",
+    ],
+}
+
+
+def _column_keys(payload: dict) -> list[str]:
+    return [str(column.get("key") or "") for column in payload.get("columns", [])]
+
+
+def _report_url(params: dict[str, object]) -> str:
+    return f"/api/v1/site-logs/reports/table?{urlencode(params)}"
+
+
+def _csv_url(params: dict[str, object]) -> str:
+    return f"/api/v1/site-logs/reports/table.csv?{urlencode(params)}"
+
+
+def _csv_header(response_content: bytes) -> list[str]:
+    text = response_content.decode("utf-8-sig")
+    return next(csv.reader(StringIO(text)))
 
 
 def test_site_logs_reports_volume_variance_progress() -> None:
@@ -311,7 +471,7 @@ def test_site_logs_reports_volume_variance_progress() -> None:
     assert int(issue_body.get("summary", {}).get("issue_reviewed_count") or 0) >= 1
 
     verified_filter_res = client.get(
-        f"/api/v1/site-logs/reports/table?project_code={project_code}&status_code=VERIFIED&organization_id={contractor.get('organization_id')}",
+        f"/api/v1/site-logs/reports/table?project_code={project_code}&discipline_code={discipline_code}&status_code=VERIFIED&organization_id={contractor.get('organization_id')}&page_size=5000",
         headers=admin,
     )
     assert verified_filter_res.status_code == 200, verified_filter_res.text
@@ -331,3 +491,186 @@ def test_site_logs_reports_volume_variance_progress() -> None:
     assert "claimed_manpower_count" in header_line
     assert "verified_avg_progress_pct" in header_line
     assert "log_id" in header_line
+
+
+def test_site_logs_report_table_and_csv_contracts() -> None:
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="contract_report",
+        organization_role="manager",
+    )
+    consultant = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="consultant",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="contract_report_consultant",
+        organization_role="manager",
+    )
+    contractor_headers = contractor["headers"]  # type: ignore[assignment]
+    consultant_headers = consultant["headers"]  # type: ignore[assignment]
+    organization_id = int(contractor.get("organization_id") or 0)
+    token = f"REPORTCONTRACT{uuid4().hex[:8].upper()}"
+
+    draft_id = _create_log(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=discipline_code,
+        organization_id=organization_id,
+        log_type="DAILY",
+        claimed_count=5,
+        claimed_hours=40.0,
+        claimed_progress=12.0,
+        log_date=datetime(2026, 6, 20),
+        summary=f"{token} draft report",
+        activity_title=f"{token} draft activity",
+        material_title=f"{token} draft material",
+        issue_description=f"{token} draft issue",
+    )
+    submitted_id = _create_log(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=discipline_code,
+        organization_id=organization_id,
+        log_type="WEEKLY",
+        claimed_count=7,
+        claimed_hours=56.0,
+        claimed_progress=24.0,
+        log_date=datetime(2026, 6, 21),
+        summary=f"{token} submitted report",
+        activity_title=f"{token} submitted activity",
+        material_title=f"{token} submitted material",
+        issue_description=f"{token} submitted issue",
+    )
+    verified_id = _create_log(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=discipline_code,
+        organization_id=organization_id,
+        log_type="DAILY",
+        claimed_count=9,
+        claimed_hours=72.0,
+        claimed_progress=36.0,
+        log_date=datetime(2026, 6, 22),
+        summary=f"{token} verified report",
+        activity_title=f"{token} verified activity",
+        material_title=f"{token} verified material",
+        issue_description=f"{token} verified issue",
+    )
+
+    submit_submitted = client.post(
+        f"/api/v1/site-logs/{submitted_id}/submit",
+        json={"note": f"{token} submit"},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert submit_submitted.status_code == 200, submit_submitted.text
+    submit_verified = client.post(
+        f"/api/v1/site-logs/{verified_id}/submit",
+        json={"note": f"{token} submit verified"},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert submit_verified.status_code == 200, submit_verified.text
+    verify_res = client.post(
+        f"/api/v1/site-logs/{verified_id}/verify",
+        json={
+            "manpower_rows": [{"sort_order": 0, "verified_count": 8, "verified_hours": 70.0}],
+            "equipment_rows": [{"sort_order": 0, "verified_count": 2, "verified_status": "ACTIVE", "verified_hours": 5.5}],
+            "activity_rows": [{"sort_order": 0, "verified_progress_pct": 34.0}],
+            "issue_rows": [{"sort_order": 0, "review_note": f"{token} reviewed"}],
+            "note": f"{token} verify",
+        },
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert verify_res.status_code == 200, verify_res.text
+
+    json_without_auth = client.get("/api/v1/site-logs/reports/table")
+    assert json_without_auth.status_code in {401, 403}, json_without_auth.text
+    csv_without_auth = client.get("/api/v1/site-logs/reports/table.csv")
+    assert csv_without_auth.status_code == 401, csv_without_auth.text
+    bad_section = client.get(
+        _report_url({"report_section": "unknown"}),
+        headers=admin,
+    )
+    assert bad_section.status_code == 400, bad_section.text
+
+    base_params: dict[str, object] = {
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": organization_id,
+        "search": token,
+    }
+    first_page = client.get(
+        _report_url({**base_params, "page": 1, "page_size": 2, "sort_by": "log_date", "sort_dir": "asc"}),
+        headers=admin,
+    )
+    assert first_page.status_code == 200, first_page.text
+    first_page_body = first_page.json()
+    assert first_page_body.get("report_section") == "general"
+    assert int(first_page_body.get("pagination", {}).get("total") or 0) == 3
+    assert int(first_page_body.get("pagination", {}).get("pages") or 0) == 2
+    assert first_page_body.get("pagination", {}).get("has_next") is True
+    assert [int(row.get("log_id") or 0) for row in first_page_body.get("data", [])] == [draft_id, submitted_id]
+
+    second_page = client.get(
+        _report_url({**base_params, "page": 2, "page_size": 2, "sort_by": "log_date", "sort_dir": "asc"}),
+        headers=admin,
+    )
+    assert second_page.status_code == 200, second_page.text
+    second_page_body = second_page.json()
+    assert second_page_body.get("pagination", {}).get("has_prev") is True
+    assert [int(row.get("log_id") or 0) for row in second_page_body.get("data", [])] == [verified_id]
+
+    sorted_by_log_no = client.get(
+        _report_url({**base_params, "page_size": 5000, "sort_by": "log_no", "sort_dir": "desc"}),
+        headers=admin,
+    )
+    assert sorted_by_log_no.status_code == 200, sorted_by_log_no.text
+    log_numbers = [str(row.get("log_no") or "") for row in sorted_by_log_no.json().get("data", [])]
+    assert log_numbers == sorted(log_numbers, reverse=True)
+
+    submitted_filter = client.get(
+        _report_url({**base_params, "status_code": "SUBMITTED", "page_size": 5000}),
+        headers=admin,
+    )
+    assert submitted_filter.status_code == 200, submitted_filter.text
+    submitted_rows = submitted_filter.json().get("data", [])
+    assert [int(row.get("log_id") or 0) for row in submitted_rows] == [submitted_id]
+    assert all(row.get("status_code") == "SUBMITTED" for row in submitted_rows)
+
+    empty_search = client.get(
+        _report_url({**base_params, "search": f"{token}-NO-MATCH", "page_size": 5000}),
+        headers=admin,
+    )
+    assert empty_search.status_code == 200, empty_search.text
+    empty_body = empty_search.json()
+    assert int(empty_body.get("pagination", {}).get("total") or 0) == 0
+    assert empty_body.get("data") == []
+
+    for section, expected_columns in REPORT_SECTION_COLUMNS.items():
+        params = {**base_params, "report_section": section, "page_size": 5000, "sort_by": "log_no", "sort_dir": "asc"}
+        table_res = client.get(_report_url(params), headers=admin)
+        assert table_res.status_code == 200, table_res.text
+        table_body = table_res.json()
+        assert table_body.get("report_section") == section
+        assert _column_keys(table_body) == expected_columns
+        assert int(table_body.get("pagination", {}).get("total") or 0) == 3
+        assert table_body.get("summary", {}).get("total") == 3
+        first_row = table_body.get("data", [])[0]
+        assert first_row.get("status_code") in {"DRAFT", "SUBMITTED", "VERIFIED"}
+        assert int(first_row.get("log_id") or 0) > 0
+        if section != "general":
+            assert int(first_row.get("row_id") or 0) > 0
+
+        csv_res = client.get(_csv_url(params), headers=admin)
+        assert csv_res.status_code == 200, csv_res.text
+        assert "text/csv" in csv_res.headers.get("content-type", "")
+        assert f"site-log-report-{section}-" in csv_res.headers.get("content-disposition", "")
+        assert _csv_header(csv_res.content) == expected_columns

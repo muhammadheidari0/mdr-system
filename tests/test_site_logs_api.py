@@ -432,7 +432,10 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
     assert int(qc_snapshot_body.get("qc_inspection_count") or 0) >= 1
     assert int(qc_snapshot_body.get("qc_open_ncr_count") or 0) >= 1
 
-    list_res = client.get("/api/v1/site-logs/list", headers=contractor_headers)  # type: ignore[arg-type]
+    list_res = client.get(
+        f"/api/v1/site-logs/list?search={draft.get('log_no')}",
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
     assert list_res.status_code == 200, list_res.text
     listed_ids = [int(item.get("id") or 0) for item in list_res.json().get("data", [])]
     assert draft_id in listed_ids

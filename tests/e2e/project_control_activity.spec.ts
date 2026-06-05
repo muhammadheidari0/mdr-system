@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type APIResponse, type Locator, type Page } from "@playwright/test";
 
 import {
   apiLoginToken,
@@ -253,7 +253,20 @@ async function openProjectControlActivity(page: Page, context: ProjectControlCon
   await root.locator("[data-pc-filter='activity_code']").fill(context.activityCode);
   await root.locator("[data-pc-action='run']").first().click();
   await expect(root.locator("[data-pc-table]")).toContainText(context.activityCode, { timeout: 20_000 });
-  await expect(root.locator("[data-pc-table]")).toContainText(context.logNo);
+  await expect(root.locator("[data-pc-pagination]")).toContainText("صفحه 1 از", { timeout: 20_000 });
+  await expect(root.locator("[data-pc-pagination]")).toContainText("ردیف در صفحه");
+  const menu = await openFirstProjectControlRowMenu(root.locator("[data-pc-table]"));
+  await expect(menu).toContainText("جزئیات منابع");
+  await expect(menu).toContainText("1 منبع");
+  await page.keyboard.press("Escape");
+}
+
+async function openFirstProjectControlRowMenu(table: Locator): Promise<Locator> {
+  const menu = table.locator("[data-pc-row-menu]").first();
+  await expect(menu.locator("[data-pc-action='toggle-row-menu']")).toBeVisible({ timeout: 20_000 });
+  await menu.locator("[data-pc-action='toggle-row-menu']").click();
+  await expect(menu).toHaveClass(/is-open/);
+  return menu;
 }
 
 test("project control activity measurements can be edited, verified, drilled down, and exported", async ({
@@ -273,9 +286,12 @@ test("project control activity measurements can be edited, verified, drilled dow
   const root = page.locator(".project-control-root[data-module='consultant'][data-tab='control']");
   const table = root.locator("[data-pc-table]");
   await expect(table.locator("thead")).toContainText("PMS مشاور");
+  await expect(table.locator("thead")).not.toContainText("واحد مشاور");
+  await expect(table.locator("thead")).not.toContainText("امروز پیمانکار");
 
   await expect(table.locator("[data-pcm-field='supervisor_today_quantity']")).toHaveCount(0);
   await expect(table.locator("[data-pcm-field='supervisor_cumulative_quantity']")).toHaveCount(0);
+  await expect(table.locator("[data-pcm-field='supervisor_unit']")).toHaveCount(0);
 
   const supervisorApproved = table.locator("[data-pcm-field='supervisor_approved_quantity']").first();
   await supervisorApproved.click();
@@ -338,6 +354,7 @@ test("project control activity measurements can be edited, verified, drilled dow
   expect(qcPatch[0].ok(), await qcPatch[0].text()).toBeTruthy();
   await expect(qcSelect).toHaveValue("PASSED");
 
+  const finalizeMenu = await openFirstProjectControlRowMenu(table);
   const transition = await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -346,15 +363,18 @@ test("project control activity measurements can be edited, verified, drilled dow
         response.request().method() === "POST",
       { timeout: 20_000 }
     ),
-    table.locator("[data-pc-action='finalize']").first().click(),
+    finalizeMenu.locator("[data-pc-action='finalize']").click(),
   ]);
   expect(transition[0].ok(), await transition[0].text()).toBeTruthy();
   await expect(table).toContainText("نهایی‌شده", { timeout: 20_000 });
-  await expect(table.locator("[data-pc-action='finalize']").first()).toBeDisabled();
+  const lockedMenu = await openFirstProjectControlRowMenu(table);
+  await expect(lockedMenu.locator("[data-pc-action='finalize']")).toBeDisabled();
+  await page.keyboard.press("Escape");
   await expect(table.locator("[data-pcm-field='supervisor_approved_quantity']").first()).toBeDisabled();
 
-  await table.locator("[data-pc-action='source']").first().click();
-  await expect(root.locator("[data-pc-drawer]")).toContainText("گزارش مبدا", { timeout: 20_000 });
+  const sourceMenu = await openFirstProjectControlRowMenu(table);
+  await sourceMenu.locator("[data-pc-action='source']").click();
+  await expect(root.locator("[data-pc-drawer]")).toContainText("جزئیات فعالیت", { timeout: 20_000 });
   await expect(root.locator("[data-pc-drawer]")).toContainText(context.logNo);
 
   const csvText = await expectOkText(
@@ -392,18 +412,26 @@ test("project control activity linked Permit/QC renders read-only QC badge", asy
   const root = page.locator(".project-control-root[data-module='consultant'][data-tab='control']");
   const table = root.locator("[data-pc-table]");
   await expect(table.locator("[data-pcm-field='qc_status']")).toHaveCount(0);
-  await expect(table.locator("thead")).toContainText("ایستگاه QC");
-  await expect(table.locator("thead")).toContainText("بازخورد فعالیت");
+  await expect(table.locator("thead")).not.toContainText("ایستگاه QC");
+  await expect(table.locator("thead")).not.toContainText("بازخورد فعالیت");
 
   const qcBadge = table.locator("[data-pcm-qc-source='PERMIT_QC']").first();
   await expect(qcBadge).toBeVisible({ timeout: 20_000 });
   await expect(qcBadge).toHaveAttribute("data-pcm-qc-status", "PENDING");
   await expect(qcBadge).toHaveAttribute("data-pcm-qc-linked-count", "0");
-  const stationSummary = table.locator("[data-pcm-qc-stations]").first();
+  await expect(table.locator("[data-pcm-qc-stations]")).toHaveCount(0);
+  await expect(table.locator("[data-pcm-qc-feedback-status]")).toHaveCount(0);
+  await expect(table.locator("[data-pcm-qc-feedback-empty]")).toHaveCount(0);
+
+  const sourceMenu = await openFirstProjectControlRowMenu(table);
+  await sourceMenu.locator("[data-pc-action='source']").click();
+  const drawer = root.locator("[data-pc-drawer]");
+  await expect(drawer).toContainText("QC فعالیت", { timeout: 20_000 });
+  const stationSummary = drawer.locator("[data-pcm-qc-stations]").first();
   await expect(stationSummary).toBeVisible();
   await expect(stationSummary).toContainText("در انتظار Permit");
   await expect(stationSummary).toHaveAttribute("data-pcm-qc-station-count", "0");
-  await expect(table.locator("[data-pcm-qc-feedback-status]")).toHaveCount(0);
-  await expect(table.locator("[data-pcm-qc-feedback-empty]").first()).toContainText("در انتظار Permit");
+  await expect(drawer.locator("[data-pcm-qc-feedback-status]")).toHaveCount(0);
+  await expect(drawer.locator("[data-pcm-qc-feedback-empty]").first()).toContainText("در انتظار Permit");
   await expect(table.locator("[data-pcm-field='supervisor_approved_quantity']").first()).toBeVisible();
 });
