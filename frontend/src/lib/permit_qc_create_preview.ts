@@ -40,10 +40,10 @@ function text(value: unknown): string {
 }
 
 function renderLocalTemplatePreview(input: PermitQcPreviewActionInput, template: Record<string, unknown>): void {
-  const topicCode = text(template.topic_code || input.scopeOption?.topic_code || input.payload.topic_code);
-  const topic = input.topicRowByCode(input.topics, topicCode);
   if (!input.host) return;
 
+  const topicCode = text(template.topic_code || input.scopeOption?.topic_code || input.payload.topic_code);
+  const topic = input.topicRowByCode(input.topics, topicCode);
   const hasAssignment = Boolean(text(input.payload.template_assignment_id));
   const ruleLabel = hasAssignment ? `Rule #${input.esc(input.payload.template_assignment_id)}` : "Template";
   const lockedProject = text(input.scopeOption?.project_code);
@@ -88,7 +88,7 @@ function renderRemotePreview(
     ? `
       <div>
         <strong>${input.esc(name)}</strong>
-        <span>Template انتخاب شده برای این پرمیت</span>
+        <span>Template انتخاب‌شده برای این پرمیت</span>
       </div>
       <div class="permit-qc-preview-tags">
         <span>ایستگاه‌ها: ${stationCount}</span>

@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test",
     "e2e:smoke": "playwright test tests/e2e/app_smoke.spec.ts",
+    "e2e:permit-qc": "playwright test tests/e2e/permit_qc_create.spec.ts",
     "e2e:critical": "playwright test tests/e2e/critical_flows.spec.ts",
     "e2e:site-log-catalogs": "playwright test tests/e2e/site_log_catalogs.spec.ts",
     "e2e:project-control": "playwright test tests/e2e/project_control_activity.spec.ts",
