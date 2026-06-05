@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.dependencies import User, apply_organization_query_filters, apply_scope_query_filters
@@ -208,15 +209,18 @@ def _load_measurement_state(
     if not project_code or not discipline_code or not measurement_key:
         return None
 
-    state = (
-        db.query(ProjectControlActivityMeasurementState)
-        .filter(
-            ProjectControlActivityMeasurementState.project_code == project_code,
-            ProjectControlActivityMeasurementState.discipline_code == discipline_code,
-            ProjectControlActivityMeasurementState.measurement_key == measurement_key,
+    def find_state() -> ProjectControlActivityMeasurementState | None:
+        return (
+            db.query(ProjectControlActivityMeasurementState)
+            .filter(
+                ProjectControlActivityMeasurementState.project_code == project_code,
+                ProjectControlActivityMeasurementState.discipline_code == discipline_code,
+                ProjectControlActivityMeasurementState.measurement_key == measurement_key,
+            )
+            .first()
         )
-        .first()
-    )
+
+    state = find_state()
     if state or not create:
         return state
 
@@ -236,7 +240,14 @@ def _load_measurement_state(
         updated_at=now,
     )
     db.add(state)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        state = find_state()
+        if state:
+            return state
+        raise
     return state
 
 

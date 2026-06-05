@@ -14759,8 +14759,103 @@ textarea.doc-form-control {
     margin: 3px 0 0;
 }
 
+.project-control-root .pc-measurement-table {
+    min-width: 1000px;
+}
+
+.project-control-root .pc-measurement-table th,
+.project-control-root .pc-measurement-table td {
+    vertical-align: middle;
+}
+
 .project-control-root .pc-measurement-table .compact-input {
     min-width: 88px;
+}
+
+.project-control-root .pc-actions-cell {
+    width: 70px;
+    min-width: 70px;
+    text-align: center;
+}
+
+.project-control-root .pc-row-menu {
+    justify-content: center;
+}
+
+.project-control-root .pc-row-menu .archive-row-menu-trigger {
+    width: 36px;
+    min-width: 36px;
+    height: 34px;
+    border-radius: 8px;
+}
+
+.project-control-root .pc-row-menu-dropdown {
+    min-width: 196px;
+    z-index: 80;
+}
+
+.project-control-root .pc-row-menu .archive-row-menu-item > span:nth-child(2) {
+    flex: 1 1 auto;
+    text-align: right;
+}
+
+.project-control-root .pc-row-menu .archive-row-menu-item[disabled] {
+    cursor: not-allowed;
+    opacity: 0.48;
+}
+
+.project-control-root .pc-row-menu .archive-row-menu-item[disabled]:hover {
+    color: #0f172a;
+    background: transparent;
+}
+
+.project-control-root .pc-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border: 1px solid #dbeafe;
+    border-radius: 8px;
+    background: #f8fbff;
+}
+
+.project-control-root .pc-pagination:empty {
+    display: none;
+}
+
+.project-control-root .pc-pagination-info,
+.project-control-root .pc-pagination-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.project-control-root .pc-pagination-info {
+    color: #315078;
+    font-size: 0.82rem;
+    font-weight: 800;
+}
+
+.project-control-root .pc-pagination-actions .btn {
+    min-width: 86px;
+}
+
+.project-control-root .pc-source-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 68px;
+    padding: 2px 8px;
+    border: 1px solid #d8e6f7;
+    border-radius: 6px;
+    color: #315078;
+    background: #f7fbff;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: nowrap;
 }
 
 .project-control-root .pc-qc-feedback {
@@ -14774,6 +14869,160 @@ textarea.doc-form-control {
 .project-control-root .pc-qc-feedback .compact-input {
     width: 100%;
     min-width: 0;
+}
+
+.project-control-root .pc-source-qc-section .pc-qc-feedback {
+    min-width: 0;
+}
+
+.project-control-root .pc-qc-detail-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.project-control-root .pc-qc-detail-wide {
+    grid-column: 1 / -1;
+}
+
+.project-control-root .pc-qc-detail-label {
+    margin-bottom: 5px;
+    color: #64748b;
+    font-size: 0.76rem;
+    font-weight: 850;
+}
+
+.project-control-root .pc-qc-detail-value {
+    min-height: 34px;
+    display: flex;
+    align-items: center;
+}
+
+body.pc-source-drawer-open {
+    overflow: hidden;
+}
+
+.project-control-root .pc-source-drawer-shell {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    direction: rtl;
+}
+
+.project-control-root .pc-source-drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    border: 0;
+    background: rgba(15, 23, 42, 0.36);
+    cursor: pointer;
+}
+
+.project-control-root .pc-source-drawer-panel {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    width: min(720px, calc(100vw - 48px));
+    border-right: 1px solid #dbeafe;
+    background: #ffffff;
+    box-shadow: 20px 0 42px rgba(15, 23, 42, 0.18);
+    animation: pc-source-drawer-in 160ms ease-out;
+}
+
+.project-control-root .pc-source-drawer-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 20px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fbff;
+}
+
+.project-control-root .pc-source-drawer-header h3 {
+    margin: 0;
+    color: #0f172a;
+    font-size: 1rem;
+    font-weight: 900;
+}
+
+.project-control-root .pc-source-drawer-header p {
+    margin: 5px 0 0;
+    color: #64748b;
+    font-size: 0.82rem;
+    font-weight: 750;
+}
+
+.project-control-root .pc-source-drawer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px 18px 22px;
+}
+
+.project-control-root .pc-source-info-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.project-control-root .pc-source-section {
+    margin-bottom: 12px;
+    padding: 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.project-control-root .pc-source-section h4 {
+    margin: 0 0 8px;
+    color: #0f172a;
+    font-size: 0.92rem;
+    font-weight: 900;
+}
+
+.project-control-root .pc-source-section p {
+    margin: 0;
+    color: #475569;
+    line-height: 1.8;
+}
+
+.project-control-root .pc-source-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.project-control-root .pc-source-section-head h4 {
+    margin: 0;
+}
+
+.project-control-root .pc-source-section-head span {
+    color: #64748b;
+    font-size: 0.78rem;
+    font-weight: 850;
+}
+
+.project-control-root .pc-source-log-table {
+    min-width: 560px;
+}
+
+@keyframes pc-source-drawer-in {
+    from {
+        transform: translateX(-18px);
+        opacity: 0.96;
+    }
+    to {
+        transform: translateX(0);
+        opacity: 1;
+    }
 }
 
 .project-control-root .pc-locked-row {
@@ -14822,6 +15071,23 @@ textarea.doc-form-control {
 
     .project-control-root .pc-filter-wide {
         grid-column: auto;
+    }
+
+    .project-control-root .pc-source-drawer-panel {
+        width: 100vw;
+    }
+
+    .project-control-root .pc-source-info-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .project-control-root .pc-pagination {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .project-control-root .pc-pagination-actions .btn {
+        flex: 1 1 0;
     }
 }
 

@@ -64,7 +64,7 @@ function reportParams(root: HTMLElement, key: string): URLSearchParams {
   const params = new URLSearchParams();
   params.set("report_section", "material");
   params.set("page_size", value(root, "[data-pc-filter='page_size']") || "50");
-  params.set("page", "1");
+  params.set("page", String(currentPage(key)));
   const filters = [
     ["project_code", "project"],
     ["discipline_code", "discipline"],
@@ -79,10 +79,17 @@ function reportParams(root: HTMLElement, key: string): URLSearchParams {
   }
   return params;
 }
-function measurementParams(root: HTMLElement): Record<string, unknown> {
+function currentPage(key: string): number {
+  return Math.max(1, Number(state[key]?.page || 1) || 1);
+}
+function setCurrentPage(key: string, page: number): void {
+  state[key] ||= {};
+  state[key].page = Math.max(1, Number(page || 1) || 1);
+}
+function measurementParams(root: HTMLElement, key?: string): Record<string, unknown> {
   const params: Record<string, unknown> = {
     page_size: value(root, "[data-pc-filter='page_size']") || "50",
-    page: 1,
+    page: key ? currentPage(key) : 1,
   };
   const filters = [
     ["project_code", "project"],
@@ -291,6 +298,32 @@ function activityQcFeedbackCell(row: any, lockedAttr: string): string {
     </div>
   `;
 }
+function renderActivityQcDetailSection(row: any, lockedAttr: string): string {
+  const source = upper(row?.qc_source || "MANUAL");
+  const feedback = activityQcFeedbackCell(row, lockedAttr);
+  return `
+    <section class="pc-source-section pc-source-qc-section" data-pcm-qc-feedback-row>
+      <div class="pc-source-section-head">
+        <h4>QC فعالیت</h4>
+        <span>${esc(source === "PERMIT_QC" ? "Permit/QC" : "Manual")}</span>
+      </div>
+      <div class="pc-qc-detail-grid">
+        <div>
+          <div class="pc-qc-detail-label">وضعیت QC</div>
+          <div class="pc-qc-detail-value">${qcCell(row, lockedAttr)}</div>
+        </div>
+        <div>
+          <div class="pc-qc-detail-label">ایستگاه‌ها</div>
+          <div class="pc-qc-detail-value">${source === "PERMIT_QC" ? permitQcStationSummary(row) : `<span class="muted">-</span>`}</div>
+        </div>
+        <div class="pc-qc-detail-wide">
+          <div class="pc-qc-detail-label">بازخورد فعالیت</div>
+          <div class="pc-qc-detail-value">${feedback}</div>
+        </div>
+      </div>
+    </section>
+  `;
+}
 function qcCell(row: any, lockedAttr: string): string {
   const source = upper(row?.qc_source || "MANUAL");
   const effectiveStatus = upper(row?.effective_qc_status || row?.qc_status || "PENDING");
@@ -329,55 +362,115 @@ function renderReadOnlyTable(root: HTMLElement, data: any): void {
   `;
   q(root, "[data-pc-count]")!.textContent = `${esc(data.pagination?.total ?? rows.length)} ردیف`;
 }
+function renderPagination(root: HTMLElement, key: string, data: any, deps: ProjectControlUiDeps): void {
+  const pagination = data?.pagination || {};
+  const page = Math.max(1, Number(pagination.page || currentPage(key)) || 1);
+  const pages = Math.max(1, Number(pagination.pages || 1) || 1);
+  const total = Math.max(0, Number(pagination.total || 0) || 0);
+  const pageSize = Math.max(1, Number(pagination.page_size || value(root, "[data-pc-filter='page_size']") || 50) || 50);
+  setCurrentPage(key, page);
+  const paginationEl = q(root, "[data-pc-pagination]");
+  if (!paginationEl) return;
+  paginationEl.dataset.pcPage = String(page);
+  paginationEl.dataset.pcPages = String(pages);
+  paginationEl.innerHTML = `
+    <div class="pc-pagination-info">
+      <span>صفحه ${esc(page)} از ${esc(pages)}</span>
+      <span>${esc(total)} ردیف</span>
+      <span>${esc(pageSize)} ردیف در صفحه</span>
+    </div>
+    <div class="pc-pagination-actions">
+      <button type="button" class="btn btn-sm" data-pc-action="page-prev"${page <= 1 ? " disabled" : ""}>
+        <span class="material-icons-round" aria-hidden="true">chevron_right</span>
+        قبلی
+      </button>
+      <button type="button" class="btn btn-sm" data-pc-action="page-next"${page >= pages ? " disabled" : ""}>
+        بعدی
+        <span class="material-icons-round" aria-hidden="true">chevron_left</span>
+      </button>
+    </div>
+  `;
+  paginationEl.querySelectorAll<HTMLElement>("[data-pc-action='page-prev'], [data-pc-action='page-next']").forEach((button) => {
+    button.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if ((button as HTMLButtonElement).disabled) return;
+      const direction = button.dataset.pcAction === "page-next" ? 1 : -1;
+      setCurrentPage(key, currentPage(key) + direction);
+      void load(root, key, deps, { force: true });
+    });
+  });
+}
 function renderActivityTable(root: HTMLElement, data: any): void {
   const rows = asArray(data.data);
   q(root, "[data-pc-table]")!.innerHTML = `
     <table class="edms-table compact pc-measurement-table">
       <thead>
         <tr>
-          <th>گزارش</th><th>فعالیت</th><th>محل</th><th>واحد پیمانکار</th>
-          <th>امروز پیمانکار</th><th>تجمعی پیمانکار</th><th>واحد مشاور</th>
-          <th>اندازه تاییدی مشاور</th><th>PMS</th><th>PMS مشاور</th><th>QC</th><th>ایستگاه QC</th><th>بازخورد فعالیت</th><th>وضعیت</th><th>اقدامات</th>
+          <th>فعالیت</th><th>محل</th><th>واحد پیمانکار</th>
+          <th>تجمعی پیمانکار</th>
+          <th>اندازه تاییدی مشاور</th><th>PMS</th><th>PMS مشاور</th><th>QC</th><th>وضعیت</th><th>اقدامات</th>
         </tr>
       </thead>
       <tbody>
         ${rows.map((row) => {
+          const sourceCount = Number(row.source_log_count ?? row.source_row_count ?? 0) || asArray(row.source_reports).length || 1;
           const locked = upper(row.measurement_status) === "VERIFIED";
           const lockedAttr = locked ? " disabled" : "";
           return `
           <tr data-pcm-row="${esc(row.row_id)}" class="${locked ? "pc-locked-row" : ""}">
-            <td><button type="button" class="btn btn-link" data-pc-action="source" data-row-id="${esc(row.row_id)}">${esc(row.log_no || "-")}</button></td>
             <td><b>${esc(row.activity_code || "-")}</b><div class="muted">${esc(row.activity_title || "-")}</div></td>
             <td>${esc(row.location || "-")}</td>
             <td>${esc(row.contractor_unit || "-")}</td>
-            <td>${esc(row.contractor_today_quantity ?? "-")}</td>
             <td>${esc(row.contractor_cumulative_quantity ?? "-")}</td>
-            <td><input class="form-control compact-input" data-pcm-field="supervisor_unit" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.supervisor_unit || row.contractor_unit))}"${lockedAttr}></td>
             <td><input class="form-control compact-input" type="number" min="0" step="0.01" data-pcm-field="supervisor_approved_quantity" data-row-id="${esc(row.row_id)}" value="${esc(inputValue(row.supervisor_approved_quantity ?? row.supervisor_cumulative_quantity))}"${lockedAttr}></td>
             <td>${pmsBadges(row)}</td>
             <td>${supervisorPmsSelect(row, lockedAttr)}</td>
             <td>${qcCell(row, lockedAttr)}</td>
-            <td>${upper(row?.qc_source || "MANUAL") === "PERMIT_QC" ? permitQcStationSummary(row) : `<span class="muted">-</span>`}</td>
-            <td>${activityQcFeedbackCell(row, lockedAttr)}</td>
             <td><span class="module-crud-status is-${statusClass(row.measurement_status)}" data-pcm-status-for="${esc(row.row_id)}">${esc(measurementLabel(row.measurement_status || "DRAFT"))}</span></td>
-            <td>
-              <button type="button" class="btn btn-sm" data-pc-action="finalize" data-row-id="${esc(row.row_id)}"${locked ? " disabled title=\"این ردیف نهایی شده است.\"" : ""}>نهایی‌سازی</button>
+            <td class="pc-actions-cell">
+              <div class="archive-row-menu pc-row-menu" data-pc-row-menu>
+                <button type="button" class="btn-archive-icon archive-row-menu-trigger" data-pc-action="toggle-row-menu" aria-expanded="false" title="عملیات">
+                  <span class="material-icons-round" aria-hidden="true">more_vert</span>
+                </button>
+                <div class="archive-row-menu-dropdown pc-row-menu-dropdown">
+                  <button type="button" class="archive-row-menu-item" data-pc-action="source" data-row-id="${esc(row.row_id)}" title="جزئیات فعالیت و گزارش‌های منبع">
+                    <span class="material-icons-round" aria-hidden="true">visibility</span>
+                    <span>جزئیات منابع</span>
+                    <small class="pc-source-count">${esc(sourceCount)} منبع</small>
+                  </button>
+                  <button type="button" class="archive-row-menu-item" data-pc-action="finalize" data-row-id="${esc(row.row_id)}"${locked ? " disabled title=\"این ردیف نهایی شده است.\"" : ""}>
+                    <span class="material-icons-round" aria-hidden="true">task_alt</span>
+                    <span>نهایی‌سازی</span>
+                  </button>
+                </div>
+              </div>
             </td>
           </tr>
         `;
-        }).join("") || `<tr><td colspan="15" class="muted">ردیف فعالیتی برای اندازه‌گیری وجود ندارد.</td></tr>`}
+        }).join("") || `<tr><td colspan="10" class="muted">ردیف فعالیتی برای اندازه‌گیری وجود ندارد.</td></tr>`}
       </tbody>
     </table>
   `;
   q(root, "[data-pc-count]")!.textContent = `${esc(data.pagination?.total ?? rows.length)} ردیف`;
 }
 function bindActivityTableActions(root: HTMLElement, key: string, deps: ProjectControlUiDeps): void {
+  root.querySelectorAll("[data-pc-action='toggle-row-menu']").forEach((button) => {
+    if ((button as HTMLElement).dataset.pcBound === "1") return;
+    (button as HTMLElement).dataset.pcBound = "1";
+    button.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleRowMenu(root, button as HTMLElement);
+    });
+  });
   root.querySelectorAll("[data-pc-action='source']").forEach((button) => {
     if ((button as HTMLElement).dataset.pcBound === "1") return;
     (button as HTMLElement).dataset.pcBound = "1";
     button.addEventListener("click", async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      closeRowMenus(root);
       try {
         renderSourceDrawer(root, await getSourceReport(Number((button as HTMLElement).dataset.rowId || 0), deps));
       } catch (err) {
@@ -392,6 +485,7 @@ function bindActivityTableActions(root: HTMLElement, key: string, deps: ProjectC
       ev.preventDefault();
       ev.stopPropagation();
       if ((button as HTMLButtonElement).disabled) return;
+      closeRowMenus(root);
       try {
         await transitionMeasurement(Number((button as HTMLElement).dataset.rowId || 0), "VERIFIED", deps);
         deps.showToast("ردیف فعالیت نهایی شد.", "success");
@@ -414,7 +508,7 @@ async function load(root: HTMLElement, key: string, deps: ProjectControlUiDeps, 
   state[key].loadSeq = loadSeq;
   state[key].loading = true;
   if (section === "activity") {
-    const data = await listMeasurements(measurementParams(root), deps);
+    const data = await listMeasurements(measurementParams(root, key), deps);
     if (loadSeq !== Number(state[key].loadSeq || 0)) return;
     state[key].data = data;
     if (!options.force && activeMeasurementField(root)) {
@@ -425,6 +519,7 @@ async function load(root: HTMLElement, key: string, deps: ProjectControlUiDeps, 
     }
     renderKpis(root, data.summary || {}, section);
     renderActivityTable(root, data);
+    renderPagination(root, key, data, deps);
     bindActivityTableActions(root, key, deps);
     state[key].loading = false;
     state[key].hasLoaded = true;
@@ -436,6 +531,7 @@ async function load(root: HTMLElement, key: string, deps: ProjectControlUiDeps, 
   state[key].data = data;
   renderKpis(root, data.summary || {}, section);
   renderReadOnlyTable(root, data);
+  renderPagination(root, key, data, deps);
   state[key].loading = false;
   state[key].hasLoaded = true;
   state[key].deferredLoad = false;
@@ -463,7 +559,7 @@ async function saveField(root: HTMLElement, key: string, deps: ProjectControlUiD
   }
 }
 function syncActivityQcFeedbackStatus(stationSelect: HTMLSelectElement): void {
-  const rowEl = stationSelect.closest("tr");
+  const rowEl = stationSelect.closest("[data-pcm-qc-feedback-row]") || stationSelect.closest("tr");
   const statusSelect = rowEl?.querySelector("[data-pcm-qc-feedback-status]") as HTMLSelectElement | null;
   const selectedOption = stationSelect.selectedOptions?.[0] as HTMLOptionElement | undefined;
   if (!statusSelect || !selectedOption) return;
@@ -480,7 +576,7 @@ async function saveActivityQcFeedback(
   statusSelect: HTMLSelectElement
 ): Promise<void> {
   if (statusSelect.disabled) return;
-  const rowEl = statusSelect.closest("tr");
+  const rowEl = statusSelect.closest("[data-pcm-qc-feedback-row]") || statusSelect.closest("tr");
   const stationSelect = rowEl?.querySelector("[data-pcm-qc-feedback-station]") as HTMLSelectElement | null;
   const rowId = Number(statusSelect.dataset.rowId || 0);
   const permitStationId = Number(stationSelect?.value || 0);
@@ -517,34 +613,41 @@ function renderSourceDrawer(root: HTMLElement, payload: any): void {
   const log = data?.site_log || {};
   const row = data?.row || {};
   const sourceLogs = asArray(data?.source_logs || row?.source_reports);
+  const lockedAttr = upper(row.measurement_status) === "VERIFIED" ? " disabled" : "";
+  document.body.classList.add("pc-source-drawer-open");
   q(root, "[data-pc-drawer]")!.innerHTML = `
-    <div class="module-drawer open">
-      <div class="module-drawer-header">
-        <div>
-          <h3>گزارش مبدا</h3>
-          <p>${esc(log.log_no || "-")} | ${esc(log.status_code || "-")}</p>
+    <div class="pc-source-drawer-shell" role="dialog" aria-modal="true" aria-label="جزئیات فعالیت">
+      <button type="button" class="pc-source-drawer-backdrop" data-pc-action="close-drawer" aria-label="بستن"></button>
+      <aside class="pc-source-drawer-panel" tabindex="-1">
+        <div class="pc-source-drawer-header">
+          <div>
+            <h3>جزئیات فعالیت</h3>
+            <p>${esc(row.activity_code || "-")} | ${esc(row.source_log_count || sourceLogs.length || 1)} گزارش منبع</p>
+          </div>
+          <button type="button" class="btn" data-pc-action="close-drawer">بستن</button>
         </div>
-        <button type="button" class="btn" data-pc-action="close-drawer">بستن</button>
-      </div>
-      <div class="module-drawer-body">
-        <div class="edms-info-grid">
-          <div class="edms-info-card"><div class="edms-info-card-label">پروژه</div><div class="edms-info-card-value">${esc(log.project_code || "-")}</div></div>
-          <div class="edms-info-card"><div class="edms-info-card-label">سازمان</div><div class="edms-info-card-value">${esc(log.organization_name || "-")}</div></div>
-          <div class="edms-info-card"><div class="edms-info-card-label">تاریخ</div><div class="edms-info-card-value">${esc(log.log_date || "-")}</div></div>
-          <div class="edms-info-card"><div class="edms-info-card-label">فعالیت</div><div class="edms-info-card-value">${esc(row.activity_code || "-")}</div></div>
-        </div>
-        <div class="module-card module-card-flat">
-          <h4>${esc(row.activity_title || "-")}</h4>
-          <p>${esc(log.current_work_summary || log.summary || "-")}</p>
-        </div>
-        ${sourceLogs.length > 1 ? `
-          <div class="module-card module-card-flat">
-            <h4>گزارش‌های منبع</h4>
+        <div class="pc-source-drawer-body">
+          <div class="pc-source-info-grid">
+            <div class="edms-info-card"><div class="edms-info-card-label">پروژه</div><div class="edms-info-card-value">${esc(log.project_code || "-")}</div></div>
+            <div class="edms-info-card"><div class="edms-info-card-label">سازمان</div><div class="edms-info-card-value">${esc(log.organization_name || "-")}</div></div>
+            <div class="edms-info-card"><div class="edms-info-card-label">آخرین تاریخ</div><div class="edms-info-card-value">${esc(log.log_date || "-")}</div></div>
+            <div class="edms-info-card"><div class="edms-info-card-label">پکیج کاری</div><div class="edms-info-card-value">${esc(row.work_package || "-")}</div></div>
+          </div>
+          <section class="pc-source-section">
+            <h4>${esc(row.activity_title || "-")}</h4>
+            <p>${esc(log.current_work_summary || log.summary || "-")}</p>
+          </section>
+          ${renderActivityQcDetailSection(row, lockedAttr)}
+          <section class="pc-source-section">
+            <div class="pc-source-section-head">
+              <h4>گزارش‌های منبع</h4>
+              <span>${esc(sourceLogs.length || 1)} ردیف</span>
+            </div>
             <div class="table-responsive">
-              <table class="edms-table compact">
+              <table class="edms-table compact pc-source-log-table">
                 <thead><tr><th>گزارش</th><th>تاریخ</th><th>امروز پیمانکار</th><th>تجمعی پیمانکار</th></tr></thead>
                 <tbody>
-                  ${sourceLogs.map((item) => `
+                  ${(sourceLogs.length ? sourceLogs : [log]).map((item) => `
                     <tr>
                       <td>${esc(item?.log_no || "-")}</td>
                       <td>${esc(item?.log_date || "-")}</td>
@@ -555,11 +658,45 @@ function renderSourceDrawer(root: HTMLElement, payload: any): void {
                 </tbody>
               </table>
             </div>
-          </div>
-        ` : ""}
-      </div>
+          </section>
+        </div>
+      </aside>
     </div>
   `;
+  const drawer = q(root, ".pc-source-drawer-shell");
+  drawer?.querySelectorAll("[data-pc-action='close-drawer']").forEach((button) => {
+    button.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeSourceDrawer(root);
+    });
+  });
+  drawer?.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeSourceDrawer(root);
+  });
+  window.setTimeout(() => q(root, ".pc-source-drawer-panel")?.focus(), 0);
+}
+function closeSourceDrawer(root: HTMLElement): void {
+  q(root, "[data-pc-drawer]")!.innerHTML = "";
+  document.body.classList.remove("pc-source-drawer-open");
+}
+function closeRowMenus(root: HTMLElement): void {
+  root.querySelectorAll<HTMLElement>("[data-pc-row-menu].is-open").forEach((menuEl) => {
+    menuEl.classList.remove("is-open");
+    menuEl.querySelector<HTMLElement>("[data-pc-action='toggle-row-menu']")?.setAttribute("aria-expanded", "false");
+  });
+}
+function toggleRowMenu(root: HTMLElement, triggerEl: HTMLElement | null): void {
+  const menuEl = triggerEl?.closest?.("[data-pc-row-menu]");
+  if (!(menuEl instanceof HTMLElement)) return;
+  const shouldOpen = !menuEl.classList.contains("is-open");
+  closeRowMenus(root);
+  if (!shouldOpen) return;
+  menuEl.classList.add("is-open");
+  triggerEl?.setAttribute("aria-expanded", "true");
 }
 function syncSectionChrome(root: HTMLElement, key: string): void {
   const section = currentSection(key);
@@ -638,6 +775,7 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
         <b data-pc-count>0 ردیف</b>
       </div>
       <div class="table-responsive" data-pc-table></div>
+      <div class="pc-pagination" data-pc-pagination></div>
       <div data-pc-drawer></div>
     </div>
   `;
@@ -649,21 +787,43 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
   });
   root.addEventListener("click", async (ev) => {
     const target = ev.target as HTMLElement;
-    if (target.closest(PC_INTERACTIVE_SELECTOR)) {
+    const actionEl = target.closest("[data-pc-action]") as HTMLElement | null;
+    if (!actionEl && target.closest(PC_INTERACTIVE_SELECTOR)) {
       ev.stopPropagation();
       return;
     }
     const sectionEl = target.closest("[data-pc-section]") as HTMLElement | null;
     if (sectionEl) {
       setSection(key, sectionEl.dataset.pcSection);
+      setCurrentPage(key, 1);
       syncSectionChrome(root, key);
       void load(root, key, deps, { force: true });
       return;
     }
-    const actionEl = target.closest("[data-pc-action]") as HTMLElement | null;
-    if (!actionEl) return;
+    if (!actionEl) {
+      if (!target.closest("[data-pc-row-menu]")) closeRowMenus(root);
+      return;
+    }
     const action = actionEl.dataset.pcAction || "";
-    if (action === "run") void load(root, key, deps, { force: true });
+    if (action === "toggle-row-menu") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleRowMenu(root, actionEl);
+      return;
+    }
+    closeRowMenus(root);
+    if (action === "run") {
+      setCurrentPage(key, 1);
+      void load(root, key, deps, { force: true });
+    }
+    if (action === "page-prev") {
+      setCurrentPage(key, currentPage(key) - 1);
+      void load(root, key, deps, { force: true });
+    }
+    if (action === "page-next") {
+      setCurrentPage(key, currentPage(key) + 1);
+      void load(root, key, deps, { force: true });
+    }
     if (action === "csv") {
       if (currentSection(key) === "activity") window.open(csvUrl("wide", measurementParams(root)), "_blank");
       else window.open(`/api/v1/site-logs/reports/table.csv?${reportParams(root, key)}`, "_blank");
@@ -693,7 +853,7 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
         deps.showToast(err instanceof Error ? err.message : "گزارش مبدا دریافت نشد.", "error");
       }
     }
-    if (action === "close-drawer") q(root, "[data-pc-drawer]")!.innerHTML = "";
+    if (action === "close-drawer") closeSourceDrawer(root);
   });
   root.addEventListener("change", (ev) => {
     const target = ev.target as HTMLElement;
@@ -712,7 +872,10 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
       void saveField(root, key, deps, target as HTMLInputElement | HTMLSelectElement);
       return;
     }
-    if (target.matches("[data-pc-filter]")) void load(root, key, deps, { force: true });
+    if (target.matches("[data-pc-filter]")) {
+      setCurrentPage(key, 1);
+      void load(root, key, deps, { force: true });
+    }
   });
   root.addEventListener("input", (ev) => {
     const target = ev.target as HTMLElement;
@@ -721,6 +884,11 @@ function renderShell(root: HTMLElement, key: string, deps: ProjectControlUiDeps)
   });
   root.addEventListener("keydown", (ev) => {
     const target = ev.target as HTMLElement;
+    if (ev.key === "Escape") {
+      closeRowMenus(root);
+      closeSourceDrawer(root);
+      return;
+    }
     if (ev.key !== "Enter" || !target.matches(MEASUREMENT_FIELD_SELECTOR)) return;
     ev.preventDefault();
     ev.stopPropagation();

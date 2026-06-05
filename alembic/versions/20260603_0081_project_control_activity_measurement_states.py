@@ -77,7 +77,7 @@ def upgrade() -> None:
     op.create_index("ix_project_control_activity_measurement_states_activity_code", table_name, ["activity_code"])
     op.create_index("ix_project_control_activity_measurement_states_qc_by_user_id", table_name, ["qc_by_user_id"])
     op.create_index(
-        "ix_project_control_activity_measurement_states_measurement_updated_by_user_id",
+        "ix_pc_activity_measure_states_updated_by_user_id",
         table_name,
         ["measurement_updated_by_user_id"],
     )
@@ -96,7 +96,7 @@ def downgrade() -> None:
         "ix_pc_activity_measurement_states_status",
         "ix_pc_activity_measurement_states_activity",
         "ix_pc_activity_measurement_states_scope",
-        "ix_project_control_activity_measurement_states_measurement_updated_by_user_id",
+        "ix_pc_activity_measure_states_updated_by_user_id",
         "ix_project_control_activity_measurement_states_qc_by_user_id",
         "ix_project_control_activity_measurement_states_activity_code",
         "ix_project_control_activity_measurement_states_work_package",

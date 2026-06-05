@@ -4328,6 +4328,7 @@ class ProjectControlActivityMeasurementState(Base):
         Index("ix_pc_activity_measurement_states_scope", "project_code", "discipline_code", "work_package"),
         Index("ix_pc_activity_measurement_states_activity", "activity_code"),
         Index("ix_pc_activity_measurement_states_status", "measurement_status", "qc_status"),
+        Index("ix_pc_activity_measure_states_updated_by_user_id", "measurement_updated_by_user_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -4354,7 +4355,7 @@ class ProjectControlActivityMeasurementState(Base):
     measurement_status: Mapped[str | None] = mapped_column(String(32), nullable=True, default="DRAFT")
     measurement_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     measurement_updated_by_user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
