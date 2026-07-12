@@ -27,6 +27,7 @@ import type { SiteLogsUiBridge } from "./lib/site_logs_ui";
 import type { MaterialRequestsUiBridge } from "./lib/material_requests_ui";
 import type { PermitQcUiBridge } from "./lib/permit_qc_ui";
 import type { ProjectControlUiBridge } from "./lib/project_control_ui";
+import type { ContractStatementsUiBridge } from "./lib/contract_statements_ui";
 import type { WorkInstructionsUiBridge } from "./lib/work_instructions_ui";
 
 export {};
@@ -63,6 +64,7 @@ declare global {
     permitQcUi: PermitQcUiBridge;
     workInstructionsUi: WorkInstructionsUiBridge;
     projectControlUi: ProjectControlUiBridge;
+    contractStatementsUi: ContractStatementsUiBridge;
   }
 
   interface Window {

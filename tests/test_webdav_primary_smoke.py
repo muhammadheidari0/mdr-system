@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db.models import Discipline, Organization, Project
+from app.db.models import Discipline, Organization, OrganizationApprovalRoute, Project, User
 from app.db.session import SessionLocal
 from app.main import app
 from app.services.file_integrity import SavedFileInfo
@@ -85,11 +85,13 @@ def webdav_primary(monkeypatch: pytest.MonkeyPatch) -> _FakeWebdavAdapter:
     from app.api.v1.routers import permit_qc as permit_router
     from app.api.v1.routers import site_logs as site_logs_router
     from app.api.v1.routers import storage as storage_router
+    from app.services.permit_qc import attachment_service as permit_attachment_service
 
     monkeypatch.setattr(corr_router, "_nextcloud_adapter_for_webdav", lambda db: adapter)
     monkeypatch.setattr(comm_router, "_nextcloud_adapter_for_webdav", lambda db: adapter)
     monkeypatch.setattr(site_logs_router, "_nextcloud_adapter_for_webdav", lambda db: adapter)
-    monkeypatch.setattr(permit_router, "_nextcloud_adapter_for_webdav", lambda db: adapter)
+    monkeypatch.setattr(permit_router, "_nextcloud_adapter_for_webdav", lambda db: adapter, raising=False)
+    monkeypatch.setattr(permit_attachment_service, "nextcloud_adapter_for_webdav", lambda db: adapter)
     monkeypatch.setattr(archive_router, "get_storage_integrations", lambda db: {})
     monkeypatch.setattr(archive_router, "resolve_nextcloud_runtime", lambda integrations: fake_runtime)
     monkeypatch.setattr(archive_router, "NextcloudAdapter", lambda **kwargs: adapter)
@@ -186,6 +188,8 @@ def _create_permit(headers: dict[str, str]) -> int:
     discipline_code = f"WD{uuid.uuid4().hex[:4]}".upper()
     consultant_code = f"CONS_{uuid.uuid4().hex[:8]}".upper()
     with SessionLocal() as db:
+        admin_user = db.query(User).filter(User.email == "admin@mdr.local").first()
+        contractor_org_id = int(getattr(admin_user, "organization_id", 0) or 0)
         if not db.query(Project).filter(Project.code == project_code).first():
             db.add(Project(code=project_code, name_e=f"Permit {project_code}", is_active=True))
         if not db.query(Discipline).filter(Discipline.code == discipline_code).first():
@@ -197,6 +201,31 @@ def _create_permit(headers: dict[str, str]) -> int:
         db.commit()
         db.refresh(consultant_org)
         consultant_org_id = int(consultant_org.id)
+        if contractor_org_id:
+            route = (
+                db.query(OrganizationApprovalRoute)
+                .filter(
+                    OrganizationApprovalRoute.contractor_org_id == contractor_org_id,
+                    OrganizationApprovalRoute.approver_org_id == consultant_org_id,
+                    OrganizationApprovalRoute.project_code == project_code,
+                    OrganizationApprovalRoute.organization_contract_id.is_(None),
+                )
+                .first()
+            )
+            if route is None:
+                db.add(
+                    OrganizationApprovalRoute(
+                        contractor_org_id=contractor_org_id,
+                        approver_org_id=consultant_org_id,
+                        project_code=project_code,
+                        applies_to_permit_qc=True,
+                        applies_to_site_log=False,
+                        applies_to_comm_items=False,
+                        is_default=True,
+                        is_active=True,
+                    )
+                )
+                db.commit()
 
     template_code = f"TPL_{uuid.uuid4().hex[:7]}".upper()
     create_template = client.post(
@@ -229,6 +258,19 @@ def _create_permit(headers: dict[str, str]) -> int:
         },
     )
     assert add_station.status_code == 200, add_station.text
+
+    assignment_res = client.post(
+        "/api/v1/permit-qc/template-assignments/upsert",
+        headers=headers,
+        json={
+            "template_id": template_id,
+            "project_code": project_code,
+            "discipline_code": discipline_code,
+            "priority": 100,
+            "is_active": True,
+        },
+    )
+    assert assignment_res.status_code == 200, assignment_res.text
 
     permit_no = f"{project_code}-PERMIT-{uuid.uuid4().hex[:6]}".upper()
     create_res = client.post(

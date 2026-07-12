@@ -8,9 +8,15 @@ from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
-from app.db.models import PermitQcPermit, PermitQcPermitAttachment
+from app.db.models import (
+    PermitQcPermit,
+    PermitQcPermitAttachment,
+    PermitQcPermitStation,
+    PermitQcPermitStationDocument,
+)
 from app.services.folder_service import safe_name
 from app.services.nextcloud_adapter import NextcloudAdapter
+from app.services.permit_qc.constants import STATION_APPROVED_LOCKED, canonical_station_status
 from app.services.storage import StorageManager
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
@@ -35,6 +41,62 @@ def permit_attachment_dir(db: Session, permit: PermitQcPermit) -> Path:
     return path
 
 
+def _attachment_scope(station_id: int | None, station_document_id: int | None) -> str:
+    if station_id and station_document_id:
+        return "document-level"
+    if station_id:
+        return "station-level"
+    return "permit-level"
+
+
+def _validate_station_attachment_scope(
+    db: Session,
+    *,
+    permit: PermitQcPermit,
+    station_id: int | None,
+    station_document_id: int | None,
+) -> tuple[PermitQcPermitStation | None, PermitQcPermitStationDocument | None]:
+    normalized_station_id = int(station_id or 0) or None
+    normalized_document_id = int(station_document_id or 0) or None
+    if normalized_document_id and not normalized_station_id:
+        raise HTTPException(status_code=400, detail="station_id is required when station_document_id is provided.")
+
+    station: PermitQcPermitStation | None = None
+    if normalized_station_id:
+        station = (
+            db.query(PermitQcPermitStation)
+            .filter(
+                PermitQcPermitStation.id == normalized_station_id,
+                PermitQcPermitStation.permit_id == int(permit.id),
+            )
+            .first()
+        )
+        if not station:
+            raise HTTPException(status_code=404, detail="Permit station not found for this permit.")
+        if canonical_station_status(getattr(station, "status_code", None)) == STATION_APPROVED_LOCKED:
+            raise HTTPException(status_code=409, detail="این ایستگاه تایید و قفل شده است؛ پیوست‌های ایستگاهی قابل تغییر نیستند.")
+
+    station_document: PermitQcPermitStationDocument | None = None
+    if normalized_document_id:
+        station_document = (
+            db.query(PermitQcPermitStationDocument)
+            .join(PermitQcPermitStation, PermitQcPermitStation.id == PermitQcPermitStationDocument.permit_station_id)
+            .filter(
+                PermitQcPermitStationDocument.id == normalized_document_id,
+                PermitQcPermitStationDocument.permit_station_id == normalized_station_id,
+                PermitQcPermitStation.permit_id == int(permit.id),
+            )
+            .first()
+        )
+        if not station_document:
+            raise HTTPException(
+                status_code=400,
+                detail="station_document_id does not belong to the selected permit station.",
+            )
+
+    return station, station_document
+
+
 def create_attachment_from_upload(
     db: Session,
     *,
@@ -42,9 +104,17 @@ def create_attachment_from_upload(
     file: UploadFile,
     file_kind: str | None,
     uploaded_by_id: int | None,
+    station_id: int | None = None,
+    station_document_id: int | None = None,
 ) -> PermitQcPermitAttachment:
     if not file or not file.filename:
         raise HTTPException(status_code=400, detail="file is required")
+    station, station_document = _validate_station_attachment_scope(
+        db,
+        permit=permit,
+        station_id=station_id,
+        station_document_id=station_document_id,
+    )
 
     now = datetime.utcnow()
     original_name = safe_name(file.filename)
@@ -79,6 +149,8 @@ def create_attachment_from_upload(
 
     attachment = PermitQcPermitAttachment(
         permit_id=int(permit.id),
+        station_id=int(station.id) if station else None,
+        station_document_id=int(station_document.id) if station_document else None,
         file_name=original_name,
         stored_path=stored_path,
         file_kind=normalized_kind,
@@ -104,6 +176,8 @@ def upload_permit_attachment(
     file_kind: str | None,
     note: str | None,
     uploaded_by_id: int | None,
+    station_id: int | None = None,
+    station_document_id: int | None = None,
 ) -> PermitQcPermitAttachment:
     attachment = create_attachment_from_upload(
         db,
@@ -111,6 +185,8 @@ def upload_permit_attachment(
         file=file,
         file_kind=file_kind,
         uploaded_by_id=uploaded_by_id,
+        station_id=station_id,
+        station_document_id=station_document_id,
     )
     from app.services.permit_qc.permit_workflow_service import record_event
 
@@ -121,10 +197,14 @@ def upload_permit_attachment(
         created_by_id=uploaded_by_id,
         from_status_code=permit.status_code,
         to_status_code=permit.status_code,
+        station_id=attachment.station_id,
         note=note,
         payload={
             "attachment_id": int(attachment.id),
             "file_name": attachment.file_name,
+            "scope": _attachment_scope(attachment.station_id, attachment.station_document_id),
+            "station_id": attachment.station_id,
+            "station_document_id": attachment.station_document_id,
         },
     )
     db.commit()
@@ -135,7 +215,11 @@ def upload_permit_attachment(
 def list_attachments(db: Session, *, permit_id: int) -> list[PermitQcPermitAttachment]:
     return (
         db.query(PermitQcPermitAttachment)
-        .options(joinedload(PermitQcPermitAttachment.uploaded_by))
+        .options(
+            joinedload(PermitQcPermitAttachment.uploaded_by),
+            joinedload(PermitQcPermitAttachment.station),
+            joinedload(PermitQcPermitAttachment.station_document),
+        )
         .filter(PermitQcPermitAttachment.permit_id == int(permit_id))
         .order_by(PermitQcPermitAttachment.uploaded_at.desc(), PermitQcPermitAttachment.id.desc())
         .all()
@@ -161,6 +245,7 @@ def get_permit_attachment_or_404(
 ) -> PermitQcPermitAttachment:
     row = (
         db.query(PermitQcPermitAttachment)
+        .options(joinedload(PermitQcPermitAttachment.station))
         .filter(
             PermitQcPermitAttachment.id == int(attachment_id),
             PermitQcPermitAttachment.permit_id == int(permit_id),
@@ -195,6 +280,18 @@ def delete_permit_attachment(
     deleted_by_id: int | None,
 ) -> None:
     row = get_permit_attachment_or_404(db, permit_id=int(permit.id), attachment_id=attachment_id)
+    station = getattr(row, "station", None)
+    if row.station_id and station is None:
+        station = (
+            db.query(PermitQcPermitStation)
+            .filter(
+                PermitQcPermitStation.id == int(row.station_id),
+                PermitQcPermitStation.permit_id == int(permit.id),
+            )
+            .first()
+        )
+    if station and canonical_station_status(getattr(station, "status_code", None)) == STATION_APPROVED_LOCKED:
+        raise HTTPException(status_code=409, detail="این ایستگاه تایید و قفل شده است؛ پیوست‌های ایستگاهی قابل حذف نیستند.")
     stored_path = mark_attachment_deleted(db, row)
     from app.services.permit_qc.permit_workflow_service import record_event
 
@@ -205,7 +302,13 @@ def delete_permit_attachment(
         created_by_id=deleted_by_id,
         from_status_code=permit.status_code,
         to_status_code=permit.status_code,
-        payload={"attachment_id": int(attachment_id)},
+        station_id=getattr(row, "station_id", None),
+        payload={
+            "attachment_id": int(attachment_id),
+            "scope": _attachment_scope(getattr(row, "station_id", None), getattr(row, "station_document_id", None)),
+            "station_id": getattr(row, "station_id", None),
+            "station_document_id": getattr(row, "station_document_id", None),
+        },
     )
     db.commit()
     delete_stored_attachment_file(db, stored_path)

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from app.db.models import SiteLog
+from app.db.models import SiteLog, SiteLogMaterialCatalog
 from app.db.session import SessionLocal
 from app.main import app
 from tests.site_logs_helpers import (
@@ -19,6 +19,32 @@ from tests.site_logs_helpers import (
 
 
 client = TestClient(app)
+
+
+def _upsert_material_catalog(
+    code: str,
+    *,
+    label: str,
+    category: str,
+    main_group: str,
+    technical_specs: str,
+    unit: str,
+) -> None:
+    db = SessionLocal()
+    try:
+        row = db.query(SiteLogMaterialCatalog).filter(SiteLogMaterialCatalog.code == code).first()
+        if row is None:
+            row = SiteLogMaterialCatalog(code=code)
+            db.add(row)
+        row.label = label
+        row.category = category
+        row.main_group = main_group
+        row.subgroup = technical_specs
+        row.unit = unit
+        row.is_active = True
+        db.commit()
+    finally:
+        db.close()
 
 
 def _create_log(
@@ -72,6 +98,7 @@ def _create_log(
             {
                 "activity_code": "A-1",
                 "activity_title": activity_title,
+                "block": "Block B",
                 "floor": "B2",
                 "claimed_progress_pct": claimed_progress,
                 "sort_order": 0,
@@ -84,7 +111,6 @@ def _create_log(
                 "consumption_location": "Batching plant",
                 "consumption_floor": "B3",
                 "unit": "bag",
-                "incoming_quantity": 4,
                 "consumed_quantity": 2,
                 "cumulative_quantity": 12,
                 "sort_order": 0,
@@ -190,10 +216,12 @@ REPORT_SECTION_COLUMNS = {
     + [
         "material_code",
         "material_title",
+        "category",
+        "main_group",
+        "technical_specs",
         "consumption_location",
         "consumption_floor",
         "unit",
-        "incoming_quantity",
         "consumed_quantity",
         "cumulative_quantity",
         "note",
@@ -203,11 +231,11 @@ REPORT_SECTION_COLUMNS = {
     ],
     "activity": COMMON_REPORT_COLUMNS
     + [
+        "block",
+        "floor",
         "activity_code",
         "activity_title",
         "pms_step_title",
-        "location",
-        "floor",
         "unit",
         "today_quantity",
         "cumulative_quantity",
@@ -261,6 +289,14 @@ def _csv_header(response_content: bytes) -> list[str]:
 def test_site_logs_reports_volume_variance_progress() -> None:
     admin = admin_headers(client)
     project_code, discipline_code = ensure_project_discipline(client, admin)
+    _upsert_material_catalog(
+        "CEM",
+        label="Cement",
+        category="Civil",
+        main_group="Concrete",
+        technical_specs="Portland type 2",
+        unit="bag",
+    )
 
     contractor = create_scoped_user_and_login(
         client,
@@ -432,15 +468,23 @@ def test_site_logs_reports_volume_variance_progress() -> None:
     material_body = material_res.json()
     assert material_body.get("report_section") == "material"
     assert any(column.get("key") == "material_title" for column in material_body.get("columns", []))
+    assert any(column.get("key") == "category" for column in material_body.get("columns", []))
+    assert any(column.get("key") == "main_group" for column in material_body.get("columns", []))
+    assert any(column.get("key") == "technical_specs" for column in material_body.get("columns", []))
     assert any(column.get("key") == "consumption_location" for column in material_body.get("columns", []))
     assert any(column.get("key") == "consumption_floor" for column in material_body.get("columns", []))
+    assert all(column.get("key") != "incoming_quantity" for column in material_body.get("columns", []))
     assert any(
         row.get("material_title") == "Cement"
+        and row.get("category") == "Civil"
+        and row.get("main_group") == "Concrete"
+        and row.get("technical_specs") == "Portland type 2"
         and row.get("consumption_location") == "Batching plant"
         and row.get("consumption_floor") == "B3"
         for row in material_body.get("data", [])
     )
-    assert float(material_body.get("summary", {}).get("incoming_quantity") or 0) >= 8
+    assert "incoming_quantity" not in material_body.get("summary", {})
+    assert float(material_body.get("summary", {}).get("consumed_quantity") or 0) >= 4
 
     activity_res = client.get(
         f"/api/v1/site-logs/reports/table?project_code={project_code}&discipline_code={discipline_code}&report_section=activity&page_size=5000",
@@ -449,9 +493,15 @@ def test_site_logs_reports_volume_variance_progress() -> None:
     assert activity_res.status_code == 200, activity_res.text
     activity_body = activity_res.json()
     assert activity_body.get("report_section") == "activity"
+    activity_column_keys = [column.get("key") for column in activity_body.get("columns", [])]
+    assert "location" not in activity_column_keys
+    assert "block" in activity_column_keys
     assert any(column.get("key") == "activity_title" for column in activity_body.get("columns", []))
     assert any(column.get("key") == "floor" for column in activity_body.get("columns", []))
-    assert any(row.get("activity_title") == "Execution" and row.get("floor") == "B2" for row in activity_body.get("data", []))
+    assert any(
+        row.get("activity_title") == "Execution" and row.get("block") == "Block B" and row.get("floor") == "B2"
+        for row in activity_body.get("data", [])
+    )
 
     issue_res = client.get(
         f"/api/v1/site-logs/reports/table?project_code={project_code}&discipline_code={discipline_code}&report_section=issue&page_size=5000",
@@ -674,3 +724,30 @@ def test_site_logs_report_table_and_csv_contracts() -> None:
         assert "text/csv" in csv_res.headers.get("content-type", "")
         assert f"site-log-report-{section}-" in csv_res.headers.get("content-disposition", "")
         assert _csv_header(csv_res.content) == expected_columns
+
+    bi_csv_res = client.get(
+        _csv_url(
+            {
+                **base_params,
+                "report_section": "activity",
+                "format": "bi",
+                "page_size": 5000,
+                "sort_by": "log_date",
+                "sort_dir": "asc",
+            }
+        ),
+        headers=admin,
+    )
+    assert bi_csv_res.status_code == 200, bi_csv_res.text
+    bi_csv_text = bi_csv_res.content.decode("utf-8-sig")
+    bi_rows = list(csv.DictReader(StringIO(bi_csv_text)))
+    assert bi_rows
+    first_bi_row = bi_rows[0]
+    assert first_bi_row["log_date"] == "2026-06-20"
+    assert first_bi_row["claimed_progress_pct"] == "12"
+    assert float(first_bi_row["claimed_progress_pct"]) == 12.0
+    assert all(ch not in first_bi_row["claimed_progress_pct"] for ch in "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩")
+    assert "/" not in first_bi_row["log_date"]
+
+    invalid_csv_format = client.get(_csv_url({**base_params, "report_section": "general", "format": "display"}), headers=admin)
+    assert invalid_csv_format.status_code == 400, invalid_csv_format.text

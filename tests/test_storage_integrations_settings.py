@@ -219,6 +219,7 @@ def test_storage_integrations_google_oauth_fields_and_redaction() -> None:
 def test_storage_integrations_nextcloud_fields_redaction_and_password_preserve(monkeypatch) -> None:
     headers = _admin_headers()
     before = _read_integrations_raw()
+    before_nextcloud_root = str((before.get("nextcloud") or {}).get("root_path") or "/mdr")
     nextcloud_password = "nextcloud-app-password-xyz"
     public_share_password = "public-share-password-xyz"
     monkeypatch.setattr(settings, "NEXTCLOUD_USERNAME", "")
@@ -238,7 +239,7 @@ def test_storage_integrations_nextcloud_fields_redaction_and_password_preserve(m
                     "app_password": nextcloud_password,
                     "public_share_password": public_share_password,
                     "public_share_password_required": True,
-                    "root_path": "/mdr",
+                    "root_path": before_nextcloud_root,
                     "local_mount_root": "/mnt/nextcloud",
                     "skip_ssl_verify": True,
                 },
@@ -253,7 +254,7 @@ def test_storage_integrations_nextcloud_fields_redaction_and_password_preserve(m
         assert nextcloud.get("enabled") is True
         assert nextcloud.get("base_url") == "https://nextcloud.example.com"
         assert nextcloud.get("username") == "nc-user"
-        assert nextcloud.get("root_path") == "/mdr"
+        assert nextcloud.get("root_path") == before_nextcloud_root
         assert nextcloud.get("credential_source") == "settings"
         assert nextcloud.get("credentials_configured") is True
         assert nextcloud.get("skip_ssl_verify") is True
@@ -341,6 +342,7 @@ def test_storage_integrations_nextcloud_fields_redaction_and_password_preserve(m
 def test_storage_integrations_nextcloud_local_mount_root_env_precedence(monkeypatch) -> None:
     headers = _admin_headers()
     before = _read_integrations_raw()
+    before_nextcloud_root = str((before.get("nextcloud") or {}).get("root_path") or "/mdr")
     monkeypatch.setattr(settings, "NEXTCLOUD_USERNAME", "")
     monkeypatch.setattr(settings, "NEXTCLOUD_APP_PASSWORD", "")
     monkeypatch.setattr(settings, "NEXTCLOUD_LOCAL_MOUNT_ROOT", r"\\192.168.5.5\\nextcloud")
@@ -355,7 +357,7 @@ def test_storage_integrations_nextcloud_local_mount_root_env_precedence(monkeypa
                     "base_url": "https://nextcloud.example.com",
                     "username": "nc-user",
                     "app_password": "nc-pass",
-                    "root_path": "/mdr",
+                    "root_path": before_nextcloud_root,
                     "local_mount_root": "/mnt/nextcloud-ui",
                 }
             },

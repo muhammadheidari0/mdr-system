@@ -11,7 +11,7 @@
     <link href="/static/css/base.css?v=20260209a" rel="stylesheet" type="text/css" />
     <link href="/static/css/layout.css?v=20260209a" rel="stylesheet" type="text/css" />
     <link href="/static/css/components.css?v=20260209a" rel="stylesheet" type="text/css" />
-    <link href="/static/css/views.css?v=20260227f" rel="stylesheet" type="text/css" />
+    <link href="/static/css/views.css?v=20260703a" rel="stylesheet" type="text/css" />
     
     {% block head %}{% endblock %}
 </head>
@@ -37,6 +37,32 @@
         </button>
     </div>
 
+    <div class="ai-chat-fab-container" id="ai-chat-fab-container" hidden>
+        <button id="ai-chat-fab-btn" class="fab-btn ai-chat-fab-btn" type="button" title="AI Chat" aria-label="AI Chat">
+            <span class="material-icons-round">smart_toy</span>
+        </button>
+    </div>
+
+    <section id="ai-chat-panel" class="ai-chat-panel" aria-label="AI Chat" hidden>
+        <header class="ai-chat-header">
+            <div>
+                <strong>AI Chat</strong>
+                <small id="ai-chat-status">Ready</small>
+            </div>
+            <button type="button" id="ai-chat-close-btn" class="btn-archive-icon" aria-label="Close AI Chat">
+                <span class="material-icons-round">close</span>
+            </button>
+        </header>
+        <div id="ai-chat-messages" class="ai-chat-messages" role="log" aria-live="polite"></div>
+        <form id="ai-chat-form" class="ai-chat-form">
+            <textarea id="ai-chat-input" rows="2" maxlength="12000" placeholder="Ask AI..."></textarea>
+            <button type="submit" id="ai-chat-send-btn" class="btn btn-primary">
+                <span class="material-icons-round">send</span>
+                <span>Send</span>
+            </button>
+        </form>
+    </section>
+
     <div id="context-menu" class="context-menu">
         <div class="context-item" data-context-action="view"><span class="material-icons-round">visibility</span> مشاهده جزئیات</div>
         <div class="context-item" data-context-action="history"><span class="material-icons-round">history</span> تاریخچه</div>
@@ -51,7 +77,7 @@
 
     {% include 'components/doc_search.html' %}
     
-    <script type="module" src="/static/dist/app.js?v=20260518b"></script>
+    <script type="module" src="/static/dist/app.js?v=20260607b"></script>
     
     {% block scripts %}{% endblock %}
 

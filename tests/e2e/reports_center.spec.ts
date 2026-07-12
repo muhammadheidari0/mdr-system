@@ -143,7 +143,6 @@ async function createSiteLogForReport(
             material_code: "CEM",
             title: `Cement ${statusCode}`,
             unit: "bag",
-            incoming_quantity: 3,
             consumed_quantity: 2,
             cumulative_quantity: 9,
             sort_order: 0,
@@ -196,6 +195,7 @@ test("report center shows site log analytical table", async ({ page, request, ba
   await expect(page.locator("#view-reports")).toBeVisible();
   await expect(page.locator('[data-report-tab-target="site-log"]')).toHaveClass(/active/);
   await expect(page.locator("#reports-tab-site-log")).toBeVisible();
+  await expect(page.locator("#rpt-site-table-body")).toContainText("برای بارگذاری جدول، گزارش را اجرا کنید");
 
   await waitForSelectOption(page, "#rpt-site-project", context.projectCode);
   await page.locator("#rpt-site-project").selectOption(context.projectCode);
@@ -213,22 +213,42 @@ test("report center shows site log analytical table", async ({ page, request, ba
   await page.locator('[data-report-section="manpower"]').click();
   await expect(page.locator('[data-report-section="manpower"]')).toHaveClass(/active/);
   await expect(page.locator("#rpt-site-section-title")).toContainText("نفرات");
+  await expect(page.locator("#rpt-site-table-body")).toContainText("اجرای گزارش");
+  await page.locator('[data-report-action="site-log-generate"]').first().click();
   await expect(page.locator("#rpt-site-table-body")).toContainText("Worker", { timeout: 20_000 });
 
   await page.locator('[data-report-section="material"]').click();
   await expect(page.locator("#rpt-site-section-title")).toContainText("مصالح");
+  await expect(page.locator("#rpt-site-table-body")).toContainText("اجرای گزارش");
+  await page.locator('[data-report-action="site-log-generate"]').first().click();
   await expect(page.locator("#rpt-site-table-body")).toContainText("Cement DRAFT", { timeout: 20_000 });
 
   await page.locator('[data-report-section="activity"]').click();
   await expect(page.locator("#rpt-site-section-title")).toContainText("فعالیت");
+  await expect(page.locator("#rpt-site-table-body")).toContainText("اجرای گزارش");
+  await page.locator('[data-report-action="site-log-generate"]').first().click();
   await expect(page.locator("#rpt-site-table-body")).toContainText("Activity DRAFT", { timeout: 20_000 });
 
   await page.locator('[data-report-section="issue"]').click();
   await expect(page.locator("#rpt-site-section-title")).toContainText("موانع");
+  await expect(page.locator("#rpt-site-table-body")).toContainText("اجرای گزارش");
+  await page.locator('[data-report-action="site-log-generate"]').first().click();
   await expect(page.locator("#rpt-site-table-body")).toContainText("Issue DRAFT", { timeout: 20_000 });
 
   await expect(page.locator('[data-report-tab-target="powerbi"]')).toHaveCount(0);
   await expect(page.locator("#reports-tab-powerbi")).toHaveCount(0);
+
+  await page.locator('[data-report-tab-target="material-requests"]').click();
+  await expect(page.locator("#reports-tab-material-requests")).toBeVisible();
+  await expect(page.locator("#rpt-mr-result-meta")).toHaveText("\u0622\u0645\u0627\u062f\u0647 \u0627\u062c\u0631\u0627");
+  await expect(page.locator("#rpt-mr-table-body")).toContainText(
+    "\u0628\u0631\u0627\u06cc \u0628\u0627\u0631\u06af\u0630\u0627\u0631\u06cc \u062c\u062f\u0648\u0644\u060c \u06af\u0632\u0627\u0631\u0634 \u0631\u0627 \u0627\u062c\u0631\u0627 \u06a9\u0646\u06cc\u062f"
+  );
+  await waitForSelectOption(page, "#rpt-mr-project", context.projectCode);
+  await page.locator("#rpt-mr-project").selectOption(context.projectCode);
+  await expect(page.locator("#rpt-mr-result-meta")).toHaveText("\u0622\u0645\u0627\u062f\u0647 \u0627\u062c\u0631\u0627");
+  await page.locator('[data-report-action="mr-generate"]').click();
+  await expect(page.locator("#rpt-mr-result-meta")).toHaveText(/[\u06f0\u06600]\s+/);
 
   await page.locator('[data-report-tab-target="comm"]').click();
   await expect(page.locator("#reports-tab-comm")).toBeVisible();

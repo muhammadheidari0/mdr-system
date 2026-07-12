@@ -25,10 +25,14 @@ EDMS_TAB_RULES: dict[str, tuple[str, ...]] = {
 REPORTS_MODULE_RULES: dict[str, tuple[str, ...]] = {
     "overview": ("module_reports:read", "reports:read"),
 }
+CONTRACTS_MODULE_RULES: dict[str, tuple[str, ...]] = {
+    "overview": ("module_payment_statements:read", "payment_statements:read"),
+}
 CONTRACTOR_TAB_RULES: dict[str, tuple[str, ...]] = {
     "execution": ("module_site_logs_contractor:read", "site_logs:read"),
     "requests": ("module_comm_items_contractor:read", "comm_items:read"),
     "material_requests": ("module_material_requests_contractor:read", "material_requests:read"),
+    "instructions": ("module_work_instructions_contractor:read", "work_instructions:read"),
     "permit_qc": ("module_permit_qc_contractor:read", "permit_qc:read"),
 }
 CONSULTANT_TAB_RULES: dict[str, tuple[str, ...]] = {
@@ -56,11 +60,11 @@ DEFAULT_EDMS_TAB_BY_ROLE: dict[str, str] = {
     Role.VIEWER.value: "archive",
 }
 ALLOWED_HUBS_BY_CATEGORY: dict[str, tuple[str, ...]] = {
-    OrganizationType.CONSULTANT.value: ("dashboard", "consultant", "reports"),
-    OrganizationType.CONTRACTOR.value: ("dashboard", "contractor", "reports"),
-    OrganizationType.EMPLOYER.value: ("dashboard", "reports", "edms"),
-    OrganizationType.DCC.value: ("dashboard", "edms", "reports", "contractor", "consultant"),
-    OrganizationType.SYSTEM.value: ("dashboard", "edms", "reports", "contractor", "consultant"),
+    OrganizationType.CONSULTANT.value: ("dashboard", "consultant", "contracts", "reports"),
+    OrganizationType.CONTRACTOR.value: ("dashboard", "contractor", "contracts", "reports"),
+    OrganizationType.EMPLOYER.value: ("dashboard", "reports", "contracts", "edms"),
+    OrganizationType.DCC.value: ("dashboard", "edms", "reports", "contracts", "contractor", "consultant"),
+    OrganizationType.SYSTEM.value: ("dashboard", "edms", "reports", "contracts", "contractor", "consultant"),
 }
 
 
@@ -171,6 +175,7 @@ def default_permission_row_for_category(category: str, role: str) -> dict[str, b
         "module_site_logs_contractor:read",
         "module_comm_items_contractor:read",
         "module_material_requests_contractor:read",
+        "module_work_instructions_contractor:read",
         "module_permit_qc_contractor:read",
         "module_settings_contractor:read",
     )
@@ -230,6 +235,10 @@ def build_navigation_state(
         key: module_visible_rule(capabilities, *required_keys)
         for key, required_keys in REPORTS_MODULE_RULES.items()
     }
+    contracts_modules = {
+        key: module_visible_rule(capabilities, *required_keys)
+        for key, required_keys in CONTRACTS_MODULE_RULES.items()
+    }
     contractor_tabs = {
         key: module_visible_rule(capabilities, *required_keys)
         for key, required_keys in CONTRACTOR_TAB_RULES.items()
@@ -241,6 +250,7 @@ def build_navigation_state(
 
     module_settings_visibility = {
         "edms": module_visible_rule(capabilities, "module_settings_edms:read", "settings:read"),
+        "contracts": hub_visible_rule(capabilities, "hub_contracts:read", contracts_modules),
         "contractor": module_visible_rule(capabilities, "module_settings_contractor:read", "settings:read"),
         "consultant": module_visible_rule(capabilities, "module_settings_consultant:read", "settings:read"),
     }
@@ -248,6 +258,7 @@ def build_navigation_state(
     modules = {
         "edms": dict(edms_tabs),
         "reports": dict(reports_modules),
+        "contracts": dict(contracts_modules),
         "contractor": dict(contractor_tabs),
         "consultant": dict(consultant_tabs),
         "settings": {
@@ -259,6 +270,7 @@ def build_navigation_state(
         "dashboard": bool(capabilities.get("dashboard:read", False)),
         "edms": hub_visible_rule(capabilities, "hub_edms:read", edms_tabs),
         "reports": hub_visible_rule(capabilities, "hub_reports:read", reports_modules),
+        "contracts": hub_visible_rule(capabilities, "hub_contracts:read", contracts_modules),
         "contractor": hub_visible_rule(capabilities, "hub_contractor:read", contractor_tabs),
         "consultant": hub_visible_rule(capabilities, "hub_consultant:read", consultant_tabs),
     }
@@ -267,7 +279,7 @@ def build_navigation_state(
     default_hub = DEFAULT_HUB_BY_CATEGORY.get(normalized_category, "dashboard")
     if not hubs.get(default_hub):
         default_hub = next(
-            (hub for hub in ("dashboard", "edms", "reports", "contractor", "consultant") if hubs.get(hub)),
+            (hub for hub in ("dashboard", "edms", "reports", "contracts", "contractor", "consultant") if hubs.get(hub)),
             "dashboard",
         )
 

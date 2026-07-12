@@ -22,6 +22,12 @@ export interface CorrespondenceDataBridge {
   loadDashboard(deps: CorrespondenceHttpDeps): Promise<Record<string, unknown>>;
   loadList(query: CorrespondenceListQuery, deps: CorrespondenceHttpDeps): Promise<Record<string, unknown>>;
   loadSuggestions(search: string, deps: CorrespondenceHttpDeps): Promise<Record<string, unknown>>;
+  loadRelationSuggestions(
+    targetEntityType: string,
+    search: string,
+    sourceCorrespondenceId: number,
+    deps: CorrespondenceHttpDeps
+  ): Promise<Record<string, unknown>>;
   listActions(correspondenceId: number, deps: CorrespondenceHttpDeps): Promise<Record<string, unknown>>;
   listAttachments(correspondenceId: number, deps: CorrespondenceHttpDeps): Promise<Record<string, unknown>>;
   listRelations(correspondenceId: number, deps: CorrespondenceHttpDeps): Promise<Record<string, unknown>>;
@@ -101,6 +107,24 @@ async function loadSuggestions(
   return asRecord(await requestJson(`/api/v1/correspondence/suggestions?${params.toString()}`, undefined, deps));
 }
 
+async function loadRelationSuggestions(
+  targetEntityType: string,
+  search: string,
+  sourceCorrespondenceId: number,
+  deps: CorrespondenceHttpDeps
+): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams();
+  const type = String(targetEntityType || "document").trim();
+  const value = String(search || "").trim();
+  if (type) params.set("target_entity_type", type);
+  if (value) params.set("q", value);
+  params.set("limit", "8");
+  if (Number(sourceCorrespondenceId || 0) > 0) {
+    params.set("source_correspondence_id", String(Math.trunc(Number(sourceCorrespondenceId) || 0)));
+  }
+  return asRecord(await requestJson(`/api/v1/correspondence/relations/suggestions?${params.toString()}`, undefined, deps));
+}
+
 async function listActions(
   correspondenceId: number,
   deps: CorrespondenceHttpDeps
@@ -132,6 +156,7 @@ export function createCorrespondenceDataBridge(): CorrespondenceDataBridge {
     loadDashboard,
     loadList,
     loadSuggestions,
+    loadRelationSuggestions,
     listActions,
     listAttachments,
     listRelations,

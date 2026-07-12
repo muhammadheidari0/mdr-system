@@ -11,12 +11,14 @@ from app.db.models import (
     OrganizationApprovalRoute,
     OrganizationContract,
     Package,
+    PermitQcTemplate,
     Project,
     SiteLogActivityCatalog,
     User,
 )
 from app.db.session import SessionLocal
 from app.main import app
+from app.services.permit_qc.assignment_service import legacy_template_allows_scope
 from tests.auth_helpers import get_auth_headers
 
 
@@ -276,7 +278,7 @@ def test_permit_qc_contractor_scope_option_create_derives_hidden_scope() -> None
         work_package="WP-SCOPE",
         contractor_org_id=contractor_org_id,
         organization_contract_id=contract_id,
-        priority=90,
+        priority=100000,
         is_active=True,
     )
     _ensure_permit_approval_route(
@@ -339,7 +341,7 @@ def test_permit_qc_general_project_assignment_uses_work_project_only_for_package
         template_id=template_id,
         discipline_code=discipline_code,
         contractor_org_id=contractor_org_id,
-        priority=70,
+        priority=100000,
         is_active=True,
     )
     _ensure_permit_approval_route(
@@ -538,6 +540,116 @@ def test_permit_qc_locked_assignment_project_overrides_payload_project() -> None
     assert created.get("project_code") == locked_project_code
     assert created.get("discipline_code") == discipline_code
     assert int(created.get("template_assignment_id") or 0) == assignment_id
+
+
+def test_permit_qc_template_without_assignment_legacy_scope_uses_template_fields() -> None:
+    admin_headers = _admin_headers()
+    project_code, discipline_code = _seed_project_discipline()
+    other_project_code, _ = _seed_project_discipline()
+    topic_code = _create_topic(admin_headers)
+    consultant_org_id, _, _, _ = _seed_org_user_contract(org_type="consultant")
+
+    template_id = _create_template(
+        admin_headers,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        consultant_org_id=consultant_org_id,
+        name="No Assignment Scoped Template",
+        topic_code=topic_code,
+    )
+
+    with SessionLocal() as db:
+        template = db.query(PermitQcTemplate).filter(PermitQcTemplate.id == template_id).one()
+        assert legacy_template_allows_scope(
+            template,
+            project_code=project_code,
+            discipline_code=discipline_code,
+            topic_code=topic_code,
+        )
+        assert not legacy_template_allows_scope(
+            template,
+            project_code=other_project_code,
+            discipline_code=discipline_code,
+            topic_code=topic_code,
+        )
+
+
+def test_permit_qc_assignment_empty_contractor_and_contract_fields_apply_to_each_matching_scope() -> None:
+    admin_headers = _admin_headers()
+    project_code, discipline_code = _seed_project_discipline()
+    topic_code = _create_topic(admin_headers)
+    contractor_a_org_id, contract_a_id, contractor_a_email, contractor_a_password = _seed_org_user_contract(
+        org_type="contractor"
+    )
+    contractor_b_org_id, contract_b_id, contractor_b_email, contractor_b_password = _seed_org_user_contract(
+        org_type="contractor"
+    )
+    consultant_org_id, _, _, _ = _seed_org_user_contract(org_type="consultant")
+    assert contract_a_id and contract_b_id
+
+    template_id = _create_template(
+        admin_headers,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        consultant_org_id=consultant_org_id,
+        name="Open Contractor Assignment Template",
+        topic_code=topic_code,
+    )
+    assignment_id = _upsert_assignment(
+        admin_headers,
+        template_id=template_id,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        topic_code=topic_code,
+        priority=100000,
+        is_active=True,
+    )
+    for contractor_org_id in (contractor_a_org_id, contractor_b_org_id):
+        _ensure_permit_approval_route(
+            contractor_org_id=contractor_org_id,
+            consultant_org_id=consultant_org_id,
+            project_code=project_code,
+        )
+
+    scenarios = [
+        (contractor_a_org_id, contract_a_id, contractor_a_email, contractor_a_password),
+        (contractor_b_org_id, contract_b_id, contractor_b_email, contractor_b_password),
+    ]
+    for contractor_org_id, contract_id, email, password in scenarios:
+        contractor_headers = _token_headers(email, password)
+        preview = client.get(
+            "/api/v1/permit-qc/assignment-preview",
+            headers=contractor_headers,
+            params={
+                "module_key": "contractor",
+                "template_assignment_id": assignment_id,
+                "organization_contract_id": contract_id,
+            },
+        )
+        assert preview.status_code == 200, preview.text
+        preview_data = preview.json()
+        assert int((preview_data.get("template") or {}).get("id") or 0) == template_id
+        assert int((preview_data.get("assignment") or {}).get("id") or 0) == assignment_id
+
+        create_res = client.post(
+            "/api/v1/permit-qc/create",
+            headers=contractor_headers,
+            json={
+                "module_key": "contractor",
+                "permit_no": f"{project_code}-OPEN-{uuid.uuid4().hex[:6]}".upper(),
+                "permit_date": "2026-05-18T00:00:00",
+                "title": "Open assignment permit",
+                "template_assignment_id": assignment_id,
+                "organization_contract_id": contract_id,
+                "consultant_org_id": consultant_org_id,
+            },
+        )
+        assert create_res.status_code == 200, create_res.text
+        created = create_res.json().get("data") or {}
+        assert int(created.get("template_id") or 0) == template_id
+        assert int(created.get("template_assignment_id") or 0) == assignment_id
+        assert int(created.get("contractor_org_id") or 0) == contractor_org_id
+        assert int(created.get("organization_contract_id") or 0) == contract_id
 
 
 def test_permit_qc_assignment_precedence_contract_snapshot_and_immutable_snapshot() -> None:
@@ -811,27 +923,74 @@ def test_permit_qc_parallel_review_requires_all_required_stations() -> None:
 
     first_station = stations[0]
     first_check = (first_station.get("checks") or [{}])[0]
+    first_station_id = int(first_station.get("id") or 0)
+    first_check_id = int(first_check.get("id") or 0)
+    first_qc = client.post(
+        f"/api/v1/permit-qc/{permit_id}/contractor-qc",
+        headers=contractor_headers,
+        json={
+            "station_id": first_station_id,
+            "checks": [{"check_id": first_check_id, "value_bool": True}],
+        },
+    )
+    assert first_qc.status_code == 200, first_qc.text
+    first_request = client.post(
+        f"/api/v1/permit-qc/{permit_id}/request-inspection",
+        headers=contractor_headers,
+        json={"station_id": first_station_id},
+    )
+    assert first_request.status_code == 200, first_request.text
     approve_first = client.post(
         f"/api/v1/permit-qc/{permit_id}/review",
         headers=consultant_headers,
         json={
-            "station_id": int(first_station.get("id") or 0),
+            "station_id": first_station_id,
             "action": "APPROVE",
-            "checks": [{"check_id": int(first_check.get("id") or 0), "value_bool": True}],
+            "checks": [{"check_id": first_check_id, "value_bool": True}],
         },
     )
     assert approve_first.status_code == 200, approve_first.text
-    assert (approve_first.json().get("data") or {}).get("status_code") == "UNDER_REVIEW"
+    assert (approve_first.json().get("data") or {}).get("status_code") == "SUBMITTED"
+
+    reopen_approved_station = client.post(
+        f"/api/v1/permit-qc/{permit_id}/review",
+        headers=consultant_headers,
+        json={
+            "station_id": first_station_id,
+            "action": "RETURN",
+            "note": "Try to reopen approved station",
+            "checks": [{"check_id": first_check_id, "value_bool": True}],
+        },
+    )
+    assert reopen_approved_station.status_code == 409, reopen_approved_station.text
+    assert "قفل" in reopen_approved_station.text
 
     second_station = stations[1]
     second_check = (second_station.get("checks") or [{}])[0]
+    second_station_id = int(second_station.get("id") or 0)
+    second_check_id = int(second_check.get("id") or 0)
+    second_qc = client.post(
+        f"/api/v1/permit-qc/{permit_id}/contractor-qc",
+        headers=contractor_headers,
+        json={
+            "station_id": second_station_id,
+            "checks": [{"check_id": second_check_id, "value_bool": True}],
+        },
+    )
+    assert second_qc.status_code == 200, second_qc.text
+    second_request = client.post(
+        f"/api/v1/permit-qc/{permit_id}/request-inspection",
+        headers=contractor_headers,
+        json={"station_id": second_station_id},
+    )
+    assert second_request.status_code == 200, second_request.text
     approve_second = client.post(
         f"/api/v1/permit-qc/{permit_id}/review",
         headers=consultant_headers,
         json={
-            "station_id": int(second_station.get("id") or 0),
+            "station_id": second_station_id,
             "action": "APPROVE",
-            "checks": [{"check_id": int(second_check.get("id") or 0), "value_bool": True}],
+            "checks": [{"check_id": second_check_id, "value_bool": True}],
         },
     )
     assert approve_second.status_code == 200, approve_second.text
@@ -894,6 +1053,10 @@ def test_permit_qc_print_preview_renders_form_template() -> None:
     assert "text/html" in str(print_res.headers.get("content-type") or "")
     assert "PERMIT + QC CONTROL SHEET" in print_res.text
     assert "برگه پرمیت و کنترل کیفیت" in print_res.text
+    assert 'class="print-layout"' in print_res.text
+    assert "شرح موارد کنترلی" in print_res.text
+    assert "تایید و امضا" in print_res.text
+    assert "page-number" in print_res.text
     assert permit_no in print_res.text
     assert "Print Permit Template Station 1" in print_res.text
     assert "Control for Print Permit Template" in print_res.text

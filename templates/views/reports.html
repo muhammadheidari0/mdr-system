@@ -1,23 +1,12 @@
 <div id="view-reports" class="view-section" style="display: none;">
   <div class="archive-card reports-center">
     <div class="archive-header reports-main-header">
-      <div class="archive-title">
-        <span class="material-icons-round" style="color:#0ea5e9; font-size:28px;">analytics</span>
-        مرکز گزارش‌ها
-      </div>
-      <div class="reports-header-actions">
-        <button class="btn-archive-primary" type="button" data-report-action="site-log-generate">
-          <span class="material-icons-round">manage_search</span>
-          اجرای گزارش
-        </button>
-        <button class="btn-archive-icon" type="button" data-report-action="site-log-export-xlsx">
-          <span class="material-icons-round">table_view</span>
-          خروجی Excel
-        </button>
-        <button class="btn-archive-icon" type="button" data-report-action="site-log-export-csv">
-          <span class="material-icons-round">file_download</span>
-          خروجی CSV
-        </button>
+      <div class="header-content">
+        <h3 class="archive-title">
+          <span class="material-icons-round" style="color:#0ea5e9; font-size:28px;">analytics</span>
+          مرکز گزارش‌ها
+        </h3>
+        <p class="archive-subtitle">گزارش‌های اجرایی ماژول‌ها با فیلتر، خروجی و جدول قابل بررسی</p>
       </div>
     </div>
 
@@ -26,9 +15,17 @@
         <span class="material-icons-round">engineering</span>
         گزارش کارگاهی
       </button>
+      <button class="reports-tab" type="button" data-report-tab-target="payment-work">
+        <span class="material-icons-round">receipt_long</span>
+        گزارش کارکرد
+      </button>
       <button class="reports-tab" type="button" data-report-tab-target="comm">
         <span class="material-icons-round">mail</span>
         مکاتبات و آیتم‌ها
+      </button>
+      <button class="reports-tab" type="button" data-report-tab-target="material-requests">
+        <span class="material-icons-round">inventory_2</span>
+        درخواست مصالح
       </button>
     </div>
 
@@ -124,6 +121,18 @@
           <span id="rpt-site-result-meta">آماده اجرا</span>
         </div>
         <div class="reports-toolbar-actions">
+          <button class="btn-archive-primary" type="button" data-report-action="site-log-generate">
+            <span class="material-icons-round">manage_search</span>
+            اجرای گزارش
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="site-log-export-xlsx">
+            <span class="material-icons-round">table_view</span>
+            خروجی Excel
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="site-log-export-csv">
+            <span class="material-icons-round">file_download</span>
+            خروجی CSV
+          </button>
           <details class="reports-column-picker">
             <summary>
               <span class="material-icons-round">view_column</span>
@@ -148,7 +157,7 @@
       <div class="table-responsive reports-table-wrap">
         <table class="archive-table reports-data-table" id="rpt-site-table">
           <thead id="rpt-site-table-head">
-            <tr><th>در حال آماده‌سازی...</th></tr>
+            <tr><th>آماده اجرا</th></tr>
           </thead>
           <tbody id="rpt-site-table-body">
             <tr><td class="center-text" style="padding:24px;color:#64748b;">برای بارگذاری جدول، گزارش را اجرا کنید.</td></tr>
@@ -163,6 +172,119 @@
         </button>
         <span id="rpt-site-page-label">صفحه 1 از 1</span>
         <button class="btn-archive-icon" type="button" data-report-action="site-log-page-next">
+          بعدی
+          <span class="material-icons-round">chevron_left</span>
+        </button>
+      </div>
+    </section>
+
+    <section id="reports-tab-payment-work" class="reports-tab-panel" data-report-tab-panel="payment-work" hidden>
+      <div class="reports-filter-band">
+        <div class="reports-filter-search">
+          <label class="form-label-sm">جستجو</label>
+          <input id="rpt-payment-search" class="archive-search-input" placeholder="فعالیت، BOQ، قرارداد، سازمان..." autocomplete="off">
+        </div>
+        <div>
+          <label class="form-label-sm">پروژه</label>
+          <select id="rpt-payment-project" class="archive-search-input"><option value="">همه پروژه‌ها</option></select>
+        </div>
+        <div>
+          <label class="form-label-sm">دیسپلین</label>
+          <select id="rpt-payment-discipline" class="archive-search-input"><option value="">همه دیسیپلین‌ها</option></select>
+        </div>
+        <div>
+          <label class="form-label-sm">سازمان</label>
+          <select id="rpt-payment-organization" class="archive-search-input"><option value="">همه سازمان‌ها</option></select>
+        </div>
+        <div>
+          <label class="form-label-sm">قرارداد</label>
+          <select id="rpt-payment-contract" class="archive-search-input"><option value="">همه قراردادها</option></select>
+        </div>
+        <div>
+          <label class="form-label-sm">وضعیت اندازه‌گیری</label>
+          <select id="rpt-payment-measurement-status" class="archive-search-input">
+            <option value="">همه وضعیت‌ها</option>
+            <option value="VERIFIED">تایید نهایی</option>
+            <option value="MEASURED">اندازه‌گیری شده</option>
+            <option value="DRAFT">پیش‌نویس</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label-sm">از تاریخ</label>
+          <input type="date" id="rpt-payment-date-from" class="archive-search-input" style="direction:ltr;">
+        </div>
+        <div>
+          <label class="form-label-sm">تا تاریخ</label>
+          <input type="date" id="rpt-payment-date-to" class="archive-search-input" style="direction:ltr;">
+        </div>
+        <div>
+          <label class="form-label-sm">تعداد در صفحه</label>
+          <select id="rpt-payment-page-size" class="archive-search-input">
+            <option value="25">25</option>
+            <option value="50" selected>50</option>
+            <option value="100">100</option>
+            <option value="200">200</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="reports-toolbar">
+        <div class="reports-toolbar-title">
+          <strong>گزارش زنده کارکرد BOQ</strong>
+          <span id="rpt-payment-result-meta">آماده اجرا</span>
+        </div>
+        <div class="reports-toolbar-actions">
+          <button class="btn-archive-primary" type="button" data-report-action="payment-generate">
+            <span class="material-icons-round">manage_search</span>
+            اجرای گزارش
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="payment-export-xlsx">
+            <span class="material-icons-round">table_view</span>
+            خروجی Excel
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="payment-export-csv">
+            <span class="material-icons-round">file_download</span>
+            خروجی CSV
+          </button>
+          <details class="reports-column-picker">
+            <summary>
+              <span class="material-icons-round">view_column</span>
+              ستون‌ها
+            </summary>
+            <div id="rpt-payment-column-menu" class="reports-column-menu"></div>
+          </details>
+        </div>
+      </div>
+
+      <div class="reports-kpi-grid">
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-total">0</div><div class="rpt-lbl">ردیف کارکرد</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-source">0</div><div class="rpt-lbl">فعالیت تاییدشده</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-boq">0</div><div class="rpt-lbl">آیتم BOQ</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-quantity">0</div><div class="rpt-lbl">مقدار تاییدی</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-amount">0</div><div class="rpt-lbl">مبلغ ناخالص</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-warnings">0</div><div class="rpt-lbl">هشدارها</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-missing-boq">0</div><div class="rpt-lbl">بدون BOQ</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-payment-kpi-unit-mismatch">0</div><div class="rpt-lbl">اختلاف واحد</div></div>
+      </div>
+
+      <div class="table-responsive reports-table-wrap">
+        <table class="archive-table reports-data-table" id="rpt-payment-table">
+          <thead id="rpt-payment-table-head">
+            <tr><th>آماده اجرا</th></tr>
+          </thead>
+          <tbody id="rpt-payment-table-body">
+            <tr><td class="center-text" style="padding:24px;color:#64748b;">برای بارگذاری جدول کارکرد، گزارش را اجرا کنید.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="reports-pagination">
+        <button class="btn-archive-icon" type="button" data-report-action="payment-page-prev">
+          <span class="material-icons-round">chevron_right</span>
+          قبلی
+        </button>
+        <span id="rpt-payment-page-label">صفحه 1 از 1</span>
+        <button class="btn-archive-icon" type="button" data-report-action="payment-page-next">
           بعدی
           <span class="material-icons-round">chevron_left</span>
         </button>
@@ -203,6 +325,10 @@
           <button class="btn-archive-icon" type="button" data-report-action="comm-export">
             <span class="material-icons-round">file_download</span>
             خروجی Excel
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="comm-export-csv">
+            <span class="material-icons-round">file_download</span>
+            خروجی CSV
           </button>
         </div>
       </div>
@@ -286,6 +412,148 @@
       </div>
     </section>
 
+    <section id="reports-tab-material-requests" class="reports-tab-panel" data-report-tab-panel="material-requests" hidden>
+      <div class="reports-filter-band">
+        <div class="reports-filter-search">
+          <label class="form-label-sm">جستجو</label>
+          <input id="rpt-mr-search" class="archive-search-input" placeholder="شماره، توضیح، مصالح، محل مصرف..." autocomplete="off">
+        </div>
+        <div>
+          <label class="form-label-sm">پروژه</label>
+          <select id="rpt-mr-project" class="archive-search-input"><option value="">همه پروژه‌ها</option></select>
+        </div>
+        <div>
+          <label class="form-label-sm">سازمان</label>
+          <select id="rpt-mr-organization" class="archive-search-input"><option value="">همه سازمان‌ها</option></select>
+        </div>
+        <div id="rpt-mr-kind-wrap">
+          <label class="form-label-sm">نوع درخواست</label>
+          <select id="rpt-mr-kind" class="archive-search-input">
+            <option value="">همه نوع‌ها</option>
+            <option value="ISSUE_TO_CONTRACTOR">خروج مصالح به پیمانکار</option>
+            <option value="CONTRACTOR_DELIVERY_TO_WAREHOUSE">ورود مصالح پیمانکار به انبار کارفرما</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label-sm">وضعیت</label>
+          <select id="rpt-mr-status" class="archive-search-input">
+            <option value="">همه وضعیت‌ها</option>
+            <option value="DRAFT">پیش نویس</option>
+            <option value="SUBMITTED">ارسال شده</option>
+            <option value="RETURNED">برگشت شده</option>
+            <option value="RESPONDED">پاسخ داده شده</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label-sm">از تاریخ</label>
+          <input type="date" id="rpt-mr-date-from" class="archive-search-input" style="direction:ltr;">
+        </div>
+        <div>
+          <label class="form-label-sm">تا تاریخ</label>
+          <input type="date" id="rpt-mr-date-to" class="archive-search-input" style="direction:ltr;">
+        </div>
+        <div>
+          <label class="form-label-sm">تعداد در صفحه</label>
+          <select id="rpt-mr-page-size" class="archive-search-input">
+            <option value="25">25</option>
+            <option value="50" selected>50</option>
+            <option value="100">100</option>
+            <option value="200">200</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="reports-subtabs" role="tablist" aria-label="Material report types">
+        <button class="reports-subtab active" type="button" data-report-action="mr-mode" data-report-mr-mode="requests">
+          <span class="material-icons-round">inventory_2</span>
+          درخواست مصالح
+        </button>
+        <button class="reports-subtab" type="button" data-report-action="mr-mode" data-report-mr-mode="estimate-summary">
+          <span class="material-icons-round">summarize</span>
+          برآورد تجمیعی مصالح
+        </button>
+        <button class="reports-subtab" type="button" data-report-action="mr-mode" data-report-mr-mode="balance">
+          <span class="material-icons-round">balance</span>
+          بالانس مصالح
+        </button>
+      </div>
+
+      <div class="reports-toolbar">
+        <div class="reports-toolbar-title">
+          <strong id="rpt-mr-title">گزارش درخواست مصالح</strong>
+          <span id="rpt-mr-result-meta">آماده اجرا</span>
+        </div>
+        <div class="reports-toolbar-actions">
+          <button class="btn-archive-primary" type="button" data-report-action="mr-generate">
+            <span class="material-icons-round">manage_search</span>
+            اجرای گزارش
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="mr-export-xlsx">
+            <span class="material-icons-round">table_view</span>
+            خروجی Excel
+          </button>
+          <button class="btn-archive-icon" type="button" data-report-action="mr-export-csv">
+            <span class="material-icons-round">file_download</span>
+            خروجی CSV
+          </button>
+        </div>
+      </div>
+
+      <div class="reports-kpi-grid reports-kpi-grid-compact">
+        <div class="rpt-card"><div class="rpt-val" id="rpt-mr-kpi-total">0</div><div class="rpt-lbl" id="rpt-mr-kpi-total-label">کل ردیف‌های آیتم</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-mr-kpi-draft">0</div><div class="rpt-lbl" id="rpt-mr-kpi-draft-label">پیش نویس</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-mr-kpi-submitted">0</div><div class="rpt-lbl" id="rpt-mr-kpi-submitted-label">ارسال شده</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-mr-kpi-returned">0</div><div class="rpt-lbl" id="rpt-mr-kpi-returned-label">برگشت شده</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-mr-kpi-responded">0</div><div class="rpt-lbl" id="rpt-mr-kpi-responded-label">پاسخ داده شده</div></div>
+        <div class="rpt-card"><div class="rpt-val" id="rpt-mr-kpi-items">0</div><div class="rpt-lbl" id="rpt-mr-kpi-items-label">آیتم‌های صفحه</div></div>
+      </div>
+
+      <div class="table-responsive reports-table-wrap">
+        <table class="archive-table reports-data-table" id="rpt-mr-table">
+          <thead id="rpt-mr-table-head">
+            <tr>
+              <th>#</th>
+              <th>کد مصالح</th>
+              <th>مصالح</th>
+              <th>رشته</th>
+              <th>گروه اصلی</th>
+              <th>مشخصات</th>
+              <th>واحد</th>
+              <th>مقدار درخواستی</th>
+              <th>مقدار تاییدی</th>
+              <th>بلوک مصرف</th>
+              <th>طبقه مصرف</th>
+              <th>نتیجه ردیف</th>
+              <th>شماره درخواست</th>
+              <th>تاریخ</th>
+              <th>نوع</th>
+              <th>پروژه</th>
+              <th>پیمانکار</th>
+              <th>قرارداد</th>
+              <th>وضعیت</th>
+              <th>مشاور</th>
+              <th>عملیات</th>
+            </tr>
+          </thead>
+          <tbody id="rpt-mr-table-body">
+            <tr><td colspan="21" class="center-text" style="padding:24px;color:#64748b;">برای بارگذاری جدول، گزارش را اجرا کنید.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="reports-pagination">
+        <button class="btn-archive-icon" type="button" data-report-action="mr-page-prev">
+          <span class="material-icons-round">chevron_right</span>
+          قبلی
+        </button>
+        <span id="rpt-mr-page-label">صفحه 1 از 1</span>
+        <button class="btn-archive-icon" type="button" data-report-action="mr-page-next">
+          بعدی
+          <span class="material-icons-round">chevron_left</span>
+        </button>
+      </div>
+    </section>
+
   </div>
 
   <div id="rpt-site-detail-modal" class="reports-modal" hidden>
@@ -307,6 +575,8 @@
   <style>
     .reports-center { overflow: visible; }
     .reports-main-header { align-items: center; gap: 12px; }
+    .reports-main-header .header-content { min-width: 0; }
+    .reports-main-header .archive-title { margin: 0; }
     .reports-header-actions,
     .reports-toolbar-actions,
     .reports-filter-buttons {
@@ -447,6 +717,104 @@
       padding: 0;
     }
     .reports-data-table td { white-space: nowrap; }
+    #rpt-mr-table { min-width: 2040px; }
+    #rpt-payment-table { min-width: 1460px; }
+    .reports-payment-text-cell {
+      min-width: 220px;
+      max-width: 380px;
+      white-space: normal !important;
+      line-height: 1.55;
+      color: #334155;
+    }
+    .reports-me-source-cell { min-width: 340px; }
+    .reports-mr-material-title {
+      min-width: 180px;
+      max-width: 280px;
+      white-space: normal !important;
+      line-height: 1.55;
+    }
+    .reports-mr-spec-text {
+      min-width: 220px;
+      max-width: 360px;
+      white-space: normal !important;
+      line-height: 1.55;
+      color: #334155;
+    }
+    .reports-mr-location-text {
+      min-width: 150px;
+      max-width: 260px;
+      white-space: normal !important;
+      line-height: 1.5;
+      color: #475569;
+    }
+    .reports-data-table td.reports-mr-items-col {
+      min-width: 360px;
+      max-width: 520px;
+      white-space: normal;
+    }
+    .reports-mr-items-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      text-align: right;
+      line-height: 1.45;
+      color: #334155;
+    }
+    .reports-mr-items-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #475569;
+      font-size: .76rem;
+      font-weight: 800;
+    }
+    .reports-mr-flow-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 42px;
+      min-height: 22px;
+      border-radius: 999px;
+      background: #ecfdf5;
+      border: 1px solid #bbf7d0;
+      color: #166534;
+      font-size: .72rem;
+      font-weight: 900;
+    }
+    .reports-mr-item-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 7px;
+      padding-top: 4px;
+      border-top: 1px solid #eef2f7;
+    }
+    .reports-mr-item-line:first-of-type { border-top: 0; padding-top: 0; }
+    .reports-mr-item-line strong {
+      color: #0f172a;
+      font-weight: 900;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .reports-mr-item-line small {
+      color: #64748b;
+      white-space: nowrap;
+    }
+    .reports-mr-item-code {
+      direction: ltr;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: .74rem;
+      color: #1d4ed8;
+      background: #eff6ff;
+      border-radius: 5px;
+      padding: 1px 5px;
+    }
+    .reports-mr-more,
+    .reports-mr-item-empty {
+      color: #64748b;
+      font-size: .76rem;
+      font-weight: 800;
+    }
     .reports-row-actions {
       display: inline-flex;
       align-items: center;
@@ -465,6 +833,25 @@
       cursor: pointer;
     }
     .reports-mini-btn span { font-size: 18px; }
+    .reports-status-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 24px;
+      padding: 3px 10px;
+      border: 1px solid #bfdbfe;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #075985;
+      font-weight: 800;
+      font-size: .78rem;
+      white-space: nowrap;
+    }
+    .reports-negative-cell {
+      color: #b91c1c;
+      font-weight: 900;
+      background: #fff1f2;
+    }
     .reports-pagination {
       display: flex;
       justify-content: center;

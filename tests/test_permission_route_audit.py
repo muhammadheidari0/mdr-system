@@ -15,6 +15,10 @@ ROUTE_DECORATOR_RE = re.compile(
 ROUTER_RE = re.compile(r"router\s*=\s*APIRouter\((?P<body>[\s\S]*?)\)\s*\n")
 DEF_RE = re.compile(r"^def\s+\w+\s*\(", re.MULTILINE)
 REQUIRE_PERMISSION_RE = re.compile(r"""require_permission\(\s*["'](?P<key>[^"']+)["']\s*\)""")
+REQUIRE_ANY_PERMISSION_RE = re.compile(
+    r"""require_any_permission\((?P<args>[^)]*)\)""",
+    re.DOTALL,
+)
 INLINE_REQUIRE_PERMISSION_RE = re.compile(
     r"""_require_permission\([^\n]*?["'](?P<key>[^"']+)["']"""
 )
@@ -54,6 +58,13 @@ def _router_has_permission_dependency(text: str) -> bool:
     return "Depends(require_permission(" in body
 
 
+def _permission_keys_from_any_call(block: str) -> set[str]:
+    keys: set[str] = set()
+    for match in REQUIRE_ANY_PERMISSION_RE.finditer(block):
+        keys.update(re.findall(r"""["']([^"']+)["']""", match.group("args")))
+    return keys
+
+
 def _iter_route_blocks(text: str):
     matches = list(ROUTE_DECORATOR_RE.finditer(text))
     for idx, match in enumerate(matches):
@@ -83,10 +94,17 @@ def test_operational_routes_enforce_permission_or_whitelist() -> None:
         for route_path, block in _iter_route_blocks(text):
             full_path = _full_path(prefix, route_path)
             has_permission_dependency = "Depends(require_permission(" in block
+            has_any_permission_dependency = "Depends(require_any_permission(" in block
             has_inline_permission = "_require_permission(" in block
             whitelisted = full_path in PUBLIC_OR_TOKEN_ROUTE_WHITELIST
 
-            if router_level_permission or has_permission_dependency or has_inline_permission or whitelisted:
+            if (
+                router_level_permission
+                or has_permission_dependency
+                or has_any_permission_dependency
+                or has_inline_permission
+                or whitelisted
+            ):
                 continue
             violations.append(f"{path}:{full_path}")
 
@@ -103,6 +121,7 @@ def test_all_route_permission_keys_exist_in_catalog() -> None:
     for path in sorted(ROUTERS_DIR.glob("*.py")):
         text = path.read_text(encoding="utf-8", errors="ignore")
         route_keys.update(match.group("key") for match in REQUIRE_PERMISSION_RE.finditer(text))
+        route_keys.update(_permission_keys_from_any_call(text))
         route_keys.update(match.group("key") for match in INLINE_REQUIRE_PERMISSION_RE.finditer(text))
 
     missing = sorted(key for key in route_keys if key not in known_keys)
@@ -152,3 +171,37 @@ def test_settings_site_log_catalog_routes_use_expected_permissions() -> None:
             violations.append(f"{settings_path}:{route_path} missing {permission_call}")
 
     assert not violations, "Site-log catalog routes must use settings:update:\n" + "\n".join(violations)
+
+
+def test_permit_qc_transition_routes_use_fine_grained_permissions() -> None:
+    permit_path = ROUTERS_DIR / "permit_qc.py"
+    text = permit_path.read_text(encoding="utf-8", errors="ignore")
+    route_blocks = dict(_iter_route_blocks(text))
+
+    expected = {
+        "/{permit_id:int}/contractor-qc": {
+            "permit_qc:save_contractor_qc",
+            "permit_qc:update",
+        },
+        "/{permit_id:int}/request-inspection": {
+            "permit_qc:request_inspection",
+            "permit_qc:submit",
+        },
+        "/{permit_id:int}/reject": {
+            "permit_qc:reject",
+            "permit_qc:review",
+        },
+    }
+
+    violations: list[str] = []
+    for route_path, expected_keys in expected.items():
+        block = route_blocks.get(route_path, "")
+        if not block:
+            violations.append(f"{permit_path}:{route_path} route missing")
+            continue
+        found_keys = _permission_keys_from_any_call(block)
+        missing_keys = sorted(expected_keys - found_keys)
+        if missing_keys:
+            violations.append(f"{permit_path}:{route_path} missing {missing_keys}")
+
+    assert not violations, "Permit/QC transition routes must use fine-grained permissions:\n" + "\n".join(violations)

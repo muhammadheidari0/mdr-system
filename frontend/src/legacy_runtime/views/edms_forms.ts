@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { createRequestSequencer, isAbortError } from "../../lib/request_sequencer";
+
 (() => {
     const API_BASE = "/api/v1";
     const PAGE_SIZE = 50;
@@ -13,6 +15,7 @@
         rowsByKey: {},
         debounce: 0,
     };
+    const formsRequests = createRequestSequencer();
 
     function root() {
         return document.getElementById("view-edms-forms");
@@ -70,6 +73,23 @@
         }
     }
 
+    function formatDateTime(value) {
+        if (!value) return "-";
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return "-";
+        try {
+            return new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+            }).format(d);
+        } catch {
+            return String(value).slice(0, 16).replace("T", " ");
+        }
+    }
+
     function dateParam(value, endOfDay = false) {
         const raw = String(value || "").trim();
         if (!raw) return "";
@@ -85,6 +105,31 @@
             NCR: "NCR",
             WORK_INSTRUCTION: "دستورکار",
             PERMIT_QC: "Permit/QC",
+            MATERIAL_REQUEST: "درخواست مصالح",
+        };
+        return map[key] || key || "-";
+    }
+
+    function statusLabel(row) {
+        const explicit = String(row?.status_label || "").trim();
+        if (explicit) return explicit;
+        const key = upper(row?.status_code);
+        const map = {
+            DRAFT: "پیش‌نویس",
+            SUBMITTED: "ارسال‌شده",
+            RETURNED: "برگشت‌شده",
+            RESPONDED: "پاسخ‌داده‌شده",
+            OPEN: "باز",
+            ISSUED: "ابلاغ‌شده",
+            IN_REVIEW: "در حال بررسی",
+            UNDER_REVIEW: "در حال بررسی",
+            VERIFIED: "تاییدشده",
+            APPROVED: "تاییدشده",
+            APPROVED_AS_NOTED: "تایید مشروط",
+            REJECTED: "ردشده",
+            CANCELLED: "لغوشده",
+            CLOSED: "بسته‌شده",
+            SUPERSEDED: "جایگزین‌شده",
         };
         return map[key] || key || "-";
     }
@@ -114,9 +159,9 @@
         console[type === "error" ? "error" : "log"](message);
     }
 
-    async function requestJson(url) {
+    async function requestJson(url, options = {}) {
         const fetcher = typeof window.fetchWithAuth === "function" ? window.fetchWithAuth : fetch;
-        const res = await fetcher(url);
+        const res = await fetcher(url, { ...(options || {}) });
         if (!res || !res.ok) {
             let message = `Request failed (${res?.status || "?"})`;
             try {
@@ -137,6 +182,7 @@
         const search = valueOf("edmsFormsSearch");
         const type = valueOf("edmsFormsType");
         const owner = valueOf("edmsFormsOwner") || "all";
+        const organization = valueOf("edmsFormsOrganization");
         const project = valueOf("edmsFormsProject");
         const discipline = valueOf("edmsFormsDiscipline");
         const status = valueOf("edmsFormsStatus");
@@ -145,6 +191,7 @@
         if (search) params.set("search", search);
         if (type) params.set("form_type", type);
         if (owner) params.set("owner_scope", owner);
+        if (organization) params.set("organization_name", organization);
         if (project) params.set("project_code", project);
         if (discipline) params.set("discipline_code", discipline);
         if (status) params.set("status_code", status);
@@ -177,11 +224,11 @@
         if (!body) return;
         state.rowsByKey = {};
         if (state.loading) {
-            body.innerHTML = `<tr><td colspan="12" class="archive-empty">در حال بارگذاری...</td></tr>`;
+            body.innerHTML = `<tr><td colspan="14" class="archive-empty">در حال بارگذاری...</td></tr>`;
             return;
         }
         if (!state.rows.length) {
-            body.innerHTML = `<tr><td colspan="12" class="archive-empty">فرمی یافت نشد.</td></tr>`;
+            body.innerHTML = `<tr><td colspan="14" class="archive-empty">فرمی یافت نشد.</td></tr>`;
             return;
         }
         body.innerHTML = state.rows.map((row) => {
@@ -201,9 +248,11 @@
                     <td class="edms-forms-title">${esc(row.title || "-")}</td>
                     <td>${esc(row.project_code || "-")}</td>
                     <td>${esc(row.discipline_code || "-")}</td>
-                    <td><span class="${statusClass(row.status_code)}">${esc(row.status_code || "-")}</span></td>
+                    <td><span class="${statusClass(row.status_code)}">${esc(statusLabel(row))}</span></td>
                     <td>${esc(ownerLabel(row))}</td>
                     <td>${esc(formatDate(row.record_date))}</td>
+                    <td class="edms-forms-last-action">${esc(formatDateTime(row.last_action_at))}</td>
+                    <td>${esc(row.last_action_by_name || "-")}</td>
                     <td>${esc(dueText)}</td>
                     <td>${formatNumber(row.attachment_count)}</td>
                     <td>${formatNumber(row.action_count)}</td>
@@ -221,22 +270,29 @@
     }
 
     async function loadForms(reset = false) {
+        const request = formsRequests.next();
         if (reset) state.skip = 0;
         state.loading = true;
         renderRows();
         try {
-            const payload = await requestJson(`${API_BASE}/edms/forms/list?${buildQuery()}`);
+            const payload = await requestJson(`${API_BASE}/edms/forms/list?${buildQuery()}`, { signal: request.signal });
+            if (!request.isCurrent()) return;
             state.total = Number(payload?.total || 0);
             state.rows = Array.isArray(payload?.data) ? payload.data : [];
             renderSummary(payload?.summary || {});
         } catch (error) {
+            if (isAbortError(error)) return;
+            if (!request.isCurrent()) return;
             state.total = 0;
             state.rows = [];
             showToast(error instanceof Error ? error.message : "خطا در بارگذاری فرم‌ها", "error");
         } finally {
-            state.loading = false;
-            renderRows();
-            renderPagination();
+            request.finish();
+            if (request.isCurrent()) {
+                state.loading = false;
+                renderRows();
+                renderPagination();
+            }
         }
     }
 
@@ -256,7 +312,7 @@
         const body = document.getElementById("edmsFormsDrawerBody");
         if (!drawer || !body) return;
         if (title) title.textContent = `${formTypeLabel(row.form_type)} ${row.number || ""}`.trim();
-        if (meta) meta.textContent = `${row.project_code || "-"} | ${row.discipline_code || "-"} | ${row.status_code || "-"}`;
+        if (meta) meta.textContent = `${row.project_code || "-"} | ${row.discipline_code || "-"} | ${statusLabel(row)}`;
         const sourceAction = row.can_open_source
             ? `<button type="button" class="btn-archive-icon" data-edms-forms-action="open-source" data-row-key="${esc(sourceKey(row))}">
                     <span class="material-icons-round">open_in_new</span>
@@ -270,10 +326,12 @@
                 ${detailRow("شماره", row.number)}
                 ${detailRow("پروژه", row.project_code)}
                 ${detailRow("دیسیپلین", row.discipline_code)}
-                ${detailRow("وضعیت", row.status_code)}
+                ${detailRow("وضعیت", statusLabel(row))}
                 ${detailRow("مسئول فعلی", ownerLabel(row))}
                 ${detailRow("سازمان", row.organization_name)}
                 ${detailRow("تاریخ", formatDate(row.record_date))}
+                ${detailRow("تاریخ آخرین اقدام", formatDateTime(row.last_action_at))}
+                ${detailRow("کاربر آخرین اقدام", row.last_action_by_name)}
                 ${detailRow("سررسید", formatDate(row.due_date))}
                 ${detailRow("تاخیر", row.delay_days ? `${formatNumber(row.delay_days)} روز` : "-")}
                 ${detailRow("پیوست", formatNumber(row.attachment_count))}
@@ -312,7 +370,7 @@
     }
 
     function resetFilters() {
-        ["edmsFormsSearch", "edmsFormsType", "edmsFormsProject", "edmsFormsDiscipline", "edmsFormsStatus", "edmsFormsDateFrom", "edmsFormsDateTo"].forEach((id) => {
+        ["edmsFormsSearch", "edmsFormsType", "edmsFormsOrganization", "edmsFormsProject", "edmsFormsDiscipline", "edmsFormsStatus", "edmsFormsDateFrom", "edmsFormsDateTo"].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.value = "";
         });
@@ -360,7 +418,7 @@
             }
         });
 
-        ["edmsFormsType", "edmsFormsOwner", "edmsFormsProject", "edmsFormsDiscipline", "edmsFormsStatus", "edmsFormsDateFrom", "edmsFormsDateTo", "edmsFormsOverdueOnly"].forEach((id) => {
+        ["edmsFormsType", "edmsFormsOwner", "edmsFormsOrganization", "edmsFormsProject", "edmsFormsDiscipline", "edmsFormsStatus", "edmsFormsDateFrom", "edmsFormsDateTo", "edmsFormsOverdueOnly"].forEach((id) => {
             document.getElementById(id)?.addEventListener("change", () => loadForms(true));
         });
         document.getElementById("edmsFormsSearch")?.addEventListener("input", () => {

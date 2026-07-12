@@ -1,5 +1,14 @@
 ﻿// @ts-nocheck
 // Archive page logic
+import {
+  archiveErrorDetail,
+  archiveRequestJson as archiveRequestJsonBridge,
+  enrichArchiveOpenProjectStatus as enrichArchiveOpenProjectStatusBridge,
+} from "../../lib/archive_api";
+import {
+  isCurrentArchiveListRequest,
+  nextArchiveListRequestToken,
+} from "../../lib/archive_list_state";
 import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_datetime";
         let isFullMode = false;
         let allPackages = [];
@@ -129,6 +138,10 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             }
         }
 
+        async function archiveRequestJson(url, init = null) {
+            return archiveRequestJsonBridge(url, init || undefined);
+        }
+
         async function archiveReadJsonSafe(response) {
             try {
                 return await response.json();
@@ -138,32 +151,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
         }
 
         function archiveExtractErrorDetail(payload, fallback = '') {
-            const detail = payload?.detail ?? payload?.message ?? fallback;
-            if (detail == null) return String(fallback || '').trim();
-            if (typeof detail === 'string') return detail.trim();
-            if (typeof detail === 'object') {
-                const nested = detail.detail || detail.message || detail.error;
-                if (nested) return String(nested).trim();
-                try {
-                    return JSON.stringify(detail);
-                } catch (_) {
-                    return String(fallback || '').trim();
-                }
-            }
-            return String(detail).trim();
-        }
-
-        async function archiveRequestJson(url, init = null) {
-            const response = await window.fetchWithAuth(url, init || undefined);
-            const payload = await archiveReadJsonSafe(response);
-            if (!response.ok || !payload?.ok) {
-                const detail = archiveExtractErrorDetail(payload, `Request failed (${response.status})`);
-                const error = new Error(detail || `Request failed (${response.status})`);
-                error.statusCode = Number(response.status || 0);
-                error.detail = detail;
-                throw error;
-            }
-            return payload;
+            return archiveErrorDetail(payload, fallback);
         }
 
         function archiveStatusBadge(metaMap, statusValue) {
@@ -294,40 +282,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
         }
 
         async function archiveEnrichOpenProjectStatus(rows) {
-            const list = Array.isArray(rows) ? rows : [];
-            const items = list
-                .map((row) => ({ entity_type: ARCHIVE_ENTITY_TYPE, entity_id: Number(row?.id || 0) }))
-                .filter((item) => item.entity_id > 0);
-            if (!items.length) return list;
-            try {
-                const payload = await archiveRequestJson('/api/v1/storage/openproject/status', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ items }),
-                });
-                const resultItems = Array.isArray(payload?.items) ? payload.items : [];
-                const map = new Map(
-                    resultItems.map((item) => [Number(item?.entity_id || 0), item || {}])
-                );
-                return list.map((row) => {
-                    const key = Number(row?.id || 0);
-                    const resolved = map.get(key);
-                    if (!resolved) return row;
-                    return {
-                        ...row,
-                        openproject_sync_status: resolved.sync_status ?? row.openproject_sync_status,
-                        openproject_work_package_id:
-                            resolved.work_package_id ?? row.openproject_work_package_id ?? null,
-                        openproject_attachment_id:
-                            resolved.openproject_attachment_id ?? row.openproject_attachment_id ?? null,
-                        openproject_last_synced_at:
-                            resolved.last_synced_at ?? row.openproject_last_synced_at ?? null,
-                    };
-                });
-            } catch (error) {
-                console.error('Failed to fetch OpenProject status map for archive files', error);
-                return list;
-            }
+            return enrichArchiveOpenProjectStatusBridge(Array.isArray(rows) ? rows : []);
         }
 
         async function archiveShowIntegrity(fileId, fileName) {
@@ -1024,6 +979,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
         }
 
         async function archiveLoadFiles(searchValue = null) {
+            const requestToken = nextArchiveListRequestToken();
             const tbody = document.getElementById('archiveTableBody');
             const loader = document.getElementById('archiveLoader');
             const empty = document.getElementById('archiveEmpty');
@@ -1038,6 +994,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
             try {
                 if (projectFilter && projectFilter.options.length <= 1) {
                     await archiveLoadFilterCatalog();
+                    if (!isCurrentArchiveListRequest(requestToken)) return;
                 }
                 const search = String(searchValue ?? searchInput?.value ?? '').trim();
                 const params = new URLSearchParams();
@@ -1049,15 +1006,19 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                 if (dateFromFilter?.value) params.set('date_from', dateFromFilter.value);
                 if (dateToFilter?.value) params.set('date_to', dateToFilter.value);
                 const siteContext = await archiveLoadSiteContext(projectFilter?.value || '', true);
+                if (!isCurrentArchiveListRequest(requestToken)) return;
                 if (siteContext?.active && siteContext?.siteCode) {
                     params.set('site_code', siteContext.siteCode);
                 }
                 const url = `/api/v1/archive/list${params.toString() ? `?${params.toString()}` : ''}`;
                 await archiveLoadPinManifest();
+                if (!isCurrentArchiveListRequest(requestToken)) return;
                 const data = await archiveRequestJson(url);
+                if (!isCurrentArchiveListRequest(requestToken)) return;
                 archiveRenderSummary(data?.summary || {});
                 let rows = Array.isArray(data?.data) ? data.data : [];
                 rows = await archiveEnrichOpenProjectStatus(rows);
+                if (!isCurrentArchiveListRequest(requestToken)) return;
                 const effectiveRole = String(
                     window.authManager?.user?.effective_role || window.authManager?.user?.role || ''
                 ).trim().toLowerCase();
@@ -1112,7 +1073,9 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                         );
                         const nativeTooltip = archiveEsc(
                             nativeFiles.length > 1
-                                ? `${nativeFiles.length} Native files`
+                                ? `${nativeFiles.length} فایل Native\n${nativeFiles
+                                    .map((nativeFile, nativeIndex) => String(nativeFile?.name || `Native ${nativeIndex + 1}`))
+                                    .join('\n')}`
                                 : (firstNative.name || f.native_file_name || '-')
                         );
                         const pdfRelativePath = String(f.pdf_relative_path || f.site_relative_path || '').trim();
@@ -1133,16 +1096,12 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                             ? `<span class="file-badge" style="background:#dbeafe;color:#1d4ed8;">ثبت‌شده در MDR</span>`
                             : `<span class="file-badge" style="background:#fef3c7;color:#92400e;">${archiveEsc(f.status)}</span>`;
                         const nativeButtonsMarkup = nativeFiles.length
-                            ? nativeFiles.map((nativeFile, nativeIndex) => {
-                                const rowNativeId = Number(nativeFile?.id || 0);
-                                const rowNativeName = String(nativeFile?.name || f.native_file_name || '');
-                                const rowNativeRel = String(nativeFile?.relative_path || '').trim();
-                                return `
-                                        <button class="btn-archive-icon archive-download-btn is-native" title="${archiveEsc(rowNativeName || `Native ${nativeIndex + 1}`)}" data-archive-action="download-kind" data-kind="native" data-pdf-id="${pdfId}" data-native-id="${rowNativeId}" data-site-relative-path="${archiveEsc(encodeURIComponent(rowNativeRel))}" data-file-name="${archiveEsc(rowNativeName)}">
+                            ? `
+                                        <button class="btn-archive-icon archive-download-btn is-native ${nativeFiles.length > 1 ? 'has-file-count' : ''}" title="${nativeTooltip}" data-archive-action="download-kind" data-kind="native" data-pdf-id="${pdfId}" data-native-id="${nativeId}" data-site-relative-path="${archiveEsc(encodeURIComponent(nativeRelativePath))}" data-file-name="${archiveEsc(firstNative.name || f.native_file_name || '')}">
                                             <span class="material-icons-round" style="font-size:18px;">description</span>
+                                            ${nativeFiles.length > 1 ? `<span class="archive-native-file-count">${archiveEsc(nativeFiles.length)}</span>` : ''}
                                         </button>
-                                `;
-                            }).join('')
+                                `
                             : `
                                         <button class="btn-archive-icon archive-download-btn is-native" title="${nativeTooltip}" disabled data-archive-action="download-kind" data-kind="native" data-pdf-id="${pdfId}" data-native-id="0" data-site-relative-path="" data-file-name="">
                                             <span class="material-icons-round" style="font-size:18px;">description</span>
@@ -1264,10 +1223,13 @@ import { formatShamsiDate, formatShamsiDateTime } from "../../lib/persian_dateti
                     empty.style.display='block';
                 }
             } catch(e) {
+                if (!isCurrentArchiveListRequest(requestToken)) return;
                 console.error(e);
                 archiveRenderSummary({});
             } finally {
-                loader.style.display='none';
+                if (isCurrentArchiveListRequest(requestToken)) {
+                    loader.style.display='none';
+                }
             }
         }
 

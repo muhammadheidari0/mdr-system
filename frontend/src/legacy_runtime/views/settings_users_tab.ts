@@ -1,5 +1,11 @@
 ﻿// @ts-nocheck
 import { formatShamsiDate } from "../../lib/persian_datetime";
+import {
+  fetchUserOrganizations,
+  fetchUsersLegacy,
+  fetchUsersPage,
+  saveUserPayload,
+} from "../../lib/settings_users_api";
 let currentDeleteUserId = null;
 let usersCache = new Map();
 
@@ -42,12 +48,9 @@ const accessTags = {
   disciplines: new Set(),
 };
 let accessInputsInitialized = false;
-const USERS_PAGE_ENDPOINT = '/api/v1/users/paged';
-const USERS_ORGS_ENDPOINT = '/api/v1/users/organizations/catalog';
 const USERS_DEFAULT_PAGE_SIZE = 10;
 const USERS_TABLE_COLSPAN = 10;
 const USERS_PAGE_REQUEST_TIMEOUT_MS = 20000;
-const USERS_ORGS_REQUEST_TIMEOUT_MS = 8000;
 const USERS_BULK_ACTION_ACTIVATE = 'users-bulk-activate';
 const USERS_BULK_ACTION_DEACTIVATE = 'users-bulk-deactivate';
 const USERS_BULK_ACTION_DELETE = 'users-bulk-delete';
@@ -62,6 +65,7 @@ const usersState = {
   bulkRegistered: false,
   loading: false,
   requestId: 0,
+  abortController: null,
   page: 1,
   pageSize: USERS_DEFAULT_PAGE_SIZE,
   total: 0,
@@ -331,35 +335,6 @@ function bindUsersModalEvents() {
   usersModalEventsBound = true;
 }
 
-async function fetchUsersWithTimeout(url, options = {}, timeoutMs = USERS_PAGE_REQUEST_TIMEOUT_MS) {
-  const canAbort = typeof window.AbortController === 'function';
-  const controller = canAbort ? new window.AbortController() : null;
-  const timeoutHandle = controller
-    ? window.setTimeout(() => controller.abort(), Number(timeoutMs || USERS_PAGE_REQUEST_TIMEOUT_MS))
-    : null;
-
-  try {
-    const requestOptions = controller
-      ? { ...options, signal: controller.signal }
-      : options;
-    return await window.fetchWithAuth(url, requestOptions);
-  } catch (error) {
-    const isAbort = !!(
-      error
-      && (
-        error.name === 'AbortError'
-        || String(error.message || '').toLowerCase().includes('aborted')
-      )
-    );
-    if (isAbort) {
-      throw new Error('Request timeout');
-    }
-    throw error;
-  } finally {
-    if (timeoutHandle !== null) window.clearTimeout(timeoutHandle);
-  }
-}
-
 function roleLabel(role) {
   const map = {
     admin: 'مدیر سیستم',
@@ -533,12 +508,12 @@ async function ensureOrganizationsCatalogLoaded(force = false) {
   }
 
   organizationsState.loadingPromise = (async () => {
-    const response = await fetchUsersWithTimeout(USERS_ORGS_ENDPOINT, {}, USERS_ORGS_REQUEST_TIMEOUT_MS);
+    const response = await fetchUserOrganizations();
     if (!response || !response.ok) {
       const body = response && typeof response.json === 'function'
         ? await response.json().catch(() => ({}))
         : {};
-      throw new Error(body.detail || 'Ø®Ø·Ø§ Ø¯Ø± Ø¯Ø±ÛŒØ§ÙØª ÙÙ‡Ø±Ø³Øª Ø³Ø§Ø²Ù…Ø§Ù†â€ŒÙ‡Ø§');
+      throw new Error(body.detail || 'خطا در دریافت فهرست سازمان‌ها');
     }
     const payload = await response.json().catch(() => ({}));
     const items = Array.isArray(payload && payload.items) ? payload.items : [];
@@ -612,8 +587,9 @@ function getUserScopeStatus(user, fallbackScope = { projects: [], disciplines: [
     admin: 'کاربر سیستمی',
     full: 'بدون محدودیت',
     role: 'از نقش',
+    organization: 'از سازمان',
     user: 'از تنظیمات کاربر',
-    intersection: 'تقاطع نقش و کاربر',
+    intersection: 'تقاطع محدودیت‌ها',
     empty_intersection: 'تقاطع خالی',
   };
   const sourceLabel = sourceLabelMap[source] || 'ترکیبی';
@@ -907,6 +883,15 @@ async function loadUsers(options = {}) {
   const tbody = document.getElementById('usersTableBody');
   if (!tbody) return;
 
+  if (usersState.abortController && typeof usersState.abortController.abort === 'function') {
+    usersState.abortController.abort();
+  }
+  const canAbort = typeof window.AbortController === 'function';
+  const controller = canAbort ? new window.AbortController() : null;
+  usersState.abortController = controller;
+  const timeoutHandle = controller
+    ? window.setTimeout(() => controller.abort(), USERS_PAGE_REQUEST_TIMEOUT_MS)
+    : null;
   const requestId = ++usersState.requestId;
   bindUsersToolbar();
   void ensureOrganizationsCatalogLoaded(false).catch((orgError) => {
@@ -922,7 +907,7 @@ async function loadUsers(options = {}) {
     const query = buildUsersQueryString();
     let data = null;
 
-    const response = await fetchUsersWithTimeout(`${USERS_PAGE_ENDPOINT}?${query}`, {}, USERS_PAGE_REQUEST_TIMEOUT_MS);
+    const response = await fetchUsersPage(query, { signal: controller ? controller.signal : undefined });
     if (response && response.ok) {
       data = await response.json();
     } else {
@@ -939,7 +924,7 @@ async function loadUsers(options = {}) {
         if (usersState.organizationType) legacyQuery.set('organization_type', usersState.organizationType);
         if (usersState.organizationId) legacyQuery.set('organization_id', usersState.organizationId);
 
-        const legacyResponse = await fetchUsersWithTimeout(`/api/v1/users/?${legacyQuery.toString()}`, {}, USERS_PAGE_REQUEST_TIMEOUT_MS);
+        const legacyResponse = await fetchUsersLegacy(legacyQuery.toString(), { signal: controller ? controller.signal : undefined });
         if (!legacyResponse || !legacyResponse.ok) {
           let legacyErr = {};
           if (legacyResponse && typeof legacyResponse.json === 'function') {
@@ -1083,11 +1068,22 @@ async function loadUsers(options = {}) {
     updateUsersMetaText();
   } catch (error) {
     if (requestId !== usersState.requestId) return;
+    const aborted = !!(error && (error.name === 'AbortError' || String(error.message || '').toLowerCase().includes('aborted')));
+    if (aborted) {
+      setUsersTableState('زمان درخواست دریافت کاربران تمام شد. دوباره تلاش کنید.', 'danger');
+      setUsersTableMeta('دریافت اطلاعات ناموفق بود.');
+      usersCache = new Map();
+      return;
+    }
     console.error('Load users error:', error);
     setUsersTableState('Ø®Ø·Ø§ Ø¯Ø± Ø¯Ø±ÛŒØ§ÙØª Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ú©Ø§Ø±Ø¨Ø±Ø§Ù†', 'danger');
     setUsersTableMeta('Ø¯Ø±ÛŒØ§ÙØª Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.');
     usersCache = new Map();
   } finally {
+    if (timeoutHandle !== null) window.clearTimeout(timeoutHandle);
+    if (usersState.abortController === controller) {
+      usersState.abortController = null;
+    }
     if (requestId !== usersState.requestId) return;
     usersState.loading = false;
     setUsersControlsDisabled(false);
@@ -1106,8 +1102,9 @@ async function openCreateUserModal() {
   document.getElementById('userId').value = '';
   document.getElementById('userEmail').disabled = false;
   document.getElementById('userPassword').required = true;
-  document.getElementById('passwordLabel').textContent = 'Ø±Ù…Ø² Ø¹Ø¨ÙˆØ± *';
-  document.getElementById('passwordHelp').textContent = 'Ø¨Ø±Ø§ÛŒ Ú©Ø§Ø±Ø¨Ø± Ø¬Ø¯ÛŒØ¯ Ø±Ù…Ø² Ø¹Ø¨ÙˆØ± Ø§Ù„Ø²Ø§Ù…ÛŒ Ø§Ø³Øª';
+  document.getElementById('userPassword').placeholder = '';
+  document.getElementById('passwordLabel').textContent = 'رمز عبور *';
+  document.getElementById('passwordHelp').textContent = 'برای کاربر جدید رمز عبور الزامی است.';
   renderUserOrganizationOptions('');
   syncUserOrganizationRoleField('viewer');
   document.getElementById('userActive').checked = true;
@@ -1138,8 +1135,9 @@ async function editUser(userId) {
   document.getElementById('userActive').checked = !!user.is_active;
   document.getElementById('userPassword').value = '';
   document.getElementById('userPassword').required = false;
-  document.getElementById('passwordLabel').textContent = 'Ø±Ù…Ø² Ø¹Ø¨ÙˆØ±';
-  document.getElementById('passwordHelp').textContent = 'ØªØºÛŒÛŒØ± Ø±Ù…Ø² Ø§Ø² Ù…Ù†ÙˆÛŒ Ú©Ø§Ø±Ø¨Ø± Ø§Ù†Ø¬Ø§Ù… Ù…ÛŒâ€ŒØ´ÙˆØ¯';
+  document.getElementById('userPassword').placeholder = '********';
+  document.getElementById('passwordLabel').textContent = 'رمز عبور';
+  document.getElementById('passwordHelp').textContent = 'برای تغییر رمز، رمز جدید وارد کنید؛ اگر خالی بماند رمز قبلی تغییر نمی‌کند.';
   openUsersModal('userModal', '#userFullName');
 }
 
@@ -1169,8 +1167,6 @@ async function saveUser() {
   UI.setBtnLoading(btn, true);
 
   try {
-    const url = userId ? `/api/v1/users/${userId}` : '/api/v1/users/';
-    const method = userId ? 'PUT' : 'POST';
     const body = userId
       ? {
         full_name: fullName,
@@ -1186,8 +1182,11 @@ async function saveUser() {
         organization_role: organizationRole || 'viewer',
         is_active: isActive,
       };
+    if (userId && String(password || '').trim()) {
+      body.password = password;
+    }
 
-    const response = await window.fetchWithAuth(url, { method, body: JSON.stringify(body) });
+    const response = await saveUserPayload(userId, body);
     if (response && response.ok) {
       UI.success(userId ? 'Ú©Ø§Ø±Ø¨Ø± Ø¨Ø§ Ù…ÙˆÙÙ‚ÛŒØª ÙˆÛŒØ±Ø§ÛŒØ´ Ø´Ø¯' : 'Ú©Ø§Ø±Ø¨Ø± Ø¨Ø§ Ù…ÙˆÙÙ‚ÛŒØª Ø§ÛŒØ¬Ø§Ø¯ Ø´Ø¯');
       closeUserModal();
@@ -1864,6 +1863,7 @@ async function clearUserAccessScope() {
 
 function initSettingsUsers(forceReload = false) {
   bindUsersToolbar();
+  if (!forceReload && usersState.loading) return;
   if (forceReload) {
     loadUsers({ resetPage: false, reloadScope: true });
     return;

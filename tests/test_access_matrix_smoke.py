@@ -91,10 +91,12 @@ def test_smoke_navigation_for_all_org_categories() -> None:
         "module_site_logs_contractor:read",
         "module_comm_items_contractor:read",
         "module_material_requests_contractor:read",
+        "module_work_instructions_contractor:read",
         "module_permit_qc_contractor:read",
         "module_site_logs_consultant:read",
         "module_comm_items_consultant:read",
         "module_material_requests_consultant:read",
+        "module_work_instructions_consultant:read",
         "module_permit_qc_consultant:read",
     ]
 
@@ -466,9 +468,9 @@ def test_navigation_api_smoke_splits_internal_settings_gears_per_hub() -> None:
             working["user"][permission] = False
 
     scenarios = [
-        ("module_settings_edms:read", {"edms": True, "contractor": False, "consultant": False}),
-        ("module_settings_contractor:read", {"edms": False, "contractor": True, "consultant": False}),
-        ("module_settings_consultant:read", {"edms": False, "contractor": False, "consultant": True}),
+        ("module_settings_edms:read", {"edms": True, "contracts": True, "contractor": False, "consultant": False}),
+        ("module_settings_contractor:read", {"edms": False, "contracts": True, "contractor": True, "consultant": False}),
+        ("module_settings_consultant:read", {"edms": False, "contracts": True, "contractor": False, "consultant": True}),
     ]
 
     try:

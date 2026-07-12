@@ -44,7 +44,7 @@ export function renderPermitModuleShellHtml(key: string): string {
         <div class="permit-qc-filter-grid">
           <select id="pqc-filter-status-${key}" class="module-crud-select"></select>
           <select id="pqc-filter-project-${key}" class="module-crud-select"><option value="">Project</option></select>
-          <select id="pqc-filter-discipline-${key}" class="module-crud-select"><option value="">Discipline</option></select>
+          <input id="pqc-filter-discipline-${key}" type="hidden" value="">
           <select id="pqc-filter-topic-category-${key}" class="module-crud-select"><option value="">رسته</option></select>
           <select id="pqc-filter-topic-${key}" class="module-crud-select"><option value="">Topic</option></select>
           <select id="pqc-filter-work-package-${key}" class="module-crud-select"><option value="">Work package</option></select>
@@ -67,7 +67,8 @@ export function renderPermitModuleShellHtml(key: string): string {
               <th style="min-width:260px;">پرمیت</th>
               <th style="min-width:210px;">محدوده</th>
               <th style="min-width:260px;">قرارداد / پکیج</th>
-              <th style="width:130px;">وضعیت</th>
+              <th style="width:180px;">وضعیت</th>
+              <th style="width:190px;">ایجادکننده</th>
               <th style="width:150px;">تاریخ‌ها</th>
               <th style="width:150px;">پیشرفت</th>
               <th style="width:78px;">عملیات</th>
@@ -77,7 +78,21 @@ export function renderPermitModuleShellHtml(key: string): string {
         </table>
       </div>
 
-      <div id="pqc-drawer-${key}" class="permit-qc-drawer" hidden>
+      <div class="permit-qc-pagination" id="pqc-pagination-${key}" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 8px;">
+        <div id="pqc-pagination-info-${key}" class="permit-qc-pagination-info">صفحه‌ای برای نمایش وجود ندارد</div>
+        <div class="permit-qc-pagination-actions" style="display:flex;align-items:center;gap:8px;">
+          <button type="button" id="pqc-page-prev-${key}" class="btn btn-secondary" data-pqc-action="page-prev" data-pqc-module="${key}">قبلی</button>
+          <select id="pqc-page-size-${key}" class="module-crud-select" data-pqc-module="${key}" style="width:96px;">
+            <option value="10">10</option>
+            <option value="25" selected>25</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+          <button type="button" id="pqc-page-next-${key}" class="btn btn-secondary" data-pqc-action="page-next" data-pqc-module="${key}">بعدی</button>
+        </div>
+      </div>
+
+      <div id="pqc-drawer-${key}" class="permit-qc-drawer" data-pqc-module="${key}" hidden>
         <div class="permit-qc-drawer-backdrop" data-pqc-action="close-drawer" data-pqc-module="${key}"></div>
         <aside class="permit-qc-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="pqc-drawer-title-${key}">
           <div class="permit-qc-drawer-header">
@@ -99,7 +114,7 @@ export function renderPermitModuleShellHtml(key: string): string {
               <input id="pqc-form-no-${key}" class="module-crud-input" placeholder="شماره پرمیت">
               <input id="pqc-form-title-${key}" class="module-crud-input" placeholder="عنوان">
               <select id="pqc-form-project-${key}" class="module-crud-select"><option value="">Project</option></select>
-              <select id="pqc-form-discipline-${key}" class="module-crud-select"><option value="">Discipline</option></select>
+              <input id="pqc-form-discipline-${key}" type="hidden" value="">
               <input id="pqc-form-date-${key}" class="module-crud-input" type="date">
               <select id="pqc-form-topic-category-${key}" class="module-crud-select"><option value="">رسته</option></select>
               <select id="pqc-form-topic-${key}" class="module-crud-select"><option value="">Topic</option></select>
@@ -110,8 +125,8 @@ export function renderPermitModuleShellHtml(key: string): string {
               <input id="pqc-form-contract-number-${key}" class="module-crud-input" placeholder="Contract number" readonly>
               <input id="pqc-form-contract-subject-${key}" class="module-crud-input" placeholder="Contract subject" readonly>
               <input id="pqc-form-contract-block-${key}" class="module-crud-input" placeholder="Contract block" readonly>
-              <input id="pqc-form-wall-${key}" class="module-crud-input" placeholder="نام دیوار">
-              <input id="pqc-form-floor-${key}" class="module-crud-input" placeholder="طبقه">
+              <select id="pqc-form-wall-${key}" class="module-crud-select"><option value="">بلوک / دیوار / محدوده</option></select>
+              <select id="pqc-form-floor-${key}" class="module-crud-select"><option value="">طبقه</option></select>
               <input id="pqc-form-elev-start-${key}" class="module-crud-input" placeholder="تراز شروع">
               <input id="pqc-form-elev-end-${key}" class="module-crud-input" placeholder="تراز پایان">
               <textarea id="pqc-form-description-${key}" class="module-crud-textarea" placeholder="شرح"></textarea>

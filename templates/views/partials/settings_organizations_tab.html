@@ -61,6 +61,7 @@
             <th>شناسه</th>
             <th>کد</th>
             <th>نام سازمان</th>
+            <th>پروژه‌ها</th>
             <th>قراردادها</th>
             <th>تاییدکننده‌ها</th>
             <th>نوع</th>
@@ -73,7 +74,7 @@
         </thead>
         <tbody id="organizationsTableBody">
           <tr>
-            <td colspan="11" class="center-text muted" style="padding: 36px;">در حال بارگذاری سازمان‌ها...</td>
+            <td colspan="12" class="center-text muted" style="padding: 36px;">در حال بارگذاری سازمان‌ها...</td>
           </tr>
         </tbody>
       </table>
@@ -137,6 +138,36 @@
           سازمان فعال است
         </label>
       </div>
+
+      <section class="organization-contracts-section organization-projects-section">
+        <div class="organization-contracts-header">
+          <div>
+            <label class="form-label-sm">پروژه‌های مرتبط</label>
+            <small class="form-help">کاربران این سازمان به صورت پیش‌فرض در محدوده همین پروژه‌ها قرار می‌گیرند.</small>
+          </div>
+        </div>
+        <div class="organization-contract-card">
+          <div class="form-group">
+            <label for="organizationProjectCodes" class="form-label-sm">پروژه‌ها</label>
+            <select id="organizationProjectCodes" class="form-input org-picker-native-select" multiple size="5" aria-hidden="true" tabindex="-1"></select>
+            <div class="org-picker" data-org-project-picker>
+              <div class="org-picker-toolbar">
+                <div class="org-picker-search">
+                  <span class="material-icons-round">search</span>
+                  <input type="search" class="form-input" data-org-picker-search="projects" placeholder="جستجوی پروژه">
+                </div>
+                <div class="org-picker-actions">
+                  <button type="button" class="btn-secondary compact" data-org-action="select-visible-organization-projects">انتخاب نمایش‌داده‌شده‌ها</button>
+                  <button type="button" class="btn-secondary compact" data-org-action="clear-organization-projects">پاک‌کردن</button>
+                </div>
+              </div>
+              <div id="organizationProjectSelected" class="org-picker-selected"></div>
+              <div id="organizationProjectChoices" class="org-picker-choices"></div>
+            </div>
+            <small class="form-help">برای کارفرما، هر پروژه فقط می‌تواند به یک سازمان کارفرما وصل باشد.</small>
+          </div>
+        </div>
+      </section>
 
       <section class="organization-contracts-section">
         <div class="organization-contracts-header">

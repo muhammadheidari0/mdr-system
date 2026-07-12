@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { createRequestSequencer, isAbortError } from "../../lib/request_sequencer";
 import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
 
 (() => {
@@ -27,9 +28,13 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         attachments: [],
         relations: { outgoing: [], incoming: [] },
         drawerTab: "info",
+        drawerMode: "view",
         editingResolutionId: null,
         debounce: 0,
     };
+    const catalogRequests = createRequestSequencer();
+    const listRequests = createRequestSequencer();
+    const detailRequests = createRequestSequencer();
 
     function root() {
         return document.getElementById("view-meeting-minutes");
@@ -163,6 +168,49 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         return key ? `module-crud-status is-${esc(key)}` : "module-crud-status";
     }
 
+    function displayValue(value, fallback = "-") {
+        const text = String(value == null ? "" : value).trim();
+        return text || fallback;
+    }
+
+    function projectLabel(row) {
+        const code = displayValue(row?.project_code, "");
+        const name = displayValue(row?.project_name, "");
+        if (code && name) return `${code} - ${name}`;
+        return code || name || "-";
+    }
+
+    function resolutionResponsible(row) {
+        return displayValue(row?.responsible_name || row?.responsible_user_name || row?.responsible_org_name);
+    }
+
+    function formatFileSize(value) {
+        let bytes = Number(value || 0);
+        if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+        const units = ["B", "KB", "MB", "GB"];
+        let index = 0;
+        while (bytes >= 1024 && index < units.length - 1) {
+            bytes /= 1024;
+            index += 1;
+        }
+        return `${bytes.toLocaleString("fa-IR", { maximumFractionDigits: index ? 1 : 0 })} ${units[index]}`;
+    }
+
+    function fileNameFromContentDisposition(disposition) {
+        const header = String(disposition || "");
+        const encoded = header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
+        if (encoded) {
+            try {
+                return decodeURIComponent(encoded.replace(/^"|"$/g, ""));
+            } catch {
+                return encoded.replace(/^"|"$/g, "");
+            }
+        }
+        return header.match(/filename\s*=\s*"([^"]+)"/i)?.[1]
+            || header.match(/filename\s*=\s*([^;]+)/i)?.[1]?.trim()
+            || "";
+    }
+
     function selectOptions(items, selected = "", placeholder = "") {
         const head = placeholder ? `<option value="">${esc(placeholder)}</option>` : "";
         return head + (items || []).map((item) => {
@@ -193,11 +241,20 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
     }
 
     async function loadCatalog() {
-        const payload = await requestJson(`${API_BASE}/meeting-minutes/catalog`);
-        state.catalog = { ...state.catalog, ...(payload || {}) };
-        populateCatalogSelects();
-        const createBtn = document.getElementById("meetingMinutesCreateBtn");
-        if (createBtn) createBtn.style.display = canCreate() ? "" : "none";
+        const request = catalogRequests.next();
+        try {
+            const payload = await requestJson(`${API_BASE}/meeting-minutes/catalog`, { signal: request.signal });
+            if (!request.isCurrent()) return;
+            state.catalog = { ...state.catalog, ...(payload || {}) };
+            populateCatalogSelects();
+            const createBtn = document.getElementById("meetingMinutesCreateBtn");
+            if (createBtn) createBtn.style.display = canCreate() ? "" : "none";
+        } catch (error) {
+            if (isAbortError(error)) return;
+            throw error;
+        } finally {
+            request.finish();
+        }
     }
 
     function buildQuery() {
@@ -249,6 +306,22 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         if (next) next.disabled = state.skip + state.limit >= state.total;
     }
 
+    function closeRowMenus() {
+        root()?.querySelectorAll(".archive-row-menu.is-open[data-meeting-minutes-row-menu]").forEach((menuEl) => {
+            menuEl.classList.remove("is-open");
+            menuEl.querySelector('[data-meeting-minutes-action="toggle-row-menu"]')?.setAttribute("aria-expanded", "false");
+        });
+    }
+
+    function toggleRowMenu(triggerEl) {
+        const menuEl = triggerEl?.closest?.("[data-meeting-minutes-row-menu]");
+        if (!menuEl) return;
+        const isOpen = menuEl.classList.contains("is-open");
+        closeRowMenus();
+        menuEl.classList.toggle("is-open", !isOpen);
+        triggerEl.setAttribute("aria-expanded", String(!isOpen));
+    }
+
     function renderRows() {
         const body = document.getElementById("meetingMinutesTableBody");
         if (!body) return;
@@ -264,10 +337,16 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         body.innerHTML = state.rows.map((row) => {
             state.rowsById[String(row.id)] = row;
             const editButton = canUpdate()
-                ? `<button type="button" class="btn-archive-icon" data-meeting-minutes-action="edit-minute" data-minute-id="${esc(row.id)}" title="ویرایش"><span class="material-icons-round">edit</span></button>`
+                ? `<button type="button" class="archive-row-menu-item" data-meeting-minutes-action="edit-minute" data-minute-id="${esc(row.id)}">
+                    <span class="material-icons-round">edit</span>
+                    <span>ویرایش</span>
+                </button>`
                 : "";
             const deleteButton = canDelete()
-                ? `<button type="button" class="btn-archive-icon" data-meeting-minutes-action="delete-minute" data-minute-id="${esc(row.id)}" title="غیرفعال‌سازی"><span class="material-icons-round">delete</span></button>`
+                ? `<button type="button" class="archive-row-menu-item text-danger" data-meeting-minutes-action="delete-minute" data-minute-id="${esc(row.id)}">
+                    <span class="material-icons-round">delete</span>
+                    <span>غیرفعال‌سازی</span>
+                </button>`
                 : "";
             const openCount = Number(row.open_resolution_count || 0);
             const overdueCount = Number(row.overdue_resolution_count || 0);
@@ -288,11 +367,19 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
                     <td>${row.has_main_file ? `<span class="material-icons-round meeting-minutes-file-icon">attach_file</span>` : formatNumber(row.attachment_count)}</td>
                     <td>
                         <div class="meeting-minutes-row-actions">
-                            <button type="button" class="btn-archive-icon" data-meeting-minutes-action="view-minute" data-minute-id="${esc(row.id)}" title="مشاهده">
-                                <span class="material-icons-round">visibility</span>
-                            </button>
-                            ${editButton}
-                            ${deleteButton}
+                            <div class="archive-row-menu meeting-minutes-row-menu" data-meeting-minutes-row-menu>
+                                <button class="btn-archive-icon archive-row-menu-trigger" type="button" title="عملیات" data-meeting-minutes-action="toggle-row-menu" aria-expanded="false">
+                                    <span class="material-icons-round" aria-hidden="true">more_horiz</span>
+                                </button>
+                                <div class="archive-row-menu-dropdown meeting-minutes-row-menu-dropdown">
+                                    <button type="button" class="archive-row-menu-item" data-meeting-minutes-action="view-minute" data-minute-id="${esc(row.id)}">
+                                        <span class="material-icons-round">visibility</span>
+                                        <span>مشاهده</span>
+                                    </button>
+                                    ${editButton}
+                                    ${deleteButton}
+                                </div>
+                            </div>
                         </div>
                     </td>
                 </tr>
@@ -301,23 +388,29 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
     }
 
     async function loadMinutes(reset = false) {
+        const request = listRequests.next();
         if (reset) state.skip = 0;
         state.loading = true;
         renderRows();
         try {
-            const payload = await requestJson(`${API_BASE}/meeting-minutes/list?${buildQuery()}`);
+            const payload = await requestJson(`${API_BASE}/meeting-minutes/list?${buildQuery()}`, { signal: request.signal });
+            if (!request.isCurrent()) return;
             state.total = Number(payload?.total || 0);
             state.rows = Array.isArray(payload?.data) ? payload.data : [];
             renderSummary(payload?.summary || {});
         } catch (error) {
+            if (isAbortError(error)) return;
             state.total = 0;
             state.rows = [];
             renderSummary({});
             showToast(error instanceof Error ? error.message : "خطا در بارگذاری صورتجلسات", "error");
         } finally {
-            state.loading = false;
-            renderRows();
-            renderPagination();
+            request.finish();
+            if (request.isCurrent()) {
+                state.loading = false;
+                renderRows();
+                renderPagination();
+            }
         }
     }
 
@@ -332,12 +425,14 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
             "meetingMinutesDateFrom",
             "meetingMinutesDateTo",
             "meetingMinutesHasAttachments",
-            "meetingMinutesSortBy",
-            "meetingMinutesSortDir",
         ].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.value = "";
         });
+        const sortBy = document.getElementById("meetingMinutesSortBy");
+        if (sortBy) sortBy.value = "meeting_date";
+        const sortDir = document.getElementById("meetingMinutesSortDir");
+        if (sortDir) sortDir.value = "desc";
         ["meetingMinutesOpenResolutionsOnly", "meetingMinutesOverdueOnly"].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.checked = false;
@@ -345,23 +440,33 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
     }
 
     async function loadDetail(minuteId) {
+        const request = detailRequests.next();
         if (!minuteId) {
             state.resolutions = [];
             state.attachments = [];
             state.relations = { outgoing: [], incoming: [] };
+            request.finish();
             return;
         }
-        const [resolutionsPayload, attachmentsPayload, relationsPayload] = await Promise.all([
-            requestJson(`${API_BASE}/meeting-minutes/${minuteId}/resolutions`),
-            requestJson(`${API_BASE}/meeting-minutes/${minuteId}/attachments`),
-            requestJson(`${API_BASE}/meeting-minutes/${minuteId}/relations`).catch(() => ({ outgoing: [], incoming: [] })),
-        ]);
-        state.resolutions = Array.isArray(resolutionsPayload?.data) ? resolutionsPayload.data : [];
-        state.attachments = Array.isArray(attachmentsPayload?.data) ? attachmentsPayload.data : [];
-        state.relations = {
-            outgoing: Array.isArray(relationsPayload?.outgoing) ? relationsPayload.outgoing : [],
-            incoming: Array.isArray(relationsPayload?.incoming) ? relationsPayload.incoming : [],
-        };
+        try {
+            const [resolutionsPayload, attachmentsPayload, relationsPayload] = await Promise.all([
+                requestJson(`${API_BASE}/meeting-minutes/${minuteId}/resolutions`, { signal: request.signal }),
+                requestJson(`${API_BASE}/meeting-minutes/${minuteId}/attachments`, { signal: request.signal }),
+                requestJson(`${API_BASE}/meeting-minutes/${minuteId}/relations`, { signal: request.signal }).catch(() => ({ outgoing: [], incoming: [] })),
+            ]);
+            if (!request.isCurrent()) return;
+            state.resolutions = Array.isArray(resolutionsPayload?.data) ? resolutionsPayload.data : [];
+            state.attachments = Array.isArray(attachmentsPayload?.data) ? attachmentsPayload.data : [];
+            state.relations = {
+                outgoing: Array.isArray(relationsPayload?.outgoing) ? relationsPayload.outgoing : [],
+                incoming: Array.isArray(relationsPayload?.incoming) ? relationsPayload.incoming : [],
+            };
+        } catch (error) {
+            if (isAbortError(error)) return;
+            throw error;
+        } finally {
+            request.finish();
+        }
     }
 
     function minutePayload() {
@@ -496,6 +601,206 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         `;
     }
 
+    function renderReadonlyMetric(icon, label, value, extraClass = "") {
+        return `
+            <div class="meeting-minutes-detail-stat ${esc(extraClass)}">
+                <span class="material-icons-round">${esc(icon)}</span>
+                <strong>${esc(value)}</strong>
+                <small>${esc(label)}</small>
+            </div>
+        `;
+    }
+
+    function renderReadonlyField(icon, label, value) {
+        return `
+            <div class="meeting-minutes-detail-field">
+                <span class="material-icons-round">${esc(icon)}</span>
+                <div>
+                    <small>${esc(label)}</small>
+                    <strong>${esc(displayValue(value))}</strong>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderReadonlyTextBlock(icon, label, value, wide = false) {
+        const text = displayValue(value, "ثبت نشده است.");
+        return `
+            <article class="meeting-minutes-text-block${wide ? " is-wide" : ""}${text === "ثبت نشده است." ? " is-empty" : ""}">
+                <div>
+                    <span class="material-icons-round">${esc(icon)}</span>
+                    <strong>${esc(label)}</strong>
+                </div>
+                <p>${esc(text)}</p>
+            </article>
+        `;
+    }
+
+    function renderReadonlyEmpty(icon, title, text) {
+        return `
+            <div class="meeting-minutes-readonly-empty">
+                <span class="material-icons-round">${esc(icon)}</span>
+                <strong>${esc(title)}</strong>
+                <p>${esc(text)}</p>
+            </div>
+        `;
+    }
+
+    function renderMinuteReadonly(row) {
+        const title = displayValue(row?.title, "بدون عنوان");
+        const meetingNo = displayValue(row?.meeting_no);
+        const project = projectLabel(row);
+        const editAction = canUpdate() && row?.id
+            ? `<button type="button" class="btn-archive-icon" data-meeting-minutes-action="switch-to-edit"><span class="material-icons-round">edit</span>ویرایش</button>`
+            : "";
+        const printAction = row?.id
+            ? `<button type="button" class="btn-archive-primary" data-meeting-minutes-action="print-preview"><span class="material-icons-round">print</span>چاپ</button>`
+            : "";
+        return `
+            <section class="meeting-minutes-section meeting-minutes-readonly" data-meeting-minutes-readonly-detail>
+                <div class="meeting-minutes-readonly-hero">
+                    <div class="meeting-minutes-readonly-heading">
+                        <span class="meeting-minutes-readonly-kicker">
+                            <span class="material-icons-round">visibility</span>
+                            نمای مشاهده
+                        </span>
+                        <h4>${esc(title)}</h4>
+                        <div class="meeting-minutes-readonly-tags">
+                            <span class="meeting-minutes-code-pill">${esc(meetingNo)}</span>
+                            <span class="${statusClass(row?.status)}">${esc(displayValue(row?.status))}</span>
+                            <span>${esc(project)}</span>
+                        </div>
+                    </div>
+                    <div class="meeting-minutes-readonly-actions">
+                        ${editAction}
+                        ${printAction}
+                    </div>
+                </div>
+                <div class="meeting-minutes-detail-stats">
+                    ${renderReadonlyMetric("checklist", "کل مصوبات", formatNumber(row?.resolution_count || 0))}
+                    ${renderReadonlyMetric("pending_actions", "مصوبات باز", formatNumber(row?.open_resolution_count || 0), "is-open")}
+                    ${renderReadonlyMetric("notification_important", "سررسید گذشته", formatNumber(row?.overdue_resolution_count || 0), Number(row?.overdue_resolution_count || 0) > 0 ? "is-overdue" : "")}
+                    ${renderReadonlyMetric("attach_file", "پیوست‌ها", formatNumber(row?.attachment_count || 0), row?.has_main_file ? "is-attached" : "")}
+                </div>
+                <div class="meeting-minutes-detail-grid">
+                    ${renderReadonlyField("tag", "شماره صورتجلسه", meetingNo)}
+                    ${renderReadonlyField("business", "پروژه", project)}
+                    ${renderReadonlyField("category", "نوع جلسه", row?.meeting_type)}
+                    ${renderReadonlyField("event", "تاریخ جلسه", formatDate(row?.meeting_date))}
+                    ${renderReadonlyField("place", "محل جلسه", row?.location)}
+                    ${renderReadonlyField("person", "رئیس جلسه", row?.chairperson)}
+                    ${renderReadonlyField("edit_note", "دبیر جلسه", row?.secretary)}
+                    ${renderReadonlyField("account_circle", "ایجادکننده", row?.created_by_name)}
+                    ${renderReadonlyField("update", "آخرین بروزرسانی", formatDate(row?.updated_at))}
+                </div>
+                <div class="meeting-minutes-text-blocks">
+                    ${renderReadonlyTextBlock("groups", "شرکت‌کنندگان", row?.participants, true)}
+                    ${renderReadonlyTextBlock("summarize", "خلاصه جلسه", row?.summary, true)}
+                    ${renderReadonlyTextBlock("sticky_note_2", "یادداشت", row?.notes, true)}
+                </div>
+            </section>
+        `;
+    }
+
+    function renderReadonlyResolutions() {
+        const cards = state.resolutions.length
+            ? state.resolutions.map((row, index) => {
+                const overdue = Boolean(row.is_overdue);
+                const resolutionNo = displayValue(row.resolution_no, `#${formatNumber(index + 1)}`);
+                return `
+                    <article class="meeting-minutes-resolution-card${overdue ? " is-overdue" : ""}">
+                        <div class="meeting-minutes-readonly-card-header">
+                            <div>
+                                <span class="meeting-minutes-number">${esc(resolutionNo)}</span>
+                                <p>${esc(displayValue(row.description))}</p>
+                            </div>
+                            <div class="meeting-minutes-readonly-badges">
+                                <span class="${statusClass(row.status)}">${esc(displayValue(row.status))}</span>
+                                <span class="meeting-minutes-priority-pill">${esc(displayValue(row.priority))}</span>
+                            </div>
+                        </div>
+                        <div class="meeting-minutes-readonly-meta-grid">
+                            <span><b>مسئول</b><em>${esc(resolutionResponsible(row))}</em></span>
+                            <span><b>سررسید</b><em>${esc(formatDate(row.due_date))}</em></span>
+                            <span><b>پیوست</b><em>${formatNumber(row.attachment_count || 0)}</em></span>
+                            <span><b>وضعیت زمانی</b><em>${overdue ? "سررسید گذشته" : "عادی"}</em></span>
+                        </div>
+                    </article>
+                `;
+            }).join("")
+            : renderReadonlyEmpty("checklist", "مصوبه‌ای ثبت نشده است.", "بعد از ثبت مصوبات، فهرست پیگیری‌ها در همین بخش نمایش داده می‌شود.");
+        return `
+            <section class="meeting-minutes-section">
+                <div class="meeting-minutes-section-title">
+                    <span class="material-icons-round">checklist</span>
+                    مصوبات
+                </div>
+                <div class="meeting-minutes-readonly-list">${cards}</div>
+            </section>
+        `;
+    }
+
+    function renderReadonlyAttachments() {
+        const cards = state.attachments.length
+            ? state.attachments.map((row) => {
+                const relatedResolution = state.resolutions.find((item) => String(item.id) === String(row.resolution_id)) || {};
+                const resolutionLabel = row.resolution_id
+                    ? displayValue(relatedResolution.resolution_no || relatedResolution.description || row.resolution_id)
+                    : "عمومی";
+                return `
+                    <article class="meeting-minutes-attachment-card">
+                        <span class="meeting-minutes-card-icon material-icons-round">${row.file_kind === "main" ? "description" : "attach_file"}</span>
+                        <div class="meeting-minutes-card-main">
+                            <strong class="meeting-minutes-number">${esc(displayValue(row.file_name))}</strong>
+                            <span>${esc(row.file_kind === "main" ? "فایل اصلی" : "پیوست")} | ${esc(resolutionLabel)} | ${esc(formatFileSize(row.size_bytes))}</span>
+                        </div>
+                        <button type="button" class="btn-archive-icon" data-meeting-minutes-action="download-attachment" data-attachment-id="${esc(row.id)}" title="دانلود">
+                            <span class="material-icons-round">download</span>
+                        </button>
+                    </article>
+                `;
+            }).join("")
+            : renderReadonlyEmpty("attach_file", "پیوستی ثبت نشده است.", "فایل اصلی و پیوست‌های جلسه بعد از بارگذاری در اینجا قابل دانلود هستند.");
+        return `
+            <section class="meeting-minutes-section">
+                <div class="meeting-minutes-section-title">
+                    <span class="material-icons-round">attach_file</span>
+                    پیوست‌ها
+                </div>
+                <div class="meeting-minutes-readonly-list">${cards}</div>
+            </section>
+        `;
+    }
+
+    function renderReadonlyRelations() {
+        const outgoing = Array.isArray(state.relations?.outgoing) ? state.relations.outgoing : [];
+        const incoming = Array.isArray(state.relations?.incoming) ? state.relations.incoming : [];
+        const relationCard = (row, incomingRow = false) => `
+            <article class="meeting-minutes-relation-card">
+                <span class="meeting-minutes-card-icon material-icons-round">${incomingRow ? "call_received" : "call_made"}</span>
+                <div class="meeting-minutes-card-main">
+                    <strong>${esc(displayValue(row.target_title || row.target_code || row.target_label))}</strong>
+                    <span class="meeting-minutes-number">${esc(displayValue(row.target_code))}</span>
+                    <small>${esc(displayValue(row.target_label || row.target_entity_type))} | ${esc(displayValue(row.relation_type))}</small>
+                </div>
+                <span class="meeting-minutes-direction-pill ${incomingRow ? "is-incoming" : "is-outgoing"}">
+                    ${incomingRow ? "ورودی" : "خروجی"}
+                </span>
+            </article>
+        `;
+        const cards = [...outgoing.map((row) => relationCard(row, false)), ...incoming.map((row) => relationCard(row, true))].join("")
+            || renderReadonlyEmpty("hub", "ارتباطی ثبت نشده است.", "ارتباط این صورتجلسه با مدارک یا مکاتبات دیگر در این بخش نمایش داده می‌شود.");
+        return `
+            <section class="meeting-minutes-section">
+                <div class="meeting-minutes-section-title">
+                    <span class="material-icons-round">hub</span>
+                    ارتباطات
+                </div>
+                <div class="meeting-minutes-readonly-list">${cards}</div>
+            </section>
+        `;
+    }
+
     function renderResolutionForm(readonly) {
         if (readonly || !state.selectedMinute?.id) return "";
         const editing = state.resolutions.find((item) => String(item.id) === String(state.editingResolutionId)) || {};
@@ -540,7 +845,9 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
             ? state.resolutions.map((row) => `
                 <tr>
                     <td>${esc(row.resolution_no || "-")}</td>
-                    <td class="meeting-minutes-resolution-desc">${esc(row.description || "-")}</td>
+                    <td class="meeting-minutes-resolution-desc" title="${esc(row.description || "-")}">
+                        <span>${esc(row.description || "-")}</span>
+                    </td>
                     <td>${esc(row.responsible_name || row.responsible_user_name || row.responsible_org_name || "-")}</td>
                     <td>${esc(formatDate(row.due_date))}</td>
                     <td><span class="${statusClass(row.status)}">${esc(row.status || "-")}</span></td>
@@ -648,8 +955,9 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
 
     function renderDrawerTabs() {
         const active = String(state.drawerTab || "info");
+        const infoLabel = state.drawerMode === "view" ? "نمای کلی" : "اطلاعات جلسه";
         const tabs = [
-            ["info", "اطلاعات جلسه", "event_note"],
+            ["info", infoLabel, "event_note"],
             ["resolutions", "مصوبات", "checklist"],
             ["relations", "ارتباطات", "hub"],
             ["attachments", "پیوست‌ها", "attach_file"],
@@ -798,22 +1106,40 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         if (!drawer || !body) return;
         const row = state.selectedMinute || {};
         const isExisting = Boolean(row.id);
-        const readonly = isExisting ? !canUpdate() : !canCreate();
+        if (!isExisting) state.drawerMode = "edit";
+        const viewMode = isExisting && state.drawerMode === "view";
+        const readonly = viewMode || (isExisting ? !canUpdate() : !canCreate());
+        drawer.classList.toggle("is-readonly", viewMode);
+        drawer.classList.toggle("is-editing", !viewMode);
         if (!["info", "resolutions", "relations", "attachments", "print"].includes(String(state.drawerTab || ""))) {
             state.drawerTab = "info";
         }
-        if (title) title.textContent = isExisting ? `صورتجلسه ${row.meeting_no || ""}`.trim() : "صورتجلسه جدید";
-        if (meta) meta.textContent = isExisting ? `${row.project_code || "-"} | ${row.status || "-"}` : "ثبت اولیه اطلاعات جلسه";
+        if (title) {
+            title.textContent = isExisting
+                ? `${viewMode ? "مشاهده" : "ویرایش"} صورتجلسه ${row.meeting_no || ""}`.trim()
+                : "صورتجلسه جدید";
+        }
+        if (meta) meta.textContent = isExisting ? `${projectLabel(row)} | ${row.status || "-"}` : "ثبت اولیه اطلاعات جلسه";
         const activeTab = String(state.drawerTab || "info");
-        const content = activeTab === "resolutions"
-            ? renderResolutions(!canUpdate())
-            : activeTab === "relations"
-                ? renderRelations(!canUpdate())
-                : activeTab === "attachments"
-                    ? renderAttachments(!canAttach())
-                    : activeTab === "print"
-                        ? renderPrintPanel()
-                        : renderMinuteForm(row, readonly);
+        const content = viewMode
+            ? activeTab === "resolutions"
+                ? renderReadonlyResolutions()
+                : activeTab === "relations"
+                    ? renderReadonlyRelations()
+                    : activeTab === "attachments"
+                        ? renderReadonlyAttachments()
+                        : activeTab === "print"
+                            ? renderPrintPanel()
+                            : renderMinuteReadonly(row)
+            : activeTab === "resolutions"
+                ? renderResolutions(!canUpdate())
+                : activeTab === "relations"
+                    ? renderRelations(!canUpdate())
+                    : activeTab === "attachments"
+                        ? renderAttachments(!canAttach())
+                        : activeTab === "print"
+                            ? renderPrintPanel()
+                            : renderMinuteForm(row, readonly);
         body.innerHTML = `
             ${renderDrawerTabs()}
             ${content}
@@ -823,6 +1149,8 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
 
     async function openDrawer(row = null, mode = "view") {
         state.selectedMinute = row ? { ...row } : {};
+        state.drawerMode = row?.id && mode !== "edit" ? "view" : "edit";
+        if (state.drawerMode === "edit" && row?.id && !canUpdate()) state.drawerMode = "view";
         state.drawerTab = "info";
         state.editingResolutionId = null;
         if (row?.id) {
@@ -850,6 +1178,7 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         state.resolutions = [];
         state.attachments = [];
         state.relations = { outgoing: [], incoming: [] };
+        state.drawerMode = "view";
         state.editingResolutionId = null;
     }
 
@@ -936,8 +1265,7 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
         if (!res.ok) throw new Error("خطا در دانلود پیوست");
         const blob = await res.blob();
         const disposition = res.headers.get("content-disposition") || "";
-        const match = disposition.match(/filename="([^"]+)"/i);
-        const filename = match?.[1] || `meeting-attachment-${attachmentId}`;
+        const filename = fileNameFromContentDisposition(disposition) || `meeting-attachment-${attachmentId}`;
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -1022,6 +1350,7 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
             const attachmentId = actionEl.getAttribute("data-attachment-id") || "";
             const relationId = actionEl.getAttribute("data-relation-id") || "";
             const row = state.rowsById[String(minuteId)];
+            if (action && action !== "toggle-row-menu") closeRowMenus();
 
             try {
                 if (action === "refresh") {
@@ -1034,6 +1363,9 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
                 } else if (action === "new-minute") {
                     event.preventDefault();
                     void openDrawer(null, "edit");
+                } else if (action === "toggle-row-menu") {
+                    event.preventDefault();
+                    toggleRowMenu(actionEl);
                 } else if (action === "drawer-tab") {
                     event.preventDefault();
                     state.drawerTab = actionEl.getAttribute("data-tab") || "info";
@@ -1041,6 +1373,13 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
                 } else if (action === "refresh-next-number") {
                     event.preventDefault();
                     void refreshNextMeetingNumber();
+                } else if (action === "switch-to-edit") {
+                    event.preventDefault();
+                    if (!canUpdate()) return;
+                    state.drawerMode = "edit";
+                    state.drawerTab = "info";
+                    state.editingResolutionId = null;
+                    renderDrawer();
                 } else if ((action === "view-minute" || action === "edit-minute") && row) {
                     event.preventDefault();
                     void openDrawer(row, action === "edit-minute" ? "edit" : "view");
@@ -1128,7 +1467,13 @@ import { initShamsiDateInputs } from "../../lib/shamsi_date_input";
             }
         });
         document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape") closeDrawer();
+            if (event.key === "Escape") {
+                closeRowMenus();
+                closeDrawer();
+            }
+        });
+        document.addEventListener("click", (event) => {
+            if (!event.target?.closest?.("[data-meeting-minutes-row-menu]")) closeRowMenus();
         });
         state.bound = true;
     }

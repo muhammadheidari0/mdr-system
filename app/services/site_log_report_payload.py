@@ -50,10 +50,11 @@ def build_site_log_table_payload(
     sort_dir: str = "desc",
     report_section: str = "general",
     include_all_rows: bool = False,
-    catalog_labels: dict[str, dict[str, str]] | None = None,
+    catalog_labels: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     section = _normalize_report_section_or_400(report_section)
-    if bi_access and bi_access.allowed_report_sections and section not in bi_access.allowed_report_sections:
+    allowed_section_keys = {section, f"site_{section}"}
+    if bi_access and bi_access.allowed_report_sections and not (allowed_section_keys & set(bi_access.allowed_report_sections)):
         raise HTTPException(status_code=403, detail="Power BI token is not allowed for this report section.")
     rows: list[dict[str, Any]] = []
     for row in site_log_report_query(
@@ -69,6 +70,7 @@ def build_site_log_table_payload(
         log_date_from=log_date_from,
         log_date_to=log_date_to,
         search=search,
+        report_section=section,
     ).all():
         rows.extend(site_log_report_section_rows(row, section, catalog_labels))
     sorted_rows = sort_site_log_report_rows(rows, sort_by, sort_dir, section)

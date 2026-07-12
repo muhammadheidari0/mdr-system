@@ -60,8 +60,9 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
             <th rowspan="2">کد نقش</th>
             <th rowspan="2">عنوان نقش</th>
             <th rowspan="2">واحد / بخش کاری</th>
-            <th rowspan="2">محل</th>
+            <th rowspan="2">بلوک</th>
             <th rowspan="2">طبقه</th>
+            <th rowspan="2">محل</th>
             <th colspan="2">اعلامی پیمانکار</th>
             <th colspan="2">تایید مشاور</th>
             <th rowspan="2">فایل‌ها</th>
@@ -83,8 +84,9 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
                   <td class="sl-report-code-cell">${esc(textValue(row.role_code))}</td>
                   <td>${esc(textValue(row.role_label))}</td>
                   <td>${esc(textValue(row.work_section_label))}</td>
-                  <td>${esc(textValue(row.work_location))}</td>
+                  <td>${esc(textValue(row.work_block))}</td>
                   <td>${esc(textValue(row.work_floor))}</td>
+                  <td>${esc(textValue(row.work_location))}</td>
                   <td>${esc(formatNumber(toNumber(row.claimed_count), 0))}</td>
                   <td>${esc(formatNumber(toNumber(row.claimed_hours), 1))}</td>
                   <td>${esc(formatNumber(toNumber(row.verified_count), 0))}</td>
@@ -114,8 +116,9 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
             <th rowspan="2">#</th>
             <th rowspan="2">کد تجهیز</th>
             <th rowspan="2">عنوان تجهیز</th>
-            <th rowspan="2">محل کارکرد</th>
+            <th rowspan="2">بلوک کارکرد</th>
             <th rowspan="2">طبقه کارکرد</th>
+            <th rowspan="2">محل کارکرد</th>
             <th colspan="3">اعلامی پیمانکار</th>
             <th colspan="3">تایید مشاور</th>
             <th rowspan="2">فایل‌ها</th>
@@ -138,8 +141,9 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
                   <td>${index + 1}</td>
                   <td class="sl-report-code-cell">${esc(textValue(row.equipment_code))}</td>
                   <td>${esc(textValue(row.equipment_label))}</td>
-                  <td>${esc(textValue(row.work_location))}</td>
+                  <td>${esc(textValue(row.work_block))}</td>
                   <td>${esc(textValue(row.work_floor))}</td>
+                  <td>${esc(textValue(row.work_location))}</td>
                   <td>${esc(formatNumber(toNumber(row.claimed_count), 0))}</td>
                   <td>${esc(textValue(row.claimed_status))}</td>
                   <td>${esc(formatNumber(toNumber(row.claimed_hours), 1))}</td>
@@ -169,11 +173,11 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
         <thead>
           <tr>
             <th>ردیف</th>
+            <th>بلوک</th>
+            <th>طبقه</th>
             <th>کد</th>
             <th>عنوان فعالیت</th>
             <th>مرحله PMS</th>
-            <th>محل</th>
-            <th>طبقه</th>
             <th>واحد</th>
             <th>نفرات</th>
             <th>امروز</th>
@@ -190,11 +194,11 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
               return `
                 <tr>
                   <td>${index + 1}</td>
+                  <td>${esc(textValue(row.block))}</td>
+                  <td>${esc(textValue(row.floor))}</td>
                   <td class="sl-report-code-cell">${esc(textValue(row.activity_code))}</td>
                   <td>${esc(textValue(row.activity_title))}</td>
                   <td>${esc([textValue(row.pms_step_title), row.pms_step_weight_pct ? formatNumber(toNumber(row.pms_step_weight_pct), 0, "%") : ""].filter(Boolean).join(" - ") || "-")}</td>
-                  <td>${esc(textValue(row.location))}</td>
-                  <td>${esc(textValue(row.floor))}</td>
                   <td>${esc(textValue(row.unit))}</td>
                   <td>${esc(formatNumber(toNumber(row.personnel_count), 0))}</td>
                   <td>${esc(formatNumber(toNumber(row.today_quantity), 2))}</td>
@@ -216,7 +220,7 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
 
   function renderMaterialDetail(rows: DetailRow[]): string {
     if (!rows.length) {
-      return renderSectionCard("مصالح", "ورودی، مصرف و مقدار تجمیعی مصالح در این گزارش.", renderEmptySection("برای این گزارش ردیف مصالح ثبت نشده است."), 0);
+      return renderSectionCard("مصالح", "مصرف و مقدار تجمیعی مصالح در این گزارش.", renderEmptySection("برای این گزارش ردیف مصالح ثبت نشده است."), 0);
     }
     const body = `
     <div class="sl-report-table-wrap">
@@ -226,10 +230,10 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
             <th>ردیف</th>
             <th>کد</th>
             <th>عنوان</th>
-            <th>محل مصرف</th>
+            <th>بلوک مصرف</th>
             <th>طبقه مصرف</th>
+            <th>محل مصرف</th>
             <th>واحد</th>
-            <th>ورودی</th>
             <th>مصرف</th>
             <th>تجمیعی</th>
             <th>فایل‌ها</th>
@@ -244,10 +248,10 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
                   <td>${index + 1}</td>
                   <td class="sl-report-code-cell">${esc(textValue(row.material_code))}</td>
                   <td>${esc(textValue(row.title))}</td>
-                  <td>${esc(textValue(row.consumption_location))}</td>
+                  <td>${esc(textValue(row.consumption_block))}</td>
                   <td>${esc(textValue(row.consumption_floor))}</td>
+                  <td>${esc(textValue(row.consumption_location))}</td>
                   <td>${esc(textValue(row.unit))}</td>
-                  <td>${esc(formatNumber(toNumber(row.incoming_quantity), 2))}</td>
                   <td>${esc(formatNumber(toNumber(row.consumed_quantity), 2))}</td>
                   <td>${esc(formatNumber(toNumber(row.cumulative_quantity), 2))}</td>
                   <td>${rowAttachmentFilesDetailHtml(row)}</td>
@@ -260,7 +264,7 @@ export function createSiteLogReportDetailSections(deps: SiteLogReportDetailSecti
       </table>
     </div>
   `;
-    return renderSectionCard("مصالح", "ورودی، مصرف و مقدار تجمیعی مصالح در این گزارش.", body, rows.length);
+    return renderSectionCard("مصالح", "مصرف و مقدار تجمیعی مصالح در این گزارش.", body, rows.length);
   }
 
   function renderIssueDetail(rows: DetailRow[]): string {

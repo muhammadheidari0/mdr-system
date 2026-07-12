@@ -219,6 +219,8 @@ export async function handleSaveStationSettings(input: {
   stationKey: string;
   stationLabel: string;
   isRequired: boolean;
+  isHoldPoint?: boolean;
+  holdPointNote?: string;
   isActive: boolean;
   sortOrder: number;
   notify: (message: string, tone?: string) => void;
@@ -235,6 +237,8 @@ export async function handleSaveStationSettings(input: {
     stationKey: input.stationKey,
     stationLabel: input.stationLabel,
     isRequired: input.isRequired,
+    isHoldPoint: Boolean(input.isHoldPoint),
+    holdPointNote: input.holdPointNote,
     isActive: input.isActive,
     sortOrder: input.sortOrder,
   });

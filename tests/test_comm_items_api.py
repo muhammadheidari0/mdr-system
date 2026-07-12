@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from tests.auth_helpers import get_auth_headers
+from tests.site_logs_helpers import create_scoped_user_and_login
 
 
 client = TestClient(app)
@@ -14,6 +16,21 @@ client = TestClient(app)
 
 def _admin_headers() -> dict[str, str]:
     return get_auth_headers(client)
+
+
+def _get_permission_matrix(headers: dict[str, str], category: str) -> dict:
+    res = client.get(f"/api/v1/settings/permissions/matrix?category={category}", headers=headers)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _save_permission_matrix(headers: dict[str, str], category: str, matrix: dict) -> None:
+    res = client.post(
+        f"/api/v1/settings/permissions/matrix?category={category}",
+        json={"matrix": matrix},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
 
 
 def _ensure_context(headers: dict[str, str]) -> tuple[str, str, int]:
@@ -103,6 +120,106 @@ def test_comm_items_catalog_allows_rfi_in_consultant_defects() -> None:
     assert set(defects_rule.get("item_types", [])) == {"RFI", "NCR"}
 
 
+def test_comm_items_catalog_filters_projects_by_user_scope() -> None:
+    headers = _admin_headers()
+    project_code, discipline_code, _recipient_org_id = _ensure_context(headers)
+    blocked_project = f"CIB{uuid4().hex[:5].upper()}"
+    upsert = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": blocked_project, "name_e": f"Blocked {blocked_project}", "is_active": True},
+        headers=headers,
+    )
+    assert upsert.status_code == 200, upsert.text
+
+    matrix_payload = _get_permission_matrix(headers, "contractor")
+    original_matrix = deepcopy(matrix_payload.get("matrix") or {})
+    modified_matrix = deepcopy(original_matrix)
+    modified_matrix.setdefault("user", {})
+    modified_matrix["user"]["hub_contractor:read"] = True
+    modified_matrix["user"]["module_comm_items_contractor:read"] = True
+    modified_matrix["user"]["comm_items:read"] = True
+    _save_permission_matrix(headers, "contractor", modified_matrix)
+
+    try:
+        scoped_user = create_scoped_user_and_login(
+            client,
+            headers,
+            org_type="contractor",
+            project_code=project_code,
+            discipline_code=discipline_code,
+            email_prefix=f"ci_scope_{uuid4().hex[:6]}",
+            role="user",
+            organization_role="user",
+        )
+        res = client.get("/api/v1/comm-items/catalog", headers=scoped_user["headers"])  # type: ignore[arg-type]
+        assert res.status_code == 200, res.text
+        visible_projects = {
+            str(row.get("code") or row.get("project_code") or "").strip().upper()
+            for row in res.json().get("projects", [])
+        }
+        assert project_code in visible_projects
+        assert blocked_project not in visible_projects
+    finally:
+        _save_permission_matrix(headers, "contractor", original_matrix)
+
+
+def test_comm_item_serializes_project_employer_organization() -> None:
+    headers = _admin_headers()
+    _project_code, discipline_code, _recipient_org_id = _ensure_context(headers)
+    project_code = f"TCIEMP{uuid4().hex[:4].upper()}"
+    employer_code = f"CIEMP{uuid4().hex[:5].upper()}"
+    employer_id = 0
+
+    project_res = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": project_code, "project_name": f"Project {project_code}", "is_active": True},
+        headers=headers,
+    )
+    assert project_res.status_code == 200, project_res.text
+
+    try:
+        employer_res = client.post(
+            "/api/v1/settings/organizations/upsert",
+            json={
+                "code": employer_code,
+                "name": f"Employer {employer_code}",
+                "org_type": "employer",
+                "is_active": True,
+                "project_codes": [project_code],
+            },
+            headers=headers,
+        )
+        assert employer_res.status_code == 200, employer_res.text
+        employer_item = employer_res.json().get("item") or {}
+        employer_id = int(employer_item.get("id") or 0)
+
+        create_res = client.post(
+            "/api/v1/comm-items/create",
+            json={
+                "item_type": "RFI",
+                "project_code": project_code,
+                "discipline_code": discipline_code,
+                "title": f"RFI employer {uuid4().hex[:6]}",
+                "status_code": "DRAFT",
+                "priority": "NORMAL",
+                "rfi": {"question_text": "Please confirm employer serialization for print."},
+            },
+            headers=headers,
+        )
+        assert create_res.status_code == 200, create_res.text
+        data = create_res.json().get("data") or {}
+        assert data.get("employer_org_id") == employer_id
+        assert data.get("employer_org_name") == employer_item.get("name")
+    finally:
+        if employer_id > 0:
+            cleanup_res = client.post(
+                "/api/v1/settings/organizations/delete",
+                json={"id": employer_id, "hard_delete": True},
+                headers=headers,
+            )
+            assert cleanup_res.status_code == 200, cleanup_res.text
+
+
 def test_comm_items_crud_relation_and_attachment_flow() -> None:
     headers = _admin_headers()
     project_code, discipline_code, recipient_org_id = _ensure_context(headers)
@@ -113,6 +230,8 @@ def test_comm_items_crud_relation_and_attachment_flow() -> None:
         "project_code": project_code,
         "discipline_code": discipline_code,
         "title": f"RFI smoke {uuid4().hex[:6]}",
+        "requester_name": "Manual Requester",
+        "requester_phone": "+98-21-12345678",
         "status_code": "DRAFT",
         "priority": "NORMAL",
         "response_due_date": due,
@@ -129,6 +248,8 @@ def test_comm_items_crud_relation_and_attachment_flow() -> None:
     assert create_body.get("ok") is True
     item_id = int(create_body.get("data", {}).get("id") or 0)
     assert item_id > 0
+    assert create_body.get("data", {}).get("requester_name") == "Manual Requester"
+    assert create_body.get("data", {}).get("requester_phone") == "+98-21-12345678"
 
     list_res = client.get(
         "/api/v1/comm-items/list?module_key=contractor&tab_key=requests&skip=0&limit=50",
@@ -142,13 +263,20 @@ def test_comm_items_crud_relation_and_attachment_flow() -> None:
 
     update_res = client.put(
         f"/api/v1/comm-items/{item_id}",
-        json={"priority": "HIGH", "impact_note": "Potential sequence impact"},
+        json={
+            "priority": "HIGH",
+            "impact_note": "Potential sequence impact",
+            "requester_name": "Updated Requester",
+            "requester_phone": "09120000000",
+        },
         headers=headers,
     )
     assert update_res.status_code == 200, update_res.text
     update_body = update_res.json()
     assert update_body.get("ok") is True
     assert update_body.get("data", {}).get("priority") == "HIGH"
+    assert update_body.get("data", {}).get("requester_name") == "Updated Requester"
+    assert update_body.get("data", {}).get("requester_phone") == "09120000000"
 
     comment_res = client.post(
         f"/api/v1/comm-items/{item_id}/comments",
@@ -184,6 +312,17 @@ def test_comm_items_crud_relation_and_attachment_flow() -> None:
     grouped = attachments_body.get("grouped", {})
     assert isinstance(grouped, dict)
     assert "REFERENCE" in grouped
+    item_after_attachment = client.get(f"/api/v1/comm-items/{item_id}", headers=headers)
+    assert item_after_attachment.status_code == 200, item_after_attachment.text
+    assert item_after_attachment.json().get("data", {}).get("attachment_count") == 1
+
+    download_res = client.get(
+        f"/api/v1/comm-items/attachments/{attachment_id}/download",
+        headers=headers,
+    )
+    assert download_res.status_code == 200, download_res.text
+    assert b"smoke attachment" in download_res.content
+    assert "note.txt" in (download_res.headers.get("content-disposition") or "")
 
     delete_attachment = client.delete(
         f"/api/v1/comm-items/{item_id}/attachments?attachment_id={attachment_id}",

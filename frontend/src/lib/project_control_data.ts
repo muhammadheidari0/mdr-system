@@ -52,6 +52,36 @@ export async function listMeasurements(
   return asRecord(await requestJson(`/api/v1/project-control/activity-measurements${toQuery(params)}`, undefined, deps));
 }
 
+export async function listPaymentWorkReport(
+  params: Record<string, unknown>,
+  deps: ProjectControlHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson(`/api/v1/project-control/payment-work-report${toQuery(params)}`, undefined, deps));
+}
+
+export async function listPaymentWorkActivities(
+  params: Record<string, unknown>,
+  deps: ProjectControlHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson(`/api/v1/project-control/payment-work-activities${toQuery(params)}`, undefined, deps));
+}
+
+export async function getPaymentWorkActivitiesSummary(
+  params: Record<string, unknown>,
+  deps: ProjectControlHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(await requestJson(`/api/v1/project-control/payment-work-activities/summary${toQuery(params)}`, undefined, deps));
+}
+
+export async function getPaymentWorkActivityBoq(
+  rowId: number,
+  deps: ProjectControlHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(
+    await requestJson(`/api/v1/project-control/payment-work-activities/${Number(rowId || 0)}/boq`, undefined, deps)
+  );
+}
+
 export async function patchMeasurement(
   rowId: number,
   payload: Record<string, unknown>,
@@ -106,6 +136,25 @@ export async function patchActivityQcFeedback(
   );
 }
 
+export async function patchPaymentWorkBoqMeasurement(
+  rowId: number,
+  paymentContractItemId: number,
+  payload: Record<string, unknown>,
+  deps: ProjectControlHttpDeps
+): Promise<Record<string, unknown>> {
+  return asRecord(
+    await requestJson(
+      `/api/v1/project-control/payment-work-activities/${Number(rowId || 0)}/boq/${Number(paymentContractItemId || 0)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
+}
+
 export async function getSourceReport(rowId: number, deps: ProjectControlHttpDeps): Promise<Record<string, unknown>> {
   return asRecord(
     await requestJson(`/api/v1/project-control/activity-measurements/${Number(rowId || 0)}/source-report`, undefined, deps)
@@ -114,4 +163,8 @@ export async function getSourceReport(rowId: number, deps: ProjectControlHttpDep
 
 export function csvUrl(shape: "wide" | "long", params: Record<string, unknown>): string {
   return `/api/v1/project-control/activity-measurements.csv${toQuery({ ...params, shape })}`;
+}
+
+export function paymentWorkReportCsvUrl(params: Record<string, unknown>): string {
+  return `/api/v1/project-control/payment-work-report.csv${toQuery(params)}`;
 }

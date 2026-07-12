@@ -1,4 +1,12 @@
 // @ts-nocheck
+import {
+    activityPageSizeValue as normalizeActivityPageSize,
+    buildActivityCatalogQuery,
+    createActivityCatalogRequestSequencer,
+    debounceActivityCatalogLoad,
+    normalizeActivityPagination,
+} from "../lib/consultant_activity_catalog_api";
+
 (() => {
     const LEGACY_ENDPOINT = "/api/v1/settings/site-log-catalogs";
     const ACTIVITY_ENDPOINT = "/api/v1/settings/site-log-activity-catalog";
@@ -23,6 +31,14 @@
             empty: "هنوز آیتمی برای واحد / بخش کاری نفرات ثبت نشده است.",
         },
         {
+            key: "location",
+            title: "فهرست محل‌های پروژه",
+            navTitle: "محل‌ها",
+            subtitle: "محل‌های قابل انتخاب در گزارش کارگاهی؛ هر محل فقط برای پروژه انتخاب‌شده نمایش داده می‌شود.",
+            icon: "location_on",
+            empty: "هنوز محلی برای پروژه‌ها ثبت نشده است.",
+        },
+        {
             key: "equipment",
             title: "فهرست تجهیزات",
             navTitle: "تجهیزات",
@@ -37,6 +53,14 @@
             subtitle: "نمونه: سیمان، میلگرد، شن و ماسه",
             icon: "inventory_2",
             empty: "هنوز آیتمی برای مصالح ثبت نشده است.",
+        },
+        {
+            key: "unit",
+            title: "فهرست واحدها",
+            navTitle: "واحدها",
+            subtitle: "نمونه: تن، کیلوگرم، متر مربع، عدد",
+            icon: "straighten",
+            empty: "هنوز واحدی ثبت نشده است.",
         },
         {
             key: "equipment_status",
@@ -92,8 +116,10 @@
         catalogs: {
             role: [],
             work_section: [],
+            location: [],
             equipment: [],
             material: [],
+            unit: [],
             equipment_status: [],
             attachment_type: [],
             issue_type: [],
@@ -104,14 +130,21 @@
             items: [],
             projects: [],
             organizations: [],
+            paymentContractItems: [],
             pmsTemplates: [],
             pmsSummary: { total: 0, mapped: 0, none: 0, stale: 0 },
+            activitySummary: { total: 0, active: 0, inactive: 0, max_sort_order: 0 },
+            pagination: { page: 1, pageSize: 50, total: 0, totalPages: 1, from: 0, to: 0 },
             duplicateActivityCodes: [],
             lastImportErrors: [],
             selectedIds: new Set(),
+            selectingAllFiltered: false,
+            bulkPaymentItemIds: [],
             activeSubTab: "activities",
             searchText: "",
             statusFilter: "all",
+            page: 1,
+            pageSize: 50,
             editingActivity: null,
             editingPmsTemplate: null,
             filters: {
@@ -120,8 +153,12 @@
                 organization_contract_id: "",
                 pms_status: "",
                 pms_template_id: "",
-                default_unit: "",
+                boq_status: "",
+                work_package: "",
                 default_location: "",
+                direction_location: "",
+                floor: "",
+                default_unit: "",
                 reference_search: "",
             },
         },
@@ -130,9 +167,17 @@
             activeCatalog: "role",
             searchText: "",
             statusFilter: "all",
+            materialFilters: {
+                category: "",
+                main_group: "",
+                subgroup: "",
+                unit: "",
+            },
             editingItem: null,
             bulkCatalog: null,
             bulkMode: "bulk",
+            projects: [],
+            levels: [],
         },
         workflow: {
             items: [],
@@ -142,6 +187,11 @@
             editingItem: null,
         },
     };
+
+    const activityCatalogRequests = createActivityCatalogRequestSequencer();
+    const scheduleActivityCatalogLoad = debounceActivityCatalogLoad(() => {
+        void loadActivityCatalog(true);
+    });
 
     const WORKFLOW_ITEM_TYPES = [
         { key: "RFI", label: "RFI", title: "درخواست اطلاعات فنی", icon: "help" },
@@ -223,11 +273,15 @@
     }
 
     function canBulkAddCatalog(catalogType) {
-        return ["equipment", "material"].includes(String(catalogType || "").trim());
+        return ["equipment", "material", "location"].includes(String(catalogType || "").trim());
     }
 
     function isMaterialCatalog(catalogType) {
         return String(catalogType || "").trim() === "material";
+    }
+
+    function isLocationCatalog(catalogType) {
+        return String(catalogType || "").trim() === "location";
     }
 
     function materialExcelColumns() {
@@ -260,6 +314,45 @@
         return Array.from(values).sort((a, b) => String(a).localeCompare(String(b), "fa"));
     }
 
+    function unitCatalogValues() {
+        const values = new Set();
+        const unitRows = rowsFor("unit");
+        unitRows.forEach((row) => {
+            if (row?.is_active === false) return;
+            const value = norm(row?.label || row?.code || "");
+            if (value) values.add(value);
+        });
+        if (!unitRows.length) {
+            return materialCatalogValues("unit");
+        }
+        return Array.from(values).sort((a, b) => String(a).localeCompare(String(b), "fa"));
+    }
+
+    function duplicateMaterialForCode(code, excludeId = null) {
+        const needle = upper(code);
+        if (!needle) return null;
+        const currentId = Number(excludeId || 0);
+        return rowsFor("material").find((row) => {
+            if (upper(row?.code) !== needle) return false;
+            if (currentId > 0 && Number(row?.id || 0) === currentId) return false;
+            return true;
+        }) || null;
+    }
+
+    function materialDuplicateMessage(code, duplicate = null) {
+        const row = duplicate || duplicateMaterialForCode(code);
+        const title = norm(row?.label || "");
+        return `کد مصالح ${upper(code)} قبلاً در فهرست مصالح ثبت شده است${title ? `: ${title}` : ""}.`;
+    }
+
+    function validateMaterialCodeBeforeSave(payload) {
+        if (!isMaterialCatalog(payload?.catalog_type) || !payload?.code) return true;
+        const duplicate = duplicateMaterialForCode(payload.code, payload.id);
+        if (!duplicate) return true;
+        notify("error", materialDuplicateMessage(payload.code, duplicate));
+        return false;
+    }
+
     function materialDatalistHtml(id, values) {
         return `<datalist id="${esc(id)}">${asArray(values).map((value) => `<option value="${esc(value)}"></option>`).join("")}</datalist>`;
     }
@@ -280,6 +373,57 @@
     function statusFilterValue() {
         const value = String(state.contractor.statusFilter || "all").trim().toLowerCase();
         return ["all", "active", "inactive"].includes(value) ? value : "all";
+    }
+
+    function materialFilterValue(field) {
+        return norm(state.contractor.materialFilters?.[field] || "");
+    }
+
+    function resetMaterialFilters() {
+        state.contractor.materialFilters = {
+            category: "",
+            main_group: "",
+            subgroup: "",
+            unit: "",
+        };
+    }
+
+    function materialFilterOptions(field) {
+        const filters = {};
+        const category = materialFilterValue("category");
+        const mainGroup = materialFilterValue("main_group");
+        const subgroup = materialFilterValue("subgroup");
+        if (field !== "category" && category) filters.category = category;
+        if (!["category", "main_group"].includes(field) && mainGroup) filters.main_group = mainGroup;
+        if (field === "unit" && subgroup) filters.subgroup = subgroup;
+        return materialCatalogValues(field, filters);
+    }
+
+    function materialFiltersActiveCount() {
+        return ["category", "main_group", "subgroup", "unit"].filter((field) => Boolean(materialFilterValue(field))).length;
+    }
+
+    function materialRowMatchesFilters(row) {
+        return ["category", "main_group", "subgroup", "unit"].every((field) => {
+            const selected = materialFilterValue(field);
+            return !selected || norm(row?.[field]) === selected;
+        });
+    }
+
+    function materialFilterSelectHtml(field, label) {
+        const current = materialFilterValue(field);
+        const options = materialFilterOptions(field)
+            .map((value) => `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(value)}</option>`)
+            .join("");
+        return `
+            <label class="contractor-material-filter-field">
+                <span class="contractor-material-filter-label">${esc(label)}</span>
+                <select class="module-crud-select" data-material-catalog-filter="${esc(field)}">
+                    <option value="">همه ${esc(label)}ها</option>
+                    ${options}
+                </select>
+            </label>
+        `;
     }
 
     function toQuery(params = {}) {
@@ -342,6 +486,25 @@
         return document.getElementById("consultantSiteLogActivityCatalogRoot");
     }
 
+    function closeActivityRowMenus() {
+        const root = getActivityRoot();
+        if (!(root instanceof HTMLElement)) return;
+        root.querySelectorAll("[data-activity-row-menu].is-open").forEach((menuEl) => {
+            menuEl.classList.remove("is-open");
+            menuEl.querySelector('[data-contractor-catalog-action="toggle-activity-row-menu"]')?.setAttribute("aria-expanded", "false");
+        });
+    }
+
+    function toggleActivityRowMenu(triggerEl) {
+        const menuEl = triggerEl?.closest?.("[data-activity-row-menu]");
+        if (!(menuEl instanceof HTMLElement)) return;
+        const shouldOpen = !menuEl.classList.contains("is-open");
+        closeActivityRowMenus();
+        if (!shouldOpen) return;
+        menuEl.classList.add("is-open");
+        triggerEl?.setAttribute?.("aria-expanded", "true");
+    }
+
     function specFor(catalogType) {
         return CATALOG_SPECS.find((item) => item.key === String(catalogType || "").trim()) || null;
     }
@@ -353,12 +516,14 @@
     function filteredRowsFor(catalogType) {
         const query = norm(state.contractor.searchText).toLowerCase();
         const status = statusFilterValue();
+        const isMaterial = isMaterialCatalog(catalogType);
         return rowsFor(catalogType).filter((row) => {
             const isActive = Boolean(row.is_active);
             if (status === "active" && !isActive) return false;
             if (status === "inactive" && isActive) return false;
+            if (isMaterial && !materialRowMatchesFilters(row)) return false;
             if (!query) return true;
-            const haystack = [row.code, row.label, row.title, row.name, row.category, row.main_group, row.subgroup, row.unit]
+            const haystack = [row.project_code, row.code, row.label, row.title, row.name, row.floor_code, row.floor_label, row.category, row.main_group, row.subgroup, row.unit]
                 .map((value) => norm(value).toLowerCase())
                 .join(" ");
             return haystack.includes(query);
@@ -373,6 +538,8 @@
 
     function activityNextSortOrder() {
         const rows = asArray(state.activity.items);
+        const maxSortOrder = Number(state.activity.activitySummary?.max_sort_order || 0);
+        if (maxSortOrder > 0) return maxSortOrder + 10;
         if (!rows.length) return 10;
         return rows.reduce((max, row) => Math.max(max, Number(row.sort_order || 0)), 0) + 10;
     }
@@ -433,7 +600,11 @@
     }
 
     function projects() {
-        return asArray(state.activity.projects);
+        return asArray(state.activity.projects).length ? asArray(state.activity.projects) : asArray(state.contractor.projects);
+    }
+
+    function levels() {
+        return asArray(state.contractor.levels);
     }
 
     function pmsTemplates() {
@@ -493,6 +664,22 @@
         };
     }
 
+    function activitySummaryFromRows(rows) {
+        const fallback = {
+            total: rows.length,
+            active: rows.filter((row) => Boolean(row.is_active)).length,
+            inactive: rows.filter((row) => !Boolean(row.is_active)).length,
+            max_sort_order: rows.reduce((max, row) => Math.max(max, Number(row.sort_order || 0)), 0),
+        };
+        const summary = state.activity.activitySummary || {};
+        return {
+            total: Number(summary.total ?? fallback.total),
+            active: Number(summary.active ?? fallback.active),
+            inactive: Number(summary.inactive ?? fallback.inactive),
+            max_sort_order: Number(summary.max_sort_order ?? fallback.max_sort_order),
+        };
+    }
+
     function quickPmsButton(status, label, current) {
         const active = String(status || "") === String(current || "");
         return `<button type="button" class="btn ${active ? "btn-primary" : "btn-secondary"}" data-contractor-catalog-action="quick-pms-filter" data-pms-status="${esc(status)}">${esc(label)}</button>`;
@@ -513,35 +700,30 @@
         return ["all", "active", "inactive"].includes(value) ? value : "all";
     }
 
+    function resetActivityPage() {
+        state.activity.page = 1;
+    }
+
+    function activityPageSizeValue() {
+        return normalizeActivityPageSize(state.activity.pageSize);
+    }
+
+    function activityPagedRows(rows) {
+        const allRows = asArray(rows);
+        const pagination = normalizeActivityPagination(
+            state.activity.pagination,
+            allRows.length,
+            Number(state.activity.page || 1),
+            activityPageSizeValue(),
+        );
+        state.activity.page = pagination.page;
+        state.activity.pageSize = pagination.pageSize;
+        state.activity.pagination = pagination;
+        return { rows: allRows, ...pagination };
+    }
+
     function filteredActivityRows() {
-        const query = norm(state.activity.searchText).toLowerCase();
-        const status = activityStatusFilterValue();
-        return asArray(state.activity.items).filter((row) => {
-            const isActive = Boolean(row.is_active);
-            if (status === "active" && !isActive) return false;
-            if (status === "inactive" && isActive) return false;
-            if (!query) return true;
-            const haystack = [
-                row.activity_code,
-                row.activity_title,
-                row.activity_type,
-                row.activity_type_code,
-                row.floor,
-                row.wbs_code,
-                row.work_package,
-                row.default_quantity,
-                row.organization_name,
-                row.contract_subject,
-                row.scope_label,
-                row.default_unit,
-                row.default_location,
-                row.pms_template_code,
-                row.pms_template_title,
-            ]
-                .map((value) => norm(value).toLowerCase())
-                .join(" ");
-            return haystack.includes(query);
-        });
+        return asArray(state.activity.items);
     }
 
     function activityRowIds(rows) {
@@ -562,6 +744,35 @@
         };
     }
 
+    function activityFilteredTotalCount() {
+        return Number(
+            state.activity.pagination?.total
+            ?? state.activity.activitySummary?.total
+            ?? asArray(state.activity.items).length
+            ?? 0,
+        ) || 0;
+    }
+
+    function currentActivityCatalogFilterQuery() {
+        const query = buildActivityCatalogQuery({
+            filters: state.activity.filters,
+            searchText: state.activity.searchText,
+            statusFilter: activityStatusFilterValue(),
+            page: Number(state.activity.page || 1),
+            pageSize: activityPageSizeValue(),
+        });
+        delete query.page;
+        delete query.page_size;
+        return query;
+    }
+
+    function clearActivitySelection() {
+        if (state.activity.selectedIds.size > 0) {
+            state.activity.selectedIds.clear();
+        }
+        state.activity.bulkPaymentItemIds = [];
+    }
+
     function toggleFilteredActivitySelection(checked) {
         const summary = activityFilteredSelectionSummary();
         if (!summary.total) return false;
@@ -573,6 +784,37 @@
             }
         });
         return true;
+    }
+
+    async function selectAllFilteredActivities(actionEl = null) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const expectedTotal = activityFilteredTotalCount();
+        if (expectedTotal <= 0) {
+            notify("error", "ردیفی با فیلترهای فعلی وجود ندارد.");
+            return false;
+        }
+        state.activity.selectingAllFiltered = true;
+        actionEl?.setAttribute?.("disabled", "disabled");
+        renderActivityCatalog();
+        try {
+            const payload = await request(`${ACTIVITY_ENDPOINT}/ids${toQuery(currentActivityCatalogFilterQuery())}`);
+            const ids = asArray(payload?.ids).map((id) => Number(id || 0)).filter((id) => id > 0);
+            state.activity.selectedIds = new Set(ids);
+            notify("success", `${ids.length} فعالیت فیلترشده انتخاب شد.`);
+            renderActivityCatalog();
+            return true;
+        } catch (error) {
+            notify("error", error.message || "انتخاب همه فعالیت‌های فیلترشده ناموفق بود.");
+            renderActivityCatalog();
+            return false;
+        } finally {
+            state.activity.selectingAllFiltered = false;
+            actionEl?.removeAttribute?.("disabled");
+            renderActivityCatalog();
+        }
     }
 
     function syncActivitySelectAllControl(root = getActivityRoot()) {
@@ -644,7 +886,15 @@
         const status = String(row.pms_status || "none");
         const label = status === "stale" ? "قدیمی شده" : status === "mapped" ? "دارای PMS" : "بدون PMS";
         const className = status === "stale" ? "is-inactive" : status === "mapped" ? "is-active" : "";
-        return `<span class="contractor-settings-status ${className}">${esc(label)}</span>`;
+        const permitTitle = norm(row.permit_qc_template_title || "");
+        const permitCount = Number(row.permit_qc_template_count || 0);
+        const suffix = permitCount > 2 ? ` +${permitCount - 2}` : "";
+        return `
+            <span class="contractor-settings-pms-status-cell">
+                <span class="contractor-settings-status ${className}">${esc(label)}</span>
+                ${permitTitle ? `<small class="contractor-settings-pms-permit-title" title="${esc(permitTitle)}">${esc(permitTitle)}${esc(suffix)}</small>` : ""}
+            </span>
+        `;
     }
 
     function contractsForOrganization(organizationId) {
@@ -669,6 +919,20 @@
                     const code = upper(row.code || "");
                     if (!code) return "";
                     const label = norm(row.name || code);
+                    return `<option value="${esc(code)}"${selected === code ? " selected" : ""}>${esc(label)}</option>`;
+                })
+            )
+            .join("");
+    }
+
+    function renderLevelOptions(current = "", placeholder = "بدون طبقه") {
+        const selected = upper(current || "");
+        return [`<option value="">${esc(placeholder)}</option>`]
+            .concat(
+                levels().map((row) => {
+                    const code = upper(row.code || row.value || "");
+                    if (!code) return "";
+                    const label = norm(row.label || row.name_p || row.name_e || code);
                     return `<option value="${esc(code)}"${selected === code ? " selected" : ""}>${esc(label)}</option>`;
                 })
             )
@@ -701,23 +965,153 @@
             .join("");
     }
 
+    function renderPaymentContractItemOptions(projectCode = "", contractId = "", current = "", placeholder = "بدون آیتم BOQ") {
+        const selected = String(current || "");
+        const project = upper(projectCode || "");
+        const contract = String(contractId || "");
+        const rows = asArray(state.activity.paymentContractItems)
+            .filter((row) => {
+                if (project && upper(row.project_code || "") !== project) return false;
+                const rowContract = String(row.organization_contract_id || "");
+                if (contract && rowContract && rowContract !== contract) return false;
+                if (!contract && rowContract && String(row.id || "") !== selected) return false;
+                return row.is_active !== false || String(row.id || "") === selected;
+            })
+            .sort((a, b) => String(a.item_code || "").localeCompare(String(b.item_code || "")));
+        return [`<option value="">${esc(placeholder)}</option>`]
+            .concat(
+                rows.map((row) => {
+                    const id = Number(row.id || 0);
+                    if (id <= 0) return "";
+                    const label = [
+                        row.item_code || "",
+                        row.title || "",
+                        row.unit ? `واحد: ${row.unit}` : "",
+                        row.unit_rate != null ? `نرخ: ${row.unit_rate}` : "",
+                    ].filter(Boolean).join(" - ");
+                    return `<option value="${id}"${selected === String(id) ? " selected" : ""}>${esc(label || id)}</option>`;
+                })
+            )
+            .join("");
+    }
+
+    function paymentContractItemRowsForScope(projectCode = "", contractId = "", currentIds = []) {
+        const selectedIds = new Set(asArray(currentIds).map((id) => String(id || "")).filter(Boolean));
+        const project = upper(projectCode || "");
+        const contract = String(contractId || "");
+        return asArray(state.activity.paymentContractItems)
+            .filter((row) => {
+                if (project && upper(row.project_code || "") !== project) return false;
+                const rowContract = String(row.organization_contract_id || "");
+                const selected = selectedIds.has(String(row.id || ""));
+                if (contract && rowContract && rowContract !== contract) return false;
+                if (!contract && rowContract && !selected) return false;
+                return row.is_active !== false || selected;
+            })
+            .sort((a, b) => String(a.item_code || "").localeCompare(String(b.item_code || "")));
+    }
+
+    function paymentContractItemLabel(row) {
+        return [
+            row?.item_code || row?.payment_item_code || "",
+            row?.title || row?.payment_item_title || "",
+            row?.unit || row?.payment_unit ? `واحد: ${row.unit || row.payment_unit}` : "",
+            row?.unit_rate != null || row?.payment_unit_rate != null ? `نرخ: ${row.unit_rate ?? row.payment_unit_rate}` : "",
+        ].filter(Boolean).join(" - ");
+    }
+
+    function renderPaymentContractItemMultiOptions(projectCode = "", contractId = "", currentIds = []) {
+        const selectedIds = new Set(asArray(currentIds).map((id) => String(id || "")).filter(Boolean));
+        const rows = paymentContractItemRowsForScope(projectCode, contractId, currentIds);
+        return rows.map((row) => {
+            const id = Number(row.id || 0);
+            if (id <= 0) return "";
+            return `<option value="${id}"${selectedIds.has(String(id)) ? " selected" : ""}>${esc(paymentContractItemLabel(row) || id)}</option>`;
+        }).join("");
+    }
+
+    function renderBulkPaymentItemChips(currentIds = []) {
+        const ids = asArray(currentIds).map((id) => Number(id || 0)).filter((id) => id > 0);
+        if (!ids.length) return `<span class="muted">اگر BOQ را فعال و لیست را خالی بگذارید، همه اتصال‌های BOQ حذف می‌شود.</span>`;
+        const rowsById = new Map(asArray(state.activity.paymentContractItems).map((row) => [Number(row.id || 0), row]));
+        return `
+            <div class="consultant-activity-bulk-boq-chips">
+                ${ids.map((id) => {
+                    const row = rowsById.get(id) || { item_code: String(id), title: "" };
+                    return `<span class="consultant-activity-boq-chip" title="${esc(paymentContractItemLabel(row) || id)}"><span class="consultant-activity-boq-code">${esc(row.item_code || id)}</span></span>`;
+                }).join("")}
+            </div>
+        `;
+    }
+
+    function activityPaymentItems(row) {
+        const items = asArray(row?.payment_contract_items);
+        if (items.length) return items;
+        const id = Number(row?.payment_contract_item_id || 0);
+        if (id <= 0) return [];
+        return [
+            {
+                payment_contract_item_id: id,
+                payment_item_code: row?.payment_item_code || "",
+                payment_item_title: row?.payment_item_title || "",
+                payment_unit: row?.payment_unit || "",
+                payment_unit_rate: row?.payment_unit_rate,
+            },
+        ];
+    }
+
+    function renderActivityPaymentItems(row, canUpdate = false) {
+        const items = activityPaymentItems(row);
+        if (!items.length) return `<span class="muted">-</span>`;
+        const activityId = Number(row?.id || 0);
+        return `
+            <div class="consultant-activity-boq-list">
+                ${items
+                    .map((item) => {
+                        const itemId = Number(item.payment_contract_item_id || item.id || 0);
+                        const code = upper(item.payment_item_code || item.item_code || "") || String(itemId || "-");
+                        const title = norm(item.payment_item_title || item.title || "");
+                        const meta = [title, item.payment_unit ? `واحد: ${item.payment_unit}` : "", item.payment_unit_rate != null ? `نرخ: ${item.payment_unit_rate}` : ""]
+                            .filter(Boolean)
+                            .join(" | ");
+                        return `
+                            <span class="consultant-activity-boq-chip" title="${esc(meta || code)}">
+                                <span class="consultant-activity-boq-code">${esc(code)}</span>
+                                ${canUpdate && activityId > 0 && itemId > 0 ? `
+                                    <button type="button" class="consultant-activity-boq-remove" data-contractor-catalog-action="delete-activity-boq" data-item-id="${activityId}" data-payment-contract-item-id="${itemId}" data-payment-item-code="${esc(code)}" data-payment-item-title="${esc(title)}" title="حذف BOQ">
+                                        <span class="material-icons-round" aria-hidden="true">close</span>
+                                    </button>
+                                ` : ""}
+                            </span>
+                        `;
+                    })
+                    .join("")}
+            </div>
+        `;
+    }
+
     function renderTableRows(catalogType, rows, emptyMessage) {
         if (!rows.length) {
-            return `<tr><td colspan="${isMaterialCatalog(catalogType) ? 9 : 5}" class="center-text muted" style="padding: 18px;">${esc(emptyMessage)}</td></tr>`;
+            return `<tr><td colspan="${isMaterialCatalog(catalogType) ? 9 : isLocationCatalog(catalogType) ? 7 : 5}" class="center-text muted" style="padding: 18px;">${esc(emptyMessage)}</td></tr>`;
         }
         const canUpdate = canUpdateSettings();
         return rows
             .map((row) => {
                 const id = Number(row.id || 0);
-                const code = upper(row.code || "");
-                const label = norm(row.label || "");
-                const category = norm(row.category || "");
-                const mainGroup = norm(row.main_group || "");
-                const subgroup = norm(row.subgroup || "");
-                const unit = norm(row.unit || "");
+            const projectCode = upper(row.project_code || "");
+            const code = upper(row.code || "");
+            const label = norm(row.label || "");
+            const floorCode = upper(row.floor_code || "");
+            const floorLabel = norm(row.floor_label || floorCode || "");
+            const category = norm(row.category || "");
+            const mainGroup = norm(row.main_group || "");
+            const subgroup = norm(row.subgroup || "");
+            const unit = norm(row.unit || "");
                 const sortOrder = Number(row.sort_order || 0);
                 const isActive = Boolean(row.is_active);
                 const dataAttrs = `
+                    data-item-floor-code="${esc(floorCode)}"
+                    data-item-floor-label="${esc(floorLabel)}"
                     data-item-category="${esc(category)}"
                     data-item-main-group="${esc(mainGroup)}"
                     data-item-subgroup="${esc(subgroup)}"
@@ -726,13 +1120,19 @@
                 return `
                     <tr>
                         ${isMaterialCatalog(catalogType) ? `
-                            <td>${sortOrder}</td>
+                            <td class="contractor-material-cell-sort">${sortOrder}</td>
+                            <td class="contractor-material-cell-code">${esc(code)}</td>
+                            <td class="contractor-material-cell-category">${esc(category || "-")}</td>
+                            <td class="contractor-material-cell-main-group">${esc(mainGroup || "-")}</td>
+                            <td class="contractor-material-cell-subgroup">${esc(subgroup || "-")}</td>
+                            <td class="contractor-material-cell-label">${esc(label)}</td>
+                            <td class="contractor-material-cell-unit">${esc(unit || "-")}</td>
+                        ` : isLocationCatalog(catalogType) ? `
+                            <td>${esc(projectCode || "-")}</td>
                             <td style="font-family: monospace;">${esc(code)}</td>
-                            <td>${esc(category || "-")}</td>
-                            <td>${esc(mainGroup || "-")}</td>
-                            <td>${esc(subgroup || "-")}</td>
+                            <td>${esc(floorLabel || "-")}</td>
                             <td>${esc(label)}</td>
-                            <td>${esc(unit || "-")}</td>
+                            <td>${sortOrder}</td>
                         ` : `
                             <td style="font-family: monospace;">${esc(code)}</td>
                             <td>${esc(label)}</td>
@@ -748,6 +1148,7 @@
                                         data-contractor-catalog-action="edit-item"
                                         data-catalog-type="${esc(catalogType)}"
                                         data-item-id="${id}"
+                                        data-item-project-code="${esc(projectCode)}"
                                         data-item-code="${esc(code)}"
                                         data-item-label="${esc(label)}"
                                         data-item-sort-order="${sortOrder}"
@@ -763,6 +1164,7 @@
                                         data-contractor-catalog-action="toggle-item-active"
                                         data-catalog-type="${esc(catalogType)}"
                                         data-item-id="${id}"
+                                        data-item-project-code="${esc(projectCode)}"
                                         data-item-code="${esc(code)}"
                                         data-item-label="${esc(label)}"
                                         data-item-sort-order="${sortOrder}"
@@ -821,10 +1223,6 @@
                         <input class="module-crud-input" data-contractor-catalog-filter="default_unit" value="${esc(filterUnit)}" placeholder="m3 / kg">
                     </div>
                     <div class="module-crud-form-field">
-                        <label>محل پیش‌فرض</label>
-                        <input class="module-crud-input" data-contractor-catalog-filter="default_location" value="${esc(filterLocation)}" placeholder="Block A">
-                    </div>
-                    <div class="module-crud-form-field">
                         <label>مرجع / سازمان</label>
                         <input class="module-crud-input" data-contractor-catalog-filter="reference_search" value="${esc(filterReference)}" placeholder="سازمان یا قرارداد">
                     </div>
@@ -855,6 +1253,7 @@
                             <span>Overwrite</span>
                         </label>
                         <button type="button" class="btn btn-primary" data-contractor-catalog-action="bulk-apply-pms">اعمال PMS Template</button>
+                        <button type="button" class="btn btn-secondary" data-contractor-catalog-action="bulk-disconnect-pms">قطع اتصال PMS</button>
                         <button type="button" class="btn btn-secondary" data-contractor-catalog-action="quick-without-pms">فقط فعالیت‌های بدون PMS</button>
                     </div>
                 </div>
@@ -984,9 +1383,9 @@
         `;
     }
 
-    function renderActivityRows(rows) {
+    function renderActivityRowsLegacyBasic(rows) {
         if (!rows.length) {
-            return `<tr><td colspan="9" class="center-text muted" style="padding: 18px;">هنوز آیتمی برای فعالیت‌های اجرایی ثبت نشده است.</td></tr>`;
+            return `<tr><td colspan="8" class="center-text muted" style="padding: 18px;">هنوز آیتمی برای فعالیت‌های اجرایی ثبت نشده است.</td></tr>`;
         }
         return rows
             .map((row) => {
@@ -1000,7 +1399,6 @@
                     <tr>
                         <td style="font-family: monospace;">${esc(row.activity_code || "-")}</td>
                         <td>${esc(row.activity_title || "-")}</td>
-                        <td>${esc(row.default_location || "-")}</td>
                         <td>${esc(row.default_unit || "-")}</td>
                         <td>${esc(row.scope_label || "-")}</td>
                         <td>${esc(reference || "-")}</td>
@@ -1018,7 +1416,6 @@
                                     data-organization-contract-id="${contractId > 0 ? contractId : ""}"
                                     data-activity-code="${esc(row.activity_code || "")}"
                                     data-activity-title="${esc(row.activity_title || "")}"
-                                    data-default-location="${esc(row.default_location || "")}"
                                     data-default-unit="${esc(row.default_unit || "")}"
                                     data-sort-order="${Number(row.sort_order || 0)}"
                                     data-item-is-active="${isActive ? "1" : "0"}"
@@ -1042,9 +1439,9 @@
             .join("");
     }
 
-    function renderActivityRows(rows) {
+    function renderActivityRowsLegacyPmsTable(rows) {
         if (!rows.length) {
-            return `<tr><td colspan="14" class="center-text muted" style="padding: 18px;">هنوز آیتمی برای فعالیت‌های اجرایی ثبت نشده است.</td></tr>`;
+            return `<tr><td colspan="13" class="center-text muted" style="padding: 18px;">هنوز آیتمی برای فعالیت‌های اجرایی ثبت نشده است.</td></tr>`;
         }
         return rows
             .map((row) => {
@@ -1063,7 +1460,6 @@
                         <td><input type="checkbox" data-activity-row-select="${id}"${selected ? " checked" : ""}></td>
                         <td style="font-family: monospace;">${esc(row.activity_code || "-")}</td>
                         <td>${esc(row.activity_title || "-")}</td>
-                        <td>${esc(row.default_location || "-")}</td>
                         <td>${esc(row.default_unit || "-")}</td>
                         <td>${esc(row.scope_label || "-")}</td>
                         <td>${esc(reference || "-")}</td>
@@ -1091,7 +1487,6 @@
                                     data-organization-contract-id="${contractId > 0 ? contractId : ""}"
                                     data-activity-code="${esc(row.activity_code || "")}"
                                     data-activity-title="${esc(row.activity_title || "")}"
-                                    data-default-location="${esc(row.default_location || "")}"
                                     data-default-unit="${esc(row.default_unit || "")}"
                                     data-sort-order="${Number(row.sort_order || 0)}"
                                     data-item-is-active="${isActive ? "1" : "0"}"
@@ -1111,7 +1506,7 @@
             .join("");
     }
 
-    function renderActivityCard() {
+    function renderActivityCardLegacyImportTable() {
         const rows = asArray(state.activity.items);
         const activeCount = rows.filter((row) => Boolean(row.is_active)).length;
         const filterProject = norm(state.activity.filters.project_code);
@@ -1120,7 +1515,6 @@
         const filterPmsStatus = String(state.activity.filters.pms_status || "");
         const filterPmsTemplate = String(state.activity.filters.pms_template_id || "");
         const filterUnit = norm(state.activity.filters.default_unit || "");
-        const filterLocation = norm(state.activity.filters.default_location || "");
         const filterReference = norm(state.activity.filters.reference_search || "");
         const selectedCount = state.activity.selectedIds.size;
         const selectedOrganization = organizations().find((row) => String(row.id || "") === filterOrganization);
@@ -1153,7 +1547,7 @@
                 <div class="contractor-settings-activity-import">
                     <div>
                         <strong>ایمپورت گروهی از Excel</strong>
-                        <span>ستون‌های قابل قبول: کد فعالیت، عنوان فعالیت، محل پیش‌فرض، واحد، ترتیب، وضعیت. دامنه ایمپورت از فیلترهای همین بخش گرفته می‌شود.</span>
+                        <span>ستون‌های قابل قبول: کد فعالیت، عنوان فعالیت، واحد، ترتیب، وضعیت. دامنه ایمپورت از فیلترهای همین بخش گرفته می‌شود.</span>
                         <small>${esc(importScopeHint)}</small>
                     </div>
                     <div class="contractor-settings-activity-import-actions">
@@ -1197,7 +1591,6 @@
                             <tr>
                                 <th>کد فعالیت</th>
                                 <th>عنوان فعالیت</th>
-                                <th>محل پیش‌فرض</th>
                                 <th>واحد</th>
                                 <th>دامنه</th>
                                 <th>مرجع</th>
@@ -1240,10 +1633,6 @@
                             <input class="module-crud-input" data-activity-form-field="activity_title" type="text" placeholder="مثلاً آرماتوربندی فونداسیون">
                         </div>
                         <div class="module-crud-form-field">
-                            <label>محل پیش‌فرض</label>
-                            <input class="module-crud-input" data-activity-form-field="default_location" type="text" placeholder="مثلاً بلاک B">
-                        </div>
-                        <div class="module-crud-form-field">
                             <label>واحد پیش‌فرض</label>
                             <input class="module-crud-input" data-activity-form-field="default_unit" type="text" placeholder="مثلاً تن">
                         </div>
@@ -1267,7 +1656,7 @@
         `;
     }
 
-    function renderActivityCard() {
+    function renderActivityCardLegacyPmsTable() {
         const rows = asArray(state.activity.items);
         const activeCount = rows.filter((row) => Boolean(row.is_active)).length;
         const filterProject = norm(state.activity.filters.project_code);
@@ -1276,7 +1665,6 @@
         const filterPmsStatus = String(state.activity.filters.pms_status || "");
         const filterPmsTemplate = String(state.activity.filters.pms_template_id || "");
         const filterUnit = norm(state.activity.filters.default_unit || "");
-        const filterLocation = norm(state.activity.filters.default_location || "");
         const filterReference = norm(state.activity.filters.reference_search || "");
         const selectedOrganization = organizations().find((row) => String(row.id || "") === filterOrganization);
         const selectedContract = contractsForOrganization(filterOrganization).find((row) => String(row.id || "") === filterContract);
@@ -1352,10 +1740,6 @@
                         <input class="module-crud-input" data-contractor-catalog-filter="default_unit" value="${esc(filterUnit)}">
                     </div>
                     <div class="module-crud-form-field">
-                        <label>محل پیش‌فرض</label>
-                        <input class="module-crud-input" data-contractor-catalog-filter="default_location" value="${esc(filterLocation)}">
-                    </div>
-                    <div class="module-crud-form-field">
                         <label>مرجع / سازمان</label>
                         <input class="module-crud-input" data-contractor-catalog-filter="reference_search" value="${esc(filterReference)}">
                     </div>
@@ -1383,6 +1767,7 @@
                         <select class="module-crud-select" data-pms-bulk-template>${renderPmsTemplateOptions("", "انتخاب PMS Template")}</select>
                         <label class="contractor-settings-checkbox-wrap"><input type="checkbox" data-pms-bulk-overwrite><span>Overwrite</span></label>
                         <button type="button" class="btn btn-primary" data-contractor-catalog-action="bulk-apply-pms">اعمال PMS Template</button>
+                        <button type="button" class="btn btn-secondary" data-contractor-catalog-action="bulk-disconnect-pms">قطع اتصال PMS</button>
                         <button type="button" class="btn btn-secondary" data-contractor-catalog-action="quick-without-pms">فقط فعالیت‌های بدون PMS</button>
                     </div>
                 </div>
@@ -1394,7 +1779,6 @@
                                 <th></th>
                                 <th>کد فعالیت</th>
                                 <th>عنوان فعالیت</th>
-                                <th>محل پیش‌فرض</th>
                                 <th>واحد</th>
                                 <th>دامنه</th>
                                 <th>مرجع</th>
@@ -1425,7 +1809,6 @@
                         <div class="module-crud-form-field"><label>قرارداد</label><select class="module-crud-select" data-activity-form-field="organization_contract_id">${renderContractOptions("", "", "همه قراردادهای سازمان")}</select></div>
                         <div class="module-crud-form-field"><label>کد فعالیت</label><input class="module-crud-input" data-activity-form-field="activity_code" type="text"></div>
                         <div class="module-crud-form-field"><label>عنوان فعالیت</label><input class="module-crud-input" data-activity-form-field="activity_title" type="text"></div>
-                        <div class="module-crud-form-field"><label>محل پیش‌فرض</label><input class="module-crud-input" data-activity-form-field="default_location" type="text"></div>
                         <div class="module-crud-form-field"><label>واحد پیش‌فرض</label><input class="module-crud-input" data-activity-form-field="default_unit" type="text"></div>
                         <div class="module-crud-form-field"><label>ترتیب</label><input class="module-crud-input" data-activity-form-field="sort_order" type="number" min="0" step="1" value="${activityNextSortOrder()}"></div>
                         <div class="module-crud-form-field contractor-settings-checkbox-field"><label class="contractor-settings-checkbox-wrap"><input data-activity-form-field="is_active" type="checkbox" checked><span>فعال باشد</span></label></div>
@@ -1789,7 +2172,7 @@
                     const isActive = tab.key === active;
                     const count =
                         tab.key === "activities"
-                            ? asArray(state.activity.items).length
+                            ? Number(state.activity.activitySummary?.total ?? state.activity.pagination?.total ?? asArray(state.activity.items).length)
                             : tab.key === "pms-templates"
                               ? pmsTemplates().length
                               : "";
@@ -1812,9 +2195,80 @@
         `;
     }
 
+    function activityActionDataset(row, id, projectCode, organizationId, contractId, isActive) {
+        return `
+            data-item-id="${id}"
+            data-project-code="${esc(projectCode)}"
+            data-organization-id="${organizationId > 0 ? organizationId : ""}"
+            data-organization-contract-id="${contractId > 0 ? contractId : ""}"
+            data-payment-contract-item-id="${Number(row.payment_contract_item_id || 0) || ""}"
+            data-activity-code="${esc(row.activity_code || "")}"
+            data-activity-title="${esc(row.activity_title || "")}"
+            data-activity-type="${esc(row.activity_type || "")}"
+            data-activity-type-code="${esc(row.activity_type_code || "")}"
+            data-floor="${esc(row.floor || "")}"
+            data-wbs-code="${esc(row.wbs_code || "")}"
+            data-work-package="${esc(row.work_package || "")}"
+            data-default-quantity="${esc(row.default_quantity ?? "")}"
+            data-block-location="${esc(row.default_location || "")}"
+            data-direction-location="${esc(row.direction_location || "")}"
+            data-default-unit="${esc(row.default_unit || "")}"
+            data-sort-order="${Number(row.sort_order || 0)}"
+            data-item-is-active="${isActive ? "1" : "0"}"
+            data-item-label="${esc(row.activity_title || row.activity_code || id)}"
+        `;
+    }
+
+    function renderActivityActionMenu(row, id, projectCode, organizationId, contractId, isActive, pmsStatus) {
+        const rowDataset = activityActionDataset(row, id, projectCode, organizationId, contractId, isActive);
+        const menuId = `consultantActivityRowMenu-${id}`;
+        return `
+            <div class="archive-row-menu consultant-activity-row-menu" data-activity-row-menu>
+                <button
+                    type="button"
+                    class="btn-archive-icon archive-row-menu-trigger"
+                    data-contractor-catalog-action="toggle-activity-row-menu"
+                    aria-label="عملیات"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="${menuId}"
+                    title="عملیات"
+                >
+                    <span class="material-icons-round" aria-hidden="true">more_vert</span>
+                </button>
+                <div class="archive-row-menu-dropdown consultant-activity-row-menu-dropdown" id="${menuId}" role="menu">
+                    <button type="button" class="archive-row-menu-item" data-contractor-catalog-action="pms-activity" data-item-id="${id}" role="menuitem">
+                        <span class="material-icons-round" aria-hidden="true">account_tree</span>
+                        <span>انتخاب PMS</span>
+                    </button>
+                    ${pmsStatus !== "none" ? `
+                        <button type="button" class="archive-row-menu-item" data-contractor-catalog-action="delete-pms-activity" data-item-id="${id}" role="menuitem">
+                            <span class="material-icons-round" aria-hidden="true">link_off</span>
+                            <span>حذف PMS</span>
+                        </button>
+                    ` : ""}
+                    ${pmsStatus === "stale" ? `
+                        <button type="button" class="archive-row-menu-item" data-contractor-catalog-action="reapply-pms-activity" data-item-id="${id}" role="menuitem">
+                            <span class="material-icons-round" aria-hidden="true">sync</span>
+                            <span>اعمال مجدد PMS</span>
+                        </button>
+                    ` : ""}
+                    <button type="button" class="archive-row-menu-item" data-contractor-catalog-action="edit-activity" ${rowDataset} role="menuitem">
+                        <span class="material-icons-round" aria-hidden="true">edit</span>
+                        <span>ویرایش</span>
+                    </button>
+                    <button type="button" class="archive-row-menu-item" data-contractor-catalog-action="toggle-activity-active" ${rowDataset} role="menuitem">
+                        <span class="material-icons-round" aria-hidden="true">${isActive ? "visibility_off" : "restart_alt"}</span>
+                        <span>${isActive ? "غیرفعال‌سازی" : "فعال‌سازی"}</span>
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
     function renderActivityRows(rows) {
         if (!rows.length) {
-            return `<tr><td colspan="17" class="center-text muted" style="padding: 18px;">فعالیتی با فیلترهای فعلی پیدا نشد.</td></tr>`;
+            return `<tr><td colspan="19" class="center-text muted" style="padding: 18px;">فعالیتی با فیلترهای فعلی پیدا نشد.</td></tr>`;
         }
         const canUpdate = canUpdateSettings();
         return rows
@@ -1843,77 +2297,12 @@
                         <td>${esc(reference || "-")}</td>
                         <td>${esc(row.default_unit || "-")}</td>
                         <td>${esc(row.default_location || "-")}</td>
+                        <td>${esc(row.direction_location || "-")}</td>
+                        <td>${renderActivityPaymentItems(row, canUpdate)}</td>
                         <td>${esc(pmsTemplate || "-")}</td>
                         <td>${renderPmsStatus(row)}</td>
                         <td>${renderStatus(isActive)}</td>
-                        <td>
-                            ${canUpdate ? `
-                                <div class="module-crud-actions">
-                                    <button type="button" class="btn-archive-icon" data-contractor-catalog-action="pms-activity" data-item-id="${id}" title="انتخاب PMS">
-                                        <span class="material-icons-round">account_tree</span>
-                                    </button>
-                                    ${pmsStatus !== "none" ? `
-                                        <button type="button" class="btn-archive-icon" data-contractor-catalog-action="delete-pms-activity" data-item-id="${id}" title="حذف PMS">
-                                            <span class="material-icons-round">link_off</span>
-                                        </button>
-                                    ` : ""}
-                                    ${pmsStatus === "stale" ? `
-                                        <button type="button" class="btn-archive-icon" data-contractor-catalog-action="reapply-pms-activity" data-item-id="${id}" title="Reapply PMS">
-                                            <span class="material-icons-round">sync</span>
-                                        </button>
-                                    ` : ""}
-                                    <button
-                                        type="button"
-                                        class="btn-archive-icon"
-                                        data-contractor-catalog-action="edit-activity"
-                                        data-item-id="${id}"
-                                        data-project-code="${esc(projectCode)}"
-                                        data-organization-id="${organizationId > 0 ? organizationId : ""}"
-                                        data-organization-contract-id="${contractId > 0 ? contractId : ""}"
-                                        data-activity-code="${esc(row.activity_code || "")}"
-                                        data-activity-title="${esc(row.activity_title || "")}"
-                                        data-activity-type="${esc(row.activity_type || "")}"
-                                        data-activity-type-code="${esc(row.activity_type_code || "")}"
-                                        data-floor="${esc(row.floor || "")}"
-                                        data-wbs-code="${esc(row.wbs_code || "")}"
-                                        data-work-package="${esc(row.work_package || "")}"
-                                        data-default-quantity="${esc(row.default_quantity ?? "")}"
-                                        data-default-location="${esc(row.default_location || "")}"
-                                        data-default-unit="${esc(row.default_unit || "")}"
-                                        data-sort-order="${Number(row.sort_order || 0)}"
-                                        data-item-is-active="${isActive ? "1" : "0"}"
-                                        title="ویرایش"
-                                    >
-                                        <span class="material-icons-round">edit</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="btn-archive-icon"
-                                        data-contractor-catalog-action="toggle-activity-active"
-                                        data-item-id="${id}"
-                                        data-project-code="${esc(projectCode)}"
-                                        data-organization-id="${organizationId > 0 ? organizationId : ""}"
-                                        data-organization-contract-id="${contractId > 0 ? contractId : ""}"
-                                        data-activity-code="${esc(row.activity_code || "")}"
-                                        data-activity-title="${esc(row.activity_title || "")}"
-                                        data-activity-type="${esc(row.activity_type || "")}"
-                                        data-activity-type-code="${esc(row.activity_type_code || "")}"
-                                        data-floor="${esc(row.floor || "")}"
-                                        data-wbs-code="${esc(row.wbs_code || "")}"
-                                        data-work-package="${esc(row.work_package || "")}"
-                                        data-default-quantity="${esc(row.default_quantity ?? "")}"
-                                        data-default-location="${esc(row.default_location || "")}"
-                                        data-default-unit="${esc(row.default_unit || "")}"
-                                        data-sort-order="${Number(row.sort_order || 0)}"
-                                        data-item-is-active="${isActive ? "1" : "0"}"
-                                        data-item-label="${esc(row.activity_title || row.activity_code || id)}"
-                                        title="${isActive ? "غیرفعال‌سازی" : "فعال‌سازی"}"
-                                    >
-                                        <span class="material-icons-round">${isActive ? "visibility_off" : "restart_alt"}</span>
-                                    </button>
-                                </div>
-                            ` : `<span class="muted">فقط مشاهده</span>`}
-                        </td>
+                        <td>${canUpdate ? renderActivityActionMenu(row, id, projectCode, organizationId, contractId, isActive, pmsStatus) : `<span class="muted">فقط مشاهده</span>`}</td>
                     </tr>
                 `;
             })
@@ -1922,13 +2311,72 @@
 
     function renderActivityBulkBar(selectedCount) {
         if (!canUpdateSettings() || selectedCount <= 0) return "";
+        const filterOrganization = String(state.activity.filters.organization_id || "");
+        const filterProject = upper(state.activity.filters.project_code || "");
+        const filterContract = String(state.activity.filters.organization_contract_id || "");
+        const filteredTotal = activityFilteredTotalCount();
+        const canSelectAllFiltered = filteredTotal > selectedCount;
+        const allFilteredSelected = filteredTotal > 0 && selectedCount >= filteredTotal;
+        const selectingAllFiltered = Boolean(state.activity.selectingAllFiltered);
+        const selectedRows = asArray(state.activity.items).filter((row) => state.activity.selectedIds.has(Number(row.id || 0)));
+        const selectedProjects = Array.from(new Set(selectedRows.map((row) => upper(row.project_code || "")).filter(Boolean)));
+        const selectedContracts = Array.from(new Set(selectedRows.map((row) => String(row.organization_contract_id || "")).filter(Boolean)));
+        const paymentProject = selectedProjects.length === 1 ? selectedProjects[0] : selectedProjects.length === 0 ? filterProject : "";
+        const paymentContract = selectedContracts.length === 1 ? selectedContracts[0] : selectedContracts.length === 0 ? filterContract : "";
+        const selectedPaymentItemIds = asArray(state.activity.bulkPaymentItemIds).map((id) => Number(id || 0)).filter((id) => id > 0);
         return `
             <div class="consultant-activity-bulk-bar">
-                <strong>${selectedCount} فعالیت انتخاب شده</strong>
-                <select class="module-crud-select" data-pms-bulk-template>${renderPmsTemplateOptions("", "انتخاب PMS Template")}</select>
-                <label class="contractor-settings-checkbox-wrap"><input type="checkbox" data-pms-bulk-overwrite><span>Overwrite</span></label>
-                <button type="button" class="btn btn-primary" data-contractor-catalog-action="bulk-apply-pms">اعمال PMS Template</button>
+                <div class="consultant-activity-bulk-selection">
+                    <strong>${selectedCount} فعالیت انتخاب شده</strong>
+                    ${canSelectAllFiltered ? `
+                        <button type="button" class="btn btn-secondary" data-contractor-catalog-action="select-all-filtered-activities" ${selectingAllFiltered ? "disabled" : ""}>
+                            ${selectingAllFiltered ? "در حال انتخاب..." : `انتخاب همه ${filteredTotal} ردیف فیلترشده`}
+                        </button>
+                    ` : allFilteredSelected ? `<span class="doc-muted-pill">همه ردیف‌های فیلترشده انتخاب شده‌اند</span>` : ""}
+                    <button type="button" class="btn btn-secondary" data-contractor-catalog-action="clear-activity-selection">پاک کردن انتخاب</button>
+                </div>
+                <div class="consultant-activity-bulk-group">
+                    <select class="module-crud-select" data-pms-bulk-template>${renderPmsTemplateOptions("", "انتخاب PMS Template")}</select>
+                    <label class="contractor-settings-checkbox-wrap"><input type="checkbox" data-pms-bulk-overwrite><span>Overwrite</span></label>
+                    <button type="button" class="btn btn-primary" data-contractor-catalog-action="bulk-apply-pms">اعمال PMS Template</button>
+                    <button type="button" class="btn btn-secondary" data-contractor-catalog-action="bulk-disconnect-pms">قطع اتصال PMS</button>
+                </div>
                 <button type="button" class="btn btn-secondary" data-contractor-catalog-action="quick-without-pms">فقط بدون PMS</button>
+                <span class="consultant-activity-bulk-divider"></span>
+                <div class="consultant-activity-bulk-group consultant-activity-bulk-group-wide">
+                    <label class="contractor-settings-checkbox-wrap"><input type="checkbox" data-activity-bulk-enable="payment_contract_item"><span>BOQ</span></label>
+                    <div class="consultant-activity-bulk-boq-picker">
+                        <select class="module-crud-select consultant-activity-bulk-payment" data-activity-bulk-field="payment_contract_item_ids" multiple size="4" ${paymentProject ? "" : "disabled"}>
+                            ${renderPaymentContractItemMultiOptions(paymentProject, paymentContract, selectedPaymentItemIds)}
+                        </select>
+                        <div data-bulk-boq-selected>
+                            ${paymentProject ? renderBulkPaymentItemChips(selectedPaymentItemIds) : `<span class="muted">برای تخصیص BOQ، فعالیت‌های یک پروژه را انتخاب کنید.</span>`}
+                        </div>
+                    </div>
+                </div>
+                <span class="consultant-activity-bulk-divider"></span>
+                <label class="contractor-settings-checkbox-wrap"><input type="checkbox" data-activity-bulk-enable="reference"><span>مرجع</span></label>
+                <select class="module-crud-select" data-activity-bulk-field="organization_id">${renderOrganizationOptions(filterOrganization, "پروژه / بدون سازمان")}</select>
+                <select class="module-crud-select" data-activity-bulk-field="organization_contract_id">${renderContractOptions(filterOrganization, "", "همه قراردادها")}</select>
+                <label class="contractor-settings-checkbox-wrap"><input type="checkbox" data-activity-bulk-enable="work_package"><span>پکیج کاری</span></label>
+                <input class="module-crud-input consultant-activity-bulk-input" data-activity-bulk-field="work_package" value="" placeholder="T202-PKG-001">
+                <button type="button" class="btn btn-primary" data-contractor-catalog-action="bulk-update-activity">اعمال ویرایش</button>
+            </div>
+        `;
+    }
+
+    function renderActivityPager(info) {
+        return `
+            <div class="general-pager consultant-activity-pager">
+                <div class="general-pager-left">نمایش ${info.from}-${info.to} از ${info.total}</div>
+                <div class="general-pager-right">
+                    <select class="module-crud-select consultant-activity-page-size" data-activity-page-size>
+                        ${[25, 50, 100, 200].map((size) => `<option value="${size}"${Number(info.pageSize) === size ? " selected" : ""}>${size}</option>`).join("")}
+                    </select>
+                    <button class="btn-archive-icon" type="button" ${info.page <= 1 ? "disabled" : ""} data-contractor-catalog-action="activity-page" data-page="${info.page - 1}" title="قبلی"><span class="material-icons-round">chevron_right</span></button>
+                    <span>صفحه ${info.page} از ${info.totalPages}</span>
+                    <button class="btn-archive-icon" type="button" ${info.page >= info.totalPages ? "disabled" : ""} data-contractor-catalog-action="activity-page" data-page="${info.page + 1}" title="بعدی"><span class="material-icons-round">chevron_left</span></button>
+                </div>
             </div>
         `;
     }
@@ -1993,16 +2441,22 @@
 
     function renderActivityCard() {
         const rows = asArray(state.activity.items);
-        const filteredRows = filteredActivityRows();
-        const activeCount = rows.filter((row) => Boolean(row.is_active)).length;
-        const inactiveCount = rows.length - activeCount;
+        const pageInfo = activityPagedRows(rows);
+        const activitySummary = activitySummaryFromRows(rows);
+        const activeCount = activitySummary.active;
+        const inactiveCount = activitySummary.inactive;
         const filterProject = norm(state.activity.filters.project_code);
         const filterOrganization = String(state.activity.filters.organization_id || "");
         const filterContract = String(state.activity.filters.organization_contract_id || "");
         const filterPmsStatus = String(state.activity.filters.pms_status || "");
         const filterPmsTemplate = String(state.activity.filters.pms_template_id || "");
+        const filterBoqStatus = String(state.activity.filters.boq_status || "");
+        const filterWorkPackage = String(state.activity.filters.work_package || "");
+        const filterDefaultLocation = String(state.activity.filters.default_location || "");
+        const filterDirectionLocation = String(state.activity.filters.direction_location || "");
+        const filterFloor = String(state.activity.filters.floor || "");
         const selectedCount = state.activity.selectedIds.size;
-        const selectionSummary = activityFilteredSelectionSummary(filteredRows);
+        const selectionSummary = activityFilteredSelectionSummary(rows);
         const pmsSummary = pmsSummaryFromRows(rows);
         const canUpdate = canUpdateSettings();
         return `
@@ -2013,7 +2467,7 @@
                         <p class="contractor-settings-card-subtitle">مدیریت کاتالوگ فعالیت‌ها و وضعیت اتصال آن‌ها به PMS Template.</p>
                     </div>
                     <div class="contractor-settings-card-meta">
-                        <span class="doc-muted-pill">کل: ${rows.length}</span>
+                        <span class="doc-muted-pill">کل: ${activitySummary.total}</span>
                         <span class="doc-muted-pill">فعال: ${activeCount}</span>
                         <span class="doc-muted-pill">غیرفعال: ${inactiveCount}</span>
                         <span class="doc-muted-pill">دارای PMS: ${pmsSummary.mapped}</span>
@@ -2046,20 +2500,44 @@
                         </select>
                     </div>
                     <div class="module-crud-form-field">
+                        <label>BOQ صورت‌وضعیت</label>
+                        <select class="module-crud-select" data-contractor-catalog-filter="boq_status">
+                            <option value=""${!filterBoqStatus ? " selected" : ""}>همه</option>
+                            <option value="with_boq"${filterBoqStatus === "with_boq" ? " selected" : ""}>دارای BOQ</option>
+                            <option value="without_boq"${filterBoqStatus === "without_boq" ? " selected" : ""}>بدون BOQ</option>
+                        </select>
+                    </div>
+                    <div class="module-crud-form-field">
                         <label>Template</label>
                         <select class="module-crud-select" data-contractor-catalog-filter="pms_template_id">${renderPmsTemplateOptions(filterPmsTemplate)}</select>
                     </div>
+                    <div class="module-crud-form-field">
+                        <label>پکیج کاری</label>
+                        <input class="module-crud-input" data-contractor-catalog-filter="work_package" type="search" value="${esc(filterWorkPackage)}" placeholder="T202-PKG...">
+                    </div>
+                    <div class="module-crud-form-field">
+                        <label>بلوک</label>
+                        <input class="module-crud-input" data-contractor-catalog-filter="default_location" type="search" value="${esc(filterDefaultLocation)}" placeholder="مثلاً BLOCK یا Zone...">
+                    </div>
+                    <div class="module-crud-form-field">
+                        <label>جهت / محل</label>
+                        <input class="module-crud-input" data-contractor-catalog-filter="direction_location" type="search" value="${esc(filterDirectionLocation)}" placeholder="مثلاً Axis یا North...">
+                    </div>
+                    <div class="module-crud-form-field">
+                        <label>طبقه</label>
+                        <input class="module-crud-input" data-contractor-catalog-filter="floor" type="search" value="${esc(filterFloor)}" placeholder="B01 / L10...">
+                    </div>
                     <div class="module-crud-form-field consultant-activity-search">
                         <label>جستجو</label>
-                        <input class="module-crud-input" data-activity-search type="search" value="${esc(state.activity.searchText)}" placeholder="کد، عنوان، تیپ، پکیج کاری، WBS، واحد یا محل...">
+                        <input class="module-crud-input" data-activity-search type="search" value="${esc(state.activity.searchText)}" placeholder="کد، عنوان، تیپ، پکیج کاری، WBS، واحد، بلوک یا جهت / محل...">
                     </div>
-                    <div class="contractor-catalog-filter-group" role="group" aria-label="فیلتر وضعیت فعالیت">
+                    <div class="contractor-catalog-filter-group consultant-activity-status-filter" role="group" aria-label="فیلتر وضعیت فعالیت">
                         ${activityStatusButton("all", "همه")}
                         ${activityStatusButton("active", "فعال")}
                         ${activityStatusButton("inactive", "غیرفعال")}
                     </div>
                     ${canUpdate ? `
-                        <button type="button" class="btn btn-primary contractor-catalog-add-btn" data-contractor-catalog-action="open-activity-drawer">
+                        <button type="button" class="btn btn-primary contractor-catalog-add-btn consultant-activity-add-action" data-contractor-catalog-action="open-activity-drawer">
                             <span class="material-icons-round">add</span>
                             افزودن فعالیت
                         </button>
@@ -2069,6 +2547,7 @@
                 ${renderActivityDuplicateBanner()}
                 ${renderActivityImportErrors()}
                 ${renderActivityBulkBar(selectedCount)}
+                ${renderActivityPager(pageInfo)}
 
                 <div class="module-crud-table-wrap contractor-catalog-table-wrap">
                     <table class="module-crud-table">
@@ -2099,16 +2578,19 @@
                                 <th>دامنه</th>
                                 <th>مرجع</th>
                                 <th>واحد</th>
-                                <th>محل</th>
+                                <th>بلوک</th>
+                                <th>جهت / محل</th>
+                                <th>BOQ صورت‌وضعیت</th>
                                 <th>PMS Template</th>
                                 <th>وضعیت PMS</th>
                                 <th>وضعیت</th>
                                 <th>عملیات</th>
                             </tr>
                         </thead>
-                        <tbody>${renderActivityRows(filteredRows)}</tbody>
+                        <tbody>${renderActivityRows(pageInfo.rows)}</tbody>
                     </table>
                 </div>
+                ${renderActivityPager(pageInfo)}
             </section>
         `;
     }
@@ -2286,10 +2768,12 @@
                     </div>
                     <div class="contractor-settings-drawer-body">
                         <input type="hidden" data-activity-form-field="id" value="${esc(editing.id || "")}">
+                        <input type="hidden" data-activity-form-field="direction_location" value="${esc(editing.direction_location || "")}">
                         <div class="module-crud-form-grid">
                             <div class="module-crud-form-field"><label>پروژه</label><select class="module-crud-select" data-activity-form-field="project_code" ${canUpdate ? "" : "disabled"}>${renderProjectOptions(editing.project_code || "", "انتخاب پروژه")}</select></div>
                             <div class="module-crud-form-field"><label>سازمان</label><select class="module-crud-select" data-activity-form-field="organization_id" ${canUpdate ? "" : "disabled"}>${renderOrganizationOptions(organizationId, "پروژه‌محور / همه سازمان‌ها")}</select></div>
                             <div class="module-crud-form-field"><label>قرارداد</label><select class="module-crud-select" data-activity-form-field="organization_contract_id" ${canUpdate ? "" : "disabled"}>${renderContractOptions(organizationId, editing.organization_contract_id || "", "همه قراردادهای سازمان")}</select></div>
+                            <div class="module-crud-form-field"><label>BOQ صورت‌وضعیت</label><select class="module-crud-select" data-activity-form-field="payment_contract_item_id" ${canUpdate ? "" : "disabled"}>${renderPaymentContractItemOptions(editing.project_code || "", editing.organization_contract_id || "", editing.payment_contract_item_id || "", "بدون آیتم BOQ")}</select></div>
                             <div class="module-crud-form-field"><label>کد فعالیت</label><input class="module-crud-input" data-activity-form-field="activity_code" type="text" value="${esc(editing.activity_code || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>عنوان فعالیت</label><input class="module-crud-input" data-activity-form-field="activity_title" type="text" value="${esc(editing.activity_title || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>تیپ</label><input class="module-crud-input" data-activity-form-field="activity_type" type="text" value="${esc(editing.activity_type || "")}" ${canUpdate ? "" : "disabled"}></div>
@@ -2298,7 +2782,6 @@
                             <div class="module-crud-form-field"><label>WBS</label><input class="module-crud-input" data-activity-form-field="wbs_code" type="text" value="${esc(editing.wbs_code || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>پکیج کاری</label><input class="module-crud-input" data-activity-form-field="work_package" type="text" value="${esc(editing.work_package || "")}" placeholder="T202-PKG0001" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>مقدار</label><input class="module-crud-input" data-activity-form-field="default_quantity" type="number" min="0" step="0.01" value="${esc(editing.default_quantity ?? "")}" ${canUpdate ? "" : "disabled"}></div>
-                            <div class="module-crud-form-field"><label>محل پیش‌فرض</label><input class="module-crud-input" data-activity-form-field="default_location" type="text" value="${esc(editing.default_location || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>واحد پیش‌فرض</label><input class="module-crud-input" data-activity-form-field="default_unit" type="text" value="${esc(editing.default_unit || "")}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field"><label>ترتیب</label><input class="module-crud-input" data-activity-form-field="sort_order" type="number" min="0" step="1" value="${esc(editing.sort_order ?? activityNextSortOrder())}" ${canUpdate ? "" : "disabled"}></div>
                             <div class="module-crud-form-field contractor-settings-checkbox-field"><label class="contractor-settings-checkbox-wrap"><input data-activity-form-field="is_active" type="checkbox" ${editing.is_active === false ? "" : "checked"} ${canUpdate ? "" : "disabled"}><span>فعال باشد</span></label></div>
@@ -2422,6 +2905,8 @@
     function readFormValues(card) {
         const catalogType = String(card?.dataset?.catalogType || "").trim();
         const idInput = card.querySelector('[data-catalog-form-field="id"]');
+        const projectInput = card.querySelector('[data-catalog-form-field="project_code"]');
+        const floorInput = card.querySelector('[data-catalog-form-field="floor_code"]');
         const codeInput = card.querySelector('[data-catalog-form-field="code"]');
         const labelInput = card.querySelector('[data-catalog-form-field="label"]');
         const categoryInput = card.querySelector('[data-catalog-form-field="category"]');
@@ -2435,6 +2920,8 @@
         return {
             catalog_type: catalogType,
             id: id > 0 ? id : null,
+            project_code: upper(projectInput && "value" in projectInput ? projectInput.value : ""),
+            floor_code: upper(floorInput && "value" in floorInput ? floorInput.value : ""),
             code: upper(codeInput && "value" in codeInput ? codeInput.value : ""),
             label: norm(labelInput && "value" in labelInput ? labelInput.value : ""),
             category: norm(categoryInput && "value" in categoryInput ? categoryInput.value : ""),
@@ -2495,6 +2982,25 @@
                         is_active: parseCatalogActiveFlag(parts[offset + 6], true),
                     };
                 }
+                if (isLocationCatalog(catalogType) && hasDelimiter && parts.length >= 4) {
+                    const looksLikeRowNumber = /^\d+$/.test(parts[0] || "") && upper(parts[1] || "");
+                    const offset = looksLikeRowNumber ? 1 : 0;
+                    const projectCode = upper(parts[offset] || "");
+                    const code = upper(parts[offset + 1] || "");
+                    const floorCode = upper(parts[offset + 2] || "");
+                    const label = norm(parts[offset + 3] || "");
+                    const sortOrderRaw = looksLikeRowNumber ? parts[0] : parts[offset + 4] || "";
+                    const sortOrder = Number(sortOrderRaw || 0);
+                    if (!projectCode || !code || !label) return null;
+                    return {
+                        project_code: projectCode,
+                        code,
+                        floor_code: floorCode || null,
+                        label,
+                        sort_order: Number.isFinite(sortOrder) && sortOrder > 0 ? sortOrder : (index + 1) * 10,
+                        is_active: parseCatalogActiveFlag(parts[offset + 5], true),
+                    };
+                }
                 const code = hasDelimiter ? upper(parts[0] || "") : "";
                 const label = hasDelimiter ? norm(parts[1] || parts[0] || "") : norm(parts[1] || "");
                 const sortOrderRaw = hasDelimiter ? parts[2] : "";
@@ -2516,6 +3022,7 @@
             id: "",
             code: "",
             label: "",
+            floor_code: "",
             category: "",
             main_group: "",
             subgroup: "",
@@ -2580,6 +3087,8 @@
         const spec = activeReportSpec();
         state.contractor.editingItem = {
             id: values.id || "",
+            project_code: values.project_code || "",
+            floor_code: values.floor_code || "",
             code: values.code || "",
             label: values.label || "",
             category: values.category || "",
@@ -2627,6 +3136,7 @@
             project_code: upper(values.project_code || state.activity.filters.project_code || ""),
             organization_id: String(values.organization_id ?? state.activity.filters.organization_id ?? ""),
             organization_contract_id: String(values.organization_contract_id ?? state.activity.filters.organization_contract_id ?? ""),
+            payment_contract_item_id: String(values.payment_contract_item_id ?? ""),
             activity_code: upper(values.activity_code || ""),
             activity_title: norm(values.activity_title || ""),
             activity_type: norm(values.activity_type || ""),
@@ -2635,7 +3145,6 @@
             wbs_code: norm(values.wbs_code || ""),
             work_package: norm(values.work_package || ""),
             default_quantity: values.default_quantity ?? "",
-            default_location: norm(values.default_location || ""),
             default_unit: norm(values.default_unit || ""),
             sort_order: values.sort_order ?? activityNextSortOrder(),
             is_active: values.is_active !== false && values.is_active !== "0",
@@ -2720,6 +3229,17 @@
         contractSelect.innerHTML = renderContractOptions(organizationId, current, "همه قراردادهای سازمان");
     }
 
+    function setActivityPaymentItemOptions(card, current = "") {
+        if (!(card instanceof HTMLElement)) return;
+        const paymentSelect = card.querySelector('[data-activity-form-field="payment_contract_item_id"]');
+        if (!(paymentSelect instanceof HTMLSelectElement)) return;
+        const projectEl = card.querySelector('[data-activity-form-field="project_code"]');
+        const contractEl = card.querySelector('[data-activity-form-field="organization_contract_id"]');
+        const projectCode = projectEl && "value" in projectEl ? projectEl.value : "";
+        const contractId = contractEl && "value" in contractEl ? contractEl.value : "";
+        paymentSelect.innerHTML = renderPaymentContractItemOptions(projectCode, contractId, current, "بدون آیتم BOQ");
+    }
+
     function setActivityFormValues(card, values = {}) {
         if (!(card instanceof HTMLElement)) return;
         const organizationId = String(values.organization_id || "");
@@ -2736,6 +3256,7 @@
                 fieldEl.value = String(values[field] ?? fallback);
             }
         });
+        setActivityPaymentItemOptions(card, values.payment_contract_item_id || "");
         const titleEl = card.querySelector("[data-activity-form-title]");
         if (titleEl) {
             titleEl.textContent = values.id ? "ویرایش فعالیت اجرایی" : "افزودن فعالیت اجرایی";
@@ -2748,6 +3269,7 @@
             project_code: norm(state.activity.filters.project_code),
             organization_id: String(state.activity.filters.organization_id || ""),
             organization_contract_id: String(state.activity.filters.organization_contract_id || ""),
+            payment_contract_item_id: "",
             activity_code: "",
             activity_title: "",
             activity_type: "",
@@ -2756,7 +3278,7 @@
             wbs_code: "",
             work_package: "",
             default_quantity: "",
-            default_location: "",
+            direction_location: "",
             default_unit: "",
             sort_order: activityNextSortOrder(),
             is_active: true,
@@ -2776,6 +3298,7 @@
             project_code: upper(readValue("project_code")),
             organization_id: Number(readValue("organization_id") || 0) || null,
             organization_contract_id: Number(readValue("organization_contract_id") || 0) || null,
+            payment_contract_item_id: Number(readValue("payment_contract_item_id") || 0) || null,
             activity_code: upper(readValue("activity_code")),
             activity_title: norm(readValue("activity_title")),
             activity_type: norm(readValue("activity_type")),
@@ -2784,7 +3307,8 @@
             wbs_code: norm(readValue("wbs_code")),
             work_package: norm(readValue("work_package")),
             default_quantity: readValue("default_quantity") === "" ? null : Number(readValue("default_quantity")),
-            default_location: norm(readValue("default_location")),
+            default_location: "",
+            direction_location: norm(readValue("direction_location")),
             default_unit: norm(readValue("default_unit")),
             sort_order: Number.isFinite(sortOrder) ? sortOrder : 0,
             is_active: Boolean(activeEl && "checked" in activeEl ? activeEl.checked : true),
@@ -2832,6 +3356,29 @@
         `;
     }
 
+    function renderMaterialCatalogFilters(filteredCount, totalCount) {
+        const activeCount = materialFiltersActiveCount();
+        return `
+            <div class="contractor-material-filter-bar" data-material-catalog-filters>
+                <div class="contractor-material-filter-head">
+                    <span class="material-icons-round">filter_alt</span>
+                    <strong>فیلترها</strong>
+                    <small>${esc(filteredCount)} از ${esc(totalCount)} ردیف</small>
+                </div>
+                <div class="contractor-material-filter-grid">
+                    ${materialFilterSelectHtml("category", "رشته")}
+                    ${materialFilterSelectHtml("main_group", "گروه اصلی")}
+                    ${materialFilterSelectHtml("subgroup", "زیرگروه")}
+                    ${materialFilterSelectHtml("unit", "واحد")}
+                    <button type="button" class="btn btn-secondary contractor-material-filter-clear" data-contractor-catalog-action="clear-material-filters" ${activeCount ? "" : "disabled"}>
+                        <span class="material-icons-round">filter_alt_off</span>
+                        پاک کردن
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
     function renderContractorCatalogDrawer() {
         const spec = activeReportSpec();
         const editing = state.contractor.editingItem || {};
@@ -2854,9 +3401,24 @@
                     <div class="contractor-settings-drawer-body">
                         <input type="hidden" data-catalog-form-field="id" value="${esc(editing.id || "")}">
                         <div class="module-crud-form-grid">
+                            ${isLocationCatalog(spec.key) ? `
+                                <div class="module-crud-form-field">
+                                    <label>پروژه</label>
+                                    <select class="module-crud-select" data-catalog-form-field="project_code" ${canUpdate ? "" : "disabled"}>
+                                        ${renderProjectOptions(editing.project_code || "", "انتخاب پروژه")}
+                                    </select>
+                                </div>
+                                <div class="module-crud-form-field">
+                                    <label>طبقه</label>
+                                    <select class="module-crud-select" data-catalog-form-field="floor_code" ${canUpdate ? "" : "disabled"}>
+                                        ${renderLevelOptions(editing.floor_code || "", "بدون طبقه خاص")}
+                                    </select>
+                                </div>
+                            ` : ""}
                             <div class="module-crud-form-field">
-                                <label>کد</label>
-                                <input class="module-crud-input" data-catalog-form-field="code" type="text" value="${esc(editing.code || "")}" ${canUpdate ? "" : "disabled"}>
+                                <label>${isMaterialCatalog(spec.key) ? "کد مصالح" : "کد"}</label>
+                                <input class="module-crud-input" data-catalog-form-field="code" type="text" value="${esc(editing.code || "")}" placeholder="${isMaterialCatalog(spec.key) ? "خالی بماند: تولید خودکار" : ""}" ${canUpdate ? "" : "disabled"}>
+                                ${isMaterialCatalog(spec.key) ? `<small class="contractor-material-code-hint">بعد از ثبت هم می‌توانید کد مصالح را ویرایش کنید.</small>` : ""}
                             </div>
                             <div class="module-crud-form-field">
                                 <label>عنوان</label>
@@ -2877,8 +3439,9 @@
                                 </div>
                                 <div class="module-crud-form-field">
                                     <label>واحد</label>
-                                    <input class="module-crud-input" data-catalog-form-field="unit" type="text" value="${esc(editing.unit || "")}" ${canUpdate ? "" : "disabled"}>
+                                    <input class="module-crud-input" data-catalog-form-field="unit" list="contractor-material-unit-list" type="text" value="${esc(editing.unit || "")}" ${canUpdate ? "" : "disabled"}>
                                 </div>
+                                ${materialDatalistHtml("contractor-material-unit-list", unitCatalogValues())}
                             ` : ""}
                             <div class="module-crud-form-field">
                                 <label>ترتیب</label>
@@ -2905,7 +3468,7 @@
         const categoryValues = materialCatalogValues("category");
         const mainGroupValues = materialCatalogValues("main_group");
         const subgroupValues = materialCatalogValues("subgroup");
-        const unitValues = materialCatalogValues("unit");
+        const unitValues = unitCatalogValues();
         return `
             <div class="contractor-material-single-card" data-material-single-form>
                 <div class="contractor-material-single-head">
@@ -2917,8 +3480,9 @@
                 </div>
                 <div class="contractor-material-single-grid">
                     <label class="module-crud-form-field">
-                        <span>کد مصالح *</span>
-                        <input class="module-crud-input" data-material-single-field="code" type="text" placeholder="مثلاً ABN-01-001" ${canUpdate ? "" : "disabled"}>
+                        <span>کد مصالح</span>
+                        <input class="module-crud-input" data-material-single-field="code" type="text" placeholder="خالی بماند: کد خودکار مثل MAT0001" ${canUpdate ? "" : "disabled"}>
+                        <small class="contractor-material-code-hint">اگر خالی بماند، سیستم کد بعدی را خودکار ثبت می‌کند.</small>
                     </label>
                     <label class="module-crud-form-field">
                         <span>رسته *</span>
@@ -2967,14 +3531,15 @@
         const isOpen = Boolean(catalogType && spec && canBulkAddCatalog(catalogType));
         const canUpdate = canUpdateSettings();
         const isMaterial = isMaterialCatalog(catalogType);
+        const isLocation = isLocationCatalog(catalogType);
         const mode = isMaterial ? contractorBulkMode() : "bulk";
         return `
             <div class="contractor-settings-drawer" data-contractor-bulk-catalog-drawer ${isOpen ? "" : "hidden"}>
                 <div class="contractor-settings-drawer-backdrop" data-contractor-catalog-action="close-bulk-drawer"></div>
-                <section class="contractor-settings-drawer-panel contractor-settings-bulk-panel" data-bulk-catalog-type="${esc(catalogType || "")}" role="dialog" aria-modal="true" aria-label="${esc(isMaterial ? "افزودن مصالح" : "افزودن گروهی")}">
+                <section class="contractor-settings-drawer-panel contractor-settings-bulk-panel" data-bulk-catalog-type="${esc(catalogType || "")}" role="dialog" aria-modal="true" aria-label="${esc(isMaterial ? "افزودن مصالح" : isLocation ? "Import محل‌ها" : "افزودن گروهی")}">
                     <div class="contractor-settings-drawer-header">
                         <div>
-                            <h3>${isMaterial ? "افزودن مصالح" : "افزودن گروهی"}</h3>
+                            <h3>${isMaterial ? "افزودن مصالح" : isLocation ? "Import محل‌های پروژه" : "افزودن گروهی"}</h3>
                             <p>${esc(spec?.navTitle || spec?.title || "")}</p>
                         </div>
                         <button type="button" class="btn-archive-icon" data-contractor-catalog-action="close-bulk-drawer" title="بستن">
@@ -3000,6 +3565,8 @@
                             <strong>هر آیتم در یک خط</strong>
                             <span>${isMaterial
                                 ? `فرمت مصالح مثل Excel: <code>ردیف | کد | رسته | گروه اصلی | زیرگروه | شرح مصالح | واحد | وضعیت</code>.`
+                                : isLocation
+                                  ? `فرمت محل‌ها: <code>کد پروژه | کد محل | طبقه | عنوان محل | ترتیب | وضعیت</code>. کد محل داخل هر پروژه نباید تکراری باشد.`
                                 : `فرمت پیشنهادی: <code>CODE | عنوان | ترتیب</code>. اگر کد ننویسید، سیستم کد خودکار می‌سازد.`
                             }</span>
                         </div>
@@ -3016,12 +3583,27 @@
                                 </div>
                             </div>
                         ` : ""}
+                        ${isLocation ? `
+                            <div class="contractor-settings-activity-import">
+                                <div>
+                                    <strong>Import Excel محل‌ها</strong>
+                                    <span>قالب اکسل با ستون‌های پروژه، کد محل، طبقه، عنوان محل و وضعیت ساخته می‌شود.</span>
+                                </div>
+                                <div class="contractor-settings-activity-import-actions">
+                                    <button type="button" class="btn btn-secondary" data-contractor-catalog-action="download-location-template">Template محل‌ها</button>
+                                    <input class="module-crud-input" data-location-import-file type="file" accept=".xlsx" ${canUpdate ? "" : "disabled"}>
+                                    <button type="button" class="btn btn-primary" data-contractor-catalog-action="import-location-excel" ${canUpdate ? "" : "disabled"}>Import محل‌ها</button>
+                                </div>
+                            </div>
+                        ` : ""}
                         <textarea
                             class="module-crud-textarea contractor-settings-bulk-textarea"
                             data-bulk-catalog-field="items"
                             rows="12"
                             placeholder="${isMaterialCatalog(catalogType)
                                 ? `1 | ABN-01-001 | ابنیه | سیمان، آهک، گچ و پودرها | سیمان | سیمان پرتلند تیپ 1 | تن | فعال&#10;2 | ABN-01-002 | ابنیه | سیمان، آهک، گچ و پودرها | سیمان | سیمان پرتلند تیپ 2 | تن | فعال`
+                                : isLocationCatalog(catalogType)
+                                  ? `T202 | DECK-A-EAST | L01 | Deck A - East side | 10 | فعال&#10;T202 | BLOCK-B-SOUTH | L02 | Block B - South side | 20 | فعال`
                                 : `MAT-001 | سیمان تیپ ۲ | 10&#10;MAT-002 | میلگرد A3 | 20&#10;شن و ماسه`
                             }"
                             ${canUpdate ? "" : "disabled"}
@@ -3048,6 +3630,7 @@
         const activeCount = rows.filter((row) => Boolean(row.is_active)).length;
         const inactiveCount = rows.length - activeCount;
         const canUpdate = canUpdateSettings();
+        const showSimpleAddButton = canUpdate && !isMaterialCatalog(spec.key);
         return `
             <section class="general-settings-card contractor-settings-card contractor-settings-card-wide contractor-report-catalog-panel" data-catalog-type="${esc(spec.key)}" role="tabpanel">
                 <div class="contractor-settings-card-head">
@@ -3067,15 +3650,21 @@
                 </div>
 
                 <div class="contractor-catalog-toolbar">
-                    <div class="module-crud-form-field contractor-catalog-search">
-                        <label>جستجو</label>
+                    <div class="module-crud-form-field contractor-catalog-search ${state.contractor.searchText ? "has-value" : ""}">
+                        <label>${isMaterialCatalog(spec.key) ? "جستجوی مصالح" : "جستجو"}</label>
+                        <div class="contractor-catalog-search-control">
+                            <span class="material-icons-round">search</span>
                         <input
                             class="module-crud-input"
                             data-contractor-catalog-search
                             type="search"
                             value="${esc(state.contractor.searchText)}"
-                            placeholder="جستجو در ${esc(spec.navTitle || spec.title)}..."
+                                placeholder="${isMaterialCatalog(spec.key) ? "کد، شرح مصالح، گروه، زیرگروه یا واحد..." : `جستجو در ${esc(spec.navTitle || spec.title)}...`}"
                         >
+                            <button type="button" class="contractor-catalog-search-clear" data-contractor-catalog-action="clear-catalog-search" title="پاک کردن جستجو" ${state.contractor.searchText ? "" : "hidden"}>
+                                <span class="material-icons-round">close</span>
+                            </button>
+                        </div>
                     </div>
                     <div class="contractor-catalog-filter-group" role="group" aria-label="فیلتر وضعیت">
                         ${statusFilterButton("all", "همه")}
@@ -3089,19 +3678,33 @@
                                 ${isMaterialCatalog(spec.key) ? "افزودن تکی / گروهی" : "افزودن گروهی"}
                             </button>
                         ` : ""}
+                        ${showSimpleAddButton ? `
                         <button type="button" class="btn btn-primary contractor-catalog-add-btn" data-contractor-catalog-action="open-drawer">
                             <span class="material-icons-round">add</span>
                             افزودن
                         </button>
+                        ` : ""}
                     ` : ""}
                 </div>
 
-                <div class="module-crud-table-wrap contractor-catalog-table-wrap">
-                    <table class="module-crud-table">
+                ${isMaterialCatalog(spec.key) ? renderMaterialCatalogFilters(filteredRows.length, rows.length) : ""}
+
+                <div class="module-crud-table-wrap contractor-catalog-table-wrap ${isMaterialCatalog(spec.key) ? "contractor-material-table-wrap" : ""}">
+                    <table class="module-crud-table ${isMaterialCatalog(spec.key) ? "contractor-material-table" : ""}">
                         <thead>
                             ${isMaterialCatalog(spec.key) ? `
                                 <tr>
-                                    ${materialExcelColumns().map((column) => `<th>${esc(column.label)}</th>`).join("")}
+                                    ${materialExcelColumns().map((column) => `<th class="contractor-material-col-${esc(column.key)}">${esc(column.label)}</th>`).join("")}
+                                    <th>وضعیت</th>
+                                    <th>عملیات</th>
+                                </tr>
+                            ` : isLocationCatalog(spec.key) ? `
+                                <tr>
+                                    <th>پروژه</th>
+                                    <th>کد</th>
+                                    <th>طبقه</th>
+                                    <th>عنوان</th>
+                                    <th>ترتیب</th>
                                     <th>وضعیت</th>
                                     <th>عملیات</th>
                                 </tr>
@@ -3130,11 +3733,15 @@
         root.classList.add("is-loading");
         try {
             const legacyPayload = await request(LEGACY_ENDPOINT);
+            state.contractor.projects = asArray(legacyPayload.projects);
+            state.contractor.levels = asArray(legacyPayload.levels);
             state.catalogs = legacyPayload.catalogs || {
                 role: [],
                 work_section: [],
+                location: [],
                 equipment: [],
                 material: [],
+                unit: [],
                 equipment_status: [],
                 attachment_type: [],
                 issue_type: [],
@@ -3176,20 +3783,40 @@
         if (state.loading && !force) return false;
         const root = getActivityRoot();
         if (!(root instanceof HTMLElement)) return false;
+        const token = activityCatalogRequests.start();
         state.loading = true;
         root.classList.add("is-loading");
         try {
-            const activityPayload = await request(`${ACTIVITY_ENDPOINT}${toQuery(state.activity.filters)}`);
+            const query = buildActivityCatalogQuery({
+                filters: state.activity.filters,
+                searchText: state.activity.searchText,
+                statusFilter: activityStatusFilterValue(),
+                page: Number(state.activity.page || 1),
+                pageSize: activityPageSizeValue(),
+            });
+            const activityPayload = await request(`${ACTIVITY_ENDPOINT}${toQuery(query)}`, { signal: token.signal });
+            if (!activityCatalogRequests.isCurrent(token)) return false;
             state.activity.items = asArray(activityPayload.items);
             state.activity.projects = asArray(activityPayload.projects);
             state.activity.organizations = asArray(activityPayload.organizations);
+            state.activity.paymentContractItems = asArray(activityPayload.payment_contract_items);
             state.activity.pmsTemplates = asArray(activityPayload.pms_templates);
             state.activity.pmsSummary = activityPayload.pms_summary || { total: state.activity.items.length, mapped: 0, none: 0, stale: 0 };
+            state.activity.activitySummary = activityPayload.activity_summary || {
+                total: Number(activityPayload.total ?? state.activity.items.length),
+                active: state.activity.items.filter((row) => Boolean(row.is_active)).length,
+                inactive: state.activity.items.filter((row) => !Boolean(row.is_active)).length,
+                max_sort_order: state.activity.items.reduce((max, row) => Math.max(max, Number(row.sort_order || 0)), 0),
+            };
+            state.activity.pagination = normalizeActivityPagination(
+                activityPayload.pagination,
+                state.activity.items.length,
+                Number(state.activity.page || 1),
+                activityPageSizeValue(),
+            );
+            state.activity.page = state.activity.pagination.page;
+            state.activity.pageSize = state.activity.pagination.pageSize;
             state.activity.duplicateActivityCodes = asArray(activityPayload.duplicate_activity_codes);
-            const visibleIds = new Set(state.activity.items.map((row) => Number(row.id || 0)).filter((id) => id > 0));
-            state.activity.selectedIds.forEach((id) => {
-                if (!visibleIds.has(id)) state.activity.selectedIds.delete(id);
-            });
             renderActivityCatalog();
             const activityCard = getActivityCard();
             if (activityCard instanceof HTMLElement) {
@@ -3197,11 +3824,14 @@
             }
             return true;
         } catch (error) {
+            if (activityCatalogRequests.isAbortError(error)) return false;
             notify("error", error.message || "بارگذاری کاتالوگ فعالیت‌های اجرایی ناموفق بود.");
             return false;
         } finally {
-            state.loading = false;
-            root.classList.remove("is-loading");
+            if (activityCatalogRequests.isCurrent(token)) {
+                state.loading = false;
+                root.classList.remove("is-loading");
+            }
         }
     }
 
@@ -3213,10 +3843,15 @@
         }
         const payload = readFormValues(card);
         const spec = specFor(payload.catalog_type);
-        if (!payload.code) {
+        if (isLocationCatalog(payload.catalog_type) && !payload.project_code) {
+            notify("error", "انتخاب پروژه برای محل الزامی است.");
+            return false;
+        }
+        if (!payload.code && !isMaterialCatalog(payload.catalog_type)) {
             notify("error", "کد آیتم الزامی است.");
             return false;
         }
+        if (!validateMaterialCodeBeforeSave(payload)) return false;
         if (!payload.label) {
             notify("error", "عنوان آیتم الزامی است.");
             return false;
@@ -3361,6 +3996,7 @@
                 ...(mainGroup ? { main_group: mainGroup } : {}),
             })
         );
+        setList("contractor-material-single-unit-list", unitCatalogValues());
     }
 
     function readMaterialSinglePayload(scope) {
@@ -3387,10 +4023,7 @@
         const scope = getContractorRoot()?.querySelector?.("[data-material-single-form]");
         if (!(scope instanceof HTMLElement)) return false;
         const payload = readMaterialSinglePayload(scope);
-        if (!payload.code) {
-            notify("error", "کد مصالح الزامی است.");
-            return false;
-        }
+        if (!validateMaterialCodeBeforeSave(payload)) return false;
         if (!payload.category) {
             notify("error", "رسته مصالح الزامی است.");
             return false;
@@ -3413,7 +4046,8 @@
                 state.catalogs = response.catalogs;
             }
             window.dispatchEvent(new CustomEvent("site-log-catalogs:updated"));
-            notify("success", "مصالح با موفقیت ثبت شد.");
+            const savedCode = upper(response.item?.code || payload.code || "");
+            notify("success", savedCode ? `مصالح با کد ${savedCode} ثبت شد.` : "مصالح با موفقیت ثبت شد.");
             state.contractor.bulkCatalog = keepOpen ? "material" : null;
             state.contractor.bulkMode = keepOpen ? "single" : "bulk";
             renderLegacyCatalogs();
@@ -3437,7 +4071,7 @@
         }
         const catalogType = String(state.contractor.bulkCatalog || activeReportCatalog() || "").trim();
         if (!canBulkAddCatalog(catalogType)) {
-            notify("error", "افزودن گروهی فقط برای مصالح و تجهیزات فعال است.");
+            notify("error", "افزودن گروهی فقط برای مصالح، تجهیزات و محل‌ها فعال است.");
             return false;
         }
         const drawer = getContractorRoot()?.querySelector?.("[data-contractor-bulk-catalog-drawer]");
@@ -3556,6 +4190,81 @@
         }
     }
 
+    async function downloadLocationTemplate(actionEl) {
+        actionEl?.setAttribute?.("disabled", "disabled");
+        const fetcher = typeof window.fetchWithAuth === "function" ? window.fetchWithAuth : window.fetch.bind(window);
+        try {
+            const response = await fetcher(`${LEGACY_ENDPOINT}/location/template`);
+            if (!response.ok) {
+                let message = `دانلود تمپلت محل‌ها ناموفق بود (${response.status})`;
+                try {
+                    const payload = await response.clone().json();
+                    message = payload.detail || payload.message || message;
+                } catch (_) {}
+                throw new Error(message);
+            }
+            const blob = await response.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = objectUrl;
+            anchor.download = "site_log_location_catalog_template.xlsx";
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            URL.revokeObjectURL(objectUrl);
+            notify("success", "تمپلت Excel محل‌ها دانلود شد.");
+            return true;
+        } catch (error) {
+            notify("error", error.message || "دانلود تمپلت محل‌ها ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
+    async function importLocationExcel(actionEl) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const drawer = getContractorRoot()?.querySelector?.("[data-contractor-bulk-catalog-drawer]");
+        const input = drawer?.querySelector?.("[data-location-import-file]");
+        const overwriteEl = drawer?.querySelector?.("[data-bulk-catalog-field='overwrite_existing']");
+        const file = input instanceof HTMLInputElement && input.files && input.files.length ? input.files[0] : null;
+        if (!file) {
+            notify("error", "ابتدا فایل Excel محل‌ها را انتخاب کنید.");
+            return false;
+        }
+        if (!String(file.name || "").toLowerCase().endsWith(".xlsx")) {
+            notify("error", "فرمت فایل باید .xlsx باشد.");
+            return false;
+        }
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("overwrite_existing", Boolean(overwriteEl && "checked" in overwriteEl ? overwriteEl.checked : false) ? "true" : "false");
+        actionEl?.setAttribute?.("disabled", "disabled");
+        try {
+            const payload = await request(`${LEGACY_ENDPOINT}/location/import`, {
+                method: "POST",
+                body: formData,
+            });
+            const created = Number(payload.created || 0);
+            const updated = Number(payload.updated || 0);
+            if (input instanceof HTMLInputElement) input.value = "";
+            window.dispatchEvent(new CustomEvent("site-log-catalogs:updated"));
+            notify("success", `Import محل‌ها انجام شد: ${created} جدید، ${updated} به‌روزرسانی.`);
+            await loadLegacyCatalogs(true);
+            state.contractor.bulkCatalog = "location";
+            renderLegacyCatalogs();
+            return true;
+        } catch (error) {
+            notify("error", error.message || "Import محل‌ها ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
     async function deleteItem(actionEl) {
         if (!canUpdateSettings()) {
             notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
@@ -3607,6 +4316,8 @@
                 body: JSON.stringify({
                     catalog_type: catalogType,
                     id: itemId,
+                    project_code: upper(actionEl.dataset.itemProjectCode || ""),
+                    floor_code: upper(actionEl.dataset.itemFloorCode || ""),
                     code,
                     label,
                     category: norm(actionEl.dataset.itemCategory || ""),
@@ -3709,7 +4420,8 @@
             wbs_code: norm(actionEl.dataset.wbsCode || ""),
             work_package: norm(actionEl.dataset.workPackage || ""),
             default_quantity: actionEl.dataset.defaultQuantity ? Number(actionEl.dataset.defaultQuantity) : null,
-            default_location: norm(actionEl.dataset.defaultLocation || ""),
+            default_location: norm(actionEl.dataset.blockLocation || ""),
+            direction_location: norm(actionEl.dataset.directionLocation || ""),
             default_unit: norm(actionEl.dataset.defaultUnit || ""),
             sort_order: Number(actionEl.dataset.sortOrder || 0) || 0,
             is_active: true,
@@ -3981,6 +4693,100 @@
         }
     }
 
+    async function bulkUpdateActivities(actionEl = null) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const ids = Array.from(state.activity.selectedIds).map((id) => Number(id || 0)).filter((id) => id > 0);
+        if (!ids.length) {
+            notify("error", "حداقل یک فعالیت را انتخاب کنید.");
+            return false;
+        }
+        const root = getActivityRoot();
+        const referenceEnabled = root?.querySelector?.('[data-activity-bulk-enable="reference"]');
+        const workPackageEnabled = root?.querySelector?.('[data-activity-bulk-enable="work_package"]');
+        const paymentItemEnabled = root?.querySelector?.('[data-activity-bulk-enable="payment_contract_item"]');
+        const organizationEl = root?.querySelector?.('[data-activity-bulk-field="organization_id"]');
+        const contractEl = root?.querySelector?.('[data-activity-bulk-field="organization_contract_id"]');
+        const paymentItemEl = root?.querySelector?.('[data-activity-bulk-field="payment_contract_item_ids"]');
+        const workPackageEl = root?.querySelector?.('[data-activity-bulk-field="work_package"]');
+        const payload = { activity_ids: ids };
+        if (referenceEnabled instanceof HTMLInputElement && referenceEnabled.checked) {
+            const organizationId = Number(organizationEl && "value" in organizationEl ? organizationEl.value : 0) || null;
+            const contractId = Number(contractEl && "value" in contractEl ? contractEl.value : 0) || null;
+            payload.organization_id = organizationId;
+            payload.organization_contract_id = contractId;
+        }
+        if (workPackageEnabled instanceof HTMLInputElement && workPackageEnabled.checked) {
+            payload.work_package = workPackageEl && "value" in workPackageEl ? String(workPackageEl.value || "").trim() : "";
+        }
+        if (paymentItemEnabled instanceof HTMLInputElement && paymentItemEnabled.checked) {
+            payload.payment_contract_item_ids = paymentItemEl instanceof HTMLSelectElement
+                ? Array.from(paymentItemEl.selectedOptions).map((option) => Number(option.value || 0)).filter((id) => id > 0)
+                : [];
+        }
+        if (
+            !Object.prototype.hasOwnProperty.call(payload, "organization_id") &&
+            !Object.prototype.hasOwnProperty.call(payload, "work_package") &&
+            !Object.prototype.hasOwnProperty.call(payload, "payment_contract_item_ids")
+        ) {
+            notify("error", "برای ویرایش گروهی حداقل مرجع، BOQ یا پکیج کاری را تیک بزنید.");
+            return false;
+        }
+        actionEl?.setAttribute?.("disabled", "disabled");
+        try {
+            const result = await request(`${ACTIVITY_ENDPOINT}/bulk-update`, {
+                method: "POST",
+                body: JSON.stringify(payload),
+            });
+            notify("success", `${Number(result.updated || ids.length)} فعالیت بروزرسانی شد.`);
+            state.activity.selectedIds.clear();
+            state.activity.bulkPaymentItemIds = [];
+            await loadActivityCatalog(true);
+            return true;
+        } catch (error) {
+            notify("error", error.message || "ویرایش گروهی فعالیت‌ها ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
+    async function deleteActivityBoq(actionEl) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const activityId = Number(actionEl?.dataset?.itemId || 0);
+        const paymentItemId = Number(actionEl?.dataset?.paymentContractItemId || 0);
+        if (activityId <= 0 || paymentItemId <= 0) return false;
+        const label = [actionEl?.dataset?.paymentItemCode, actionEl?.dataset?.paymentItemTitle]
+            .map((value) => norm(value))
+            .filter(Boolean)
+            .join(" - ");
+        const confirmed = window.confirm(`اتصال BOQ ${label || paymentItemId} از این فعالیت حذف شود؟`);
+        if (!confirmed) return false;
+        actionEl?.setAttribute?.("disabled", "disabled");
+        try {
+            await request(`${ACTIVITY_ENDPOINT}/boq/delete`, {
+                method: "POST",
+                body: JSON.stringify({
+                    activity_id: activityId,
+                    payment_contract_item_id: paymentItemId,
+                }),
+            });
+            notify("success", "BOQ از فعالیت حذف شد.");
+            await loadActivityCatalog(true);
+            return true;
+        } catch (error) {
+            notify("error", error.message || "حذف BOQ از فعالیت ناموفق بود.");
+            return false;
+        } finally {
+            actionEl?.removeAttribute?.("disabled");
+        }
+    }
+
     async function choosePmsForActivity(actionEl) {
         if (!canUpdateSettings()) {
             notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
@@ -4014,6 +4820,33 @@
             return true;
         } catch (error) {
             notify("error", error.message || "حذف PMS ناموفق بود.");
+            return false;
+        }
+    }
+
+    async function disconnectPmsFromActivities(activityIds) {
+        if (!canUpdateSettings()) {
+            notify("error", "شما دسترسی تغییر تنظیمات را ندارید.");
+            return false;
+        }
+        const ids = asArray(activityIds).map((id) => Number(id || 0)).filter((id) => id > 0);
+        if (!ids.length) {
+            notify("error", "حداقل یک فعالیت را انتخاب کنید.");
+            return false;
+        }
+        if (!window.confirm(`اتصال PMS از ${ids.length} فعالیت انتخاب‌شده قطع شود؟`)) return false;
+        try {
+            const result = await request(`${PMS_ENDPOINT}/mappings/delete`, {
+                method: "POST",
+                body: JSON.stringify({ activity_ids: ids }),
+            });
+            const deleted = Number(result.deleted || 0);
+            notify("success", deleted > 0 ? `اتصال PMS از ${deleted} فعالیت قطع شد.` : "فعالیت انتخاب‌شده PMS فعال نداشت.");
+            state.activity.selectedIds.clear();
+            await loadActivityCatalog(true);
+            return true;
+        } catch (error) {
+            notify("error", error.message || "قطع اتصال PMS ناموفق بود.");
             return false;
         }
     }
@@ -4114,8 +4947,12 @@
                 return;
             }
 
-            const actionEl = event?.target?.closest?.("[data-contractor-catalog-action]");
-            if (!(actionEl instanceof HTMLElement)) return;
+            const targetEl = event?.target instanceof HTMLElement ? event.target : null;
+            const actionEl = targetEl?.closest?.("[data-contractor-catalog-action]");
+            if (!(actionEl instanceof HTMLElement)) {
+                if (!targetEl?.closest?.("[data-activity-row-menu]")) closeActivityRowMenus();
+                return;
+            }
 
             const contractorRoot = getContractorRoot();
             const workflowRoot = getWorkflowRoot();
@@ -4127,6 +4964,15 @@
 
             const action = String(actionEl.dataset.contractorCatalogAction || "").trim();
             const card = actionEl.closest("[data-catalog-type]");
+
+            if (insideActivity && action === "toggle-activity-row-menu") {
+                event?.preventDefault?.();
+                event?.stopPropagation?.();
+                toggleActivityRowMenu(actionEl);
+                return;
+            }
+
+            closeActivityRowMenus();
 
             if (action === "refresh") {
                 if (insideActivity) {
@@ -4188,7 +5034,14 @@
             }
             if (insideActivity && action === "set-activity-status-filter") {
                 state.activity.statusFilter = String(actionEl.dataset.statusFilter || "all");
-                renderActivityCatalog();
+                clearActivitySelection();
+                resetActivityPage();
+                void loadActivityCatalog(true);
+                return;
+            }
+            if (insideActivity && action === "activity-page") {
+                state.activity.page = Math.max(1, Number(actionEl.dataset.page || 1) || 1);
+                void loadActivityCatalog(true);
                 return;
             }
             if (insideActivity && action === "open-activity-drawer") {
@@ -4237,12 +5090,25 @@
                 state.contractor.activeCatalog = normalizeReportCatalog(actionEl.dataset.catalogType || "");
                 state.contractor.searchText = "";
                 state.contractor.statusFilter = "all";
+                resetMaterialFilters();
                 state.contractor.editingItem = null;
                 renderLegacyCatalogs();
                 return;
             }
-            if (insideContractor && action === "set-status-filter") {
-                state.contractor.statusFilter = String(actionEl.dataset.statusFilter || "all");
+                if (insideContractor && action === "set-status-filter") {
+                    state.contractor.statusFilter = String(actionEl.dataset.statusFilter || "all");
+                    renderLegacyCatalogs();
+                    return;
+                }
+            if (insideContractor && action === "clear-catalog-search") {
+                state.contractor.searchText = "";
+                renderLegacyCatalogs();
+                const nextInput = getContractorRoot()?.querySelector?.("[data-contractor-catalog-search]");
+                if (nextInput && typeof nextInput.focus === "function") nextInput.focus();
+                return;
+            }
+            if (insideContractor && action === "clear-material-filters") {
+                resetMaterialFilters();
                 renderLegacyCatalogs();
                 return;
             }
@@ -4288,6 +5154,14 @@
             }
             if (insideContractor && action === "import-material-excel") {
                 void importMaterialExcel(actionEl);
+                return;
+            }
+            if (insideContractor && action === "download-location-template") {
+                void downloadLocationTemplate(actionEl);
+                return;
+            }
+            if (insideContractor && action === "import-location-excel") {
+                void importLocationExcel(actionEl);
                 return;
             }
             if (action === "delete-activity") {
@@ -4357,6 +5231,15 @@
                 void reapplyPmsActivities([Number(actionEl.dataset.itemId || 0)]);
                 return;
             }
+            if (action === "select-all-filtered-activities") {
+                void selectAllFilteredActivities(actionEl);
+                return;
+            }
+            if (action === "clear-activity-selection") {
+                clearActivitySelection();
+                renderActivityCatalog();
+                return;
+            }
             if (action === "bulk-apply-pms") {
                 const root = getActivityRoot();
                 const templateSelect = root?.querySelector?.("[data-pms-bulk-template]");
@@ -4368,13 +5251,25 @@
                 );
                 return;
             }
+            if (action === "bulk-disconnect-pms") {
+                void disconnectPmsFromActivities(Array.from(state.activity.selectedIds));
+                return;
+            }
+            if (action === "bulk-update-activity") {
+                void bulkUpdateActivities(actionEl);
+                return;
+            }
             if (action === "quick-without-pms") {
                 state.activity.filters.pms_status = "none";
+                clearActivitySelection();
+                resetActivityPage();
                 void loadActivityCatalog(true);
                 return;
             }
             if (action === "quick-pms-filter") {
                 state.activity.filters.pms_status = String(actionEl.dataset.pmsStatus || "");
+                clearActivitySelection();
+                resetActivityPage();
                 void loadActivityCatalog(true);
                 return;
             }
@@ -4396,6 +5291,8 @@
             if (action === "edit-item") {
                 openContractorCatalogDrawer({
                     id: Number(actionEl.dataset.itemId || 0),
+                    project_code: actionEl.dataset.itemProjectCode || "",
+                    floor_code: actionEl.dataset.itemFloorCode || "",
                     code: actionEl.dataset.itemCode || "",
                     label: actionEl.dataset.itemLabel || "",
                     category: actionEl.dataset.itemCategory || "",
@@ -4424,12 +5321,17 @@
                 if (formScope instanceof HTMLElement) void saveActivity(formScope);
                 return;
             }
+            if (action === "delete-activity-boq") {
+                void deleteActivityBoq(actionEl);
+                return;
+            }
             if (action === "edit-activity") {
                 openActivityDrawer({
                     id: Number(actionEl.dataset.itemId || 0),
                     project_code: actionEl.dataset.projectCode || "",
                     organization_id: actionEl.dataset.organizationId || "",
                     organization_contract_id: actionEl.dataset.organizationContractId || "",
+                    payment_contract_item_id: actionEl.dataset.paymentContractItemId || "",
                     activity_code: actionEl.dataset.activityCode || "",
                     activity_title: actionEl.dataset.activityTitle || "",
                     activity_type: actionEl.dataset.activityType || "",
@@ -4438,7 +5340,7 @@
                     wbs_code: actionEl.dataset.wbsCode || "",
                     work_package: actionEl.dataset.workPackage || "",
                     default_quantity: actionEl.dataset.defaultQuantity || "",
-                    default_location: actionEl.dataset.defaultLocation || "",
+                    direction_location: actionEl.dataset.directionLocation || "",
                     default_unit: actionEl.dataset.defaultUnit || "",
                     sort_order: Number(actionEl.dataset.sortOrder || 0),
                     is_active: String(actionEl.dataset.itemIsActive || "") === "1",
@@ -4453,15 +5355,17 @@
             if (activityRoot instanceof HTMLElement && activityRoot.contains(target)) {
                 if (target.matches("[data-activity-search]")) {
                     state.activity.searchText = target instanceof HTMLInputElement ? target.value : "";
-                    renderActivityCatalog();
-                    const nextInput = getActivityRoot()?.querySelector?.("[data-activity-search]");
-                    if (nextInput && typeof nextInput.focus === "function") {
-                        nextInput.focus();
-                        if (nextInput instanceof HTMLInputElement) {
-                            const end = nextInput.value.length;
-                            nextInput.setSelectionRange(end, end);
-                        }
-                    }
+                    clearActivitySelection();
+                    resetActivityPage();
+                    scheduleActivityCatalogLoad();
+                    return;
+                }
+                const liveFilterField = String(target.dataset?.contractorCatalogFilter || "").trim();
+                if (["work_package", "default_location", "direction_location", "floor"].includes(liveFilterField)) {
+                    state.activity.filters[liveFilterField] = target instanceof HTMLInputElement ? target.value : "";
+                    clearActivitySelection();
+                    resetActivityPage();
+                    scheduleActivityCatalogLoad();
                     return;
                 }
                 if (target.matches("[data-pms-step-field]")) {
@@ -4523,8 +5427,55 @@
                 }
                 return;
             }
+            const contractorRoot = getContractorRoot();
+            if (contractorRoot instanceof HTMLElement && contractorRoot.contains(target)) {
+                const materialFilterField = String(target.dataset?.materialCatalogFilter || "").trim();
+                if (materialFilterField) {
+                    const value = target instanceof HTMLSelectElement ? target.value : "";
+                    state.contractor.materialFilters = {
+                        ...(state.contractor.materialFilters || {}),
+                        [materialFilterField]: value,
+                    };
+                    if (materialFilterField === "category") {
+                        state.contractor.materialFilters.main_group = "";
+                        state.contractor.materialFilters.subgroup = "";
+                    }
+                    if (materialFilterField === "main_group") {
+                        state.contractor.materialFilters.subgroup = "";
+                    }
+                    renderLegacyCatalogs();
+                    return;
+                }
+            }
             const root = getActivityRoot();
             if (!(root instanceof HTMLElement) || !root.contains(target)) return;
+
+            if (target.matches("[data-activity-page-size]")) {
+                state.activity.pageSize = normalizeActivityPageSize(target instanceof HTMLSelectElement ? target.value : 50);
+                resetActivityPage();
+                void loadActivityCatalog(true);
+                return;
+            }
+
+            if (target.matches('[data-activity-bulk-field="organization_id"]')) {
+                const value = target instanceof HTMLSelectElement ? target.value : "";
+                const contractSelect = root.querySelector('[data-activity-bulk-field="organization_contract_id"]');
+                if (contractSelect instanceof HTMLSelectElement) {
+                    contractSelect.innerHTML = renderContractOptions(value, "", "همه قراردادها");
+                }
+                return;
+            }
+
+            if (target.matches('[data-activity-bulk-field="payment_contract_item_ids"]')) {
+                state.activity.bulkPaymentItemIds = target instanceof HTMLSelectElement
+                    ? Array.from(target.selectedOptions).map((option) => Number(option.value || 0)).filter((id) => id > 0)
+                    : [];
+                const chips = root.querySelector("[data-bulk-boq-selected]");
+                if (chips instanceof HTMLElement) {
+                    chips.innerHTML = renderBulkPaymentItemChips(state.activity.bulkPaymentItemIds);
+                }
+                return;
+            }
 
             if (target.matches("[data-activity-select-filtered]")) {
                 if (target instanceof HTMLInputElement && toggleFilteredActivitySelection(target.checked)) {
@@ -4551,6 +5502,8 @@
             if (filterField) {
                 const value = target instanceof HTMLInputElement || target instanceof HTMLSelectElement ? target.value : "";
                 state.activity.filters[filterField] = value;
+                clearActivitySelection();
+                resetActivityPage();
                 if (filterField === "organization_id") {
                     state.activity.filters.organization_contract_id = "";
                     const contractFilter = root.querySelector('[data-contractor-catalog-filter="organization_contract_id"]');
@@ -4567,6 +5520,12 @@
                 const card = target.closest("[data-activity-form-scope]");
                 if (!(card instanceof HTMLElement)) return;
                 setActivityContractOptions(card, target.value || "", "");
+                setActivityPaymentItemOptions(card, "");
+            }
+            if (activityField === "project_code" || activityField === "organization_contract_id") {
+                const card = target.closest("[data-activity-form-scope]");
+                if (!(card instanceof HTMLElement)) return;
+                setActivityPaymentItemOptions(card, "");
             }
 
             const pmsStepField = String(target.dataset?.pmsStepField || "").trim();
@@ -4592,6 +5551,12 @@
 
     window.initContractorSiteLogCatalogs = initContractorSiteLogCatalogs;
     window.initConsultantSiteLogActivityCatalog = initConsultantSiteLogActivityCatalog;
+
+    window.addEventListener("payment-boq:updated", () => {
+        if (document.getElementById("view-consultant-settings")?.classList.contains("active")) {
+            void initConsultantSiteLogActivityCatalog(true);
+        }
+    });
 
     if (window.AppEvents?.on) {
         window.AppEvents.on("view:activated", ({ viewId }) => {

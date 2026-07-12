@@ -68,7 +68,15 @@
                 data-contractor-tab="material-requests"
             >
                 <span class="material-icons-round">inventory_2</span>
-                <span>درخواست مصالح</span>
+                <span>مدیریت مصالح</span>
+            </button>
+            <button
+                type="button"
+                class="edms-tab-btn contractor-tab-btn"
+                data-contractor-tab="instructions"
+            >
+                <span class="material-icons-round">edit_note</span>
+                <span>دستورکارهای دریافتی</span>
             </button>
             <button
                 type="button"
@@ -96,7 +104,10 @@
                 {% endif %}
             </section>
             <section id="contractor-panel-material-requests" class="module-workspace-panel">
-                <div class="material-requests-root" data-module="contractor" data-tab="material-requests" data-title="درخواست مصالح"></div>
+                <div class="material-requests-root" data-module="contractor" data-tab="material-requests" data-title="مدیریت مصالح"></div>
+            </section>
+            <section id="contractor-panel-instructions" class="module-workspace-panel">
+                <div class="work-instructions-root" data-module="contractor" data-tab="instructions" data-title="دستورکارهای دریافتی"></div>
             </section>
             <section id="contractor-panel-permit-qc" class="module-workspace-panel">
                 <div class="permit-qc-root" data-module="contractor" data-tab="permit-qc"></div>

@@ -1,13 +1,25 @@
 import { createSiteLogsDataBridge } from "./site_logs_data";
 import {
+  siteLogAsArray as asArray,
+  siteLogAsRecord as asRecord,
+  siteLogBoardTitle as boardTitle,
+  siteLogGetElement as getElement,
+  siteLogGetValue as getValue,
+  siteLogKeyOf as keyOf,
+  siteLogSetValue as setValue,
+} from "./site_logs_dom_helpers";
+import {
+  activityCodeDatalistOptions as buildActivityCodeDatalistOptions,
+  activityCodeTypeaheadHtml as buildActivityCodeTypeaheadHtml,
   activityOptionDatalistOptions as buildActivityOptionDatalistOptions,
+  activityCatalogBlock,
+  activityOptionLabel,
   activityPickerHtml as buildActivityPickerHtml,
   activityRowFromCatalogItem as buildActivityRowFromCatalogItem,
   activityTitleDatalistOptions as buildActivityTitleDatalistOptions,
   activityTitleTypeaheadHtml as buildActivityTitleTypeaheadHtml,
   matchActivityOption as findActivityOption,
   matchPmsStep as findPmsStep,
-  pmsStepDisplayValue,
   pmsStepTypeaheadHtml as buildPmsStepTypeaheadHtml,
 } from "./site_logs_activity_helpers";
 import {
@@ -45,9 +57,11 @@ import {
   materialTitleTypeaheadHtml as buildMaterialTitleTypeaheadHtml,
 } from "./site_logs_material_helpers";
 import {
+  autoActivityTodayValueForRow,
   autoCumulativeValueForRow,
   cumulativeTriggerFields,
   initialActivityCumulativeValueForRow,
+  previousCumulativeForRow,
 } from "./site_logs_cumulative_helpers";
 import {
   catalogFieldLabel,
@@ -163,6 +177,7 @@ const { buildSiteLogPrintHtml } = createSiteLogReportPrintRenderer({
 const rowsByKey: Record<string, Record<string, unknown>[]> = {};
 const selectedByKey: Record<string, number> = {};
 const loadingByKey: Record<string, boolean> = {};
+const boardLoadSeqByKey: Record<string, number> = {};
 const debounceTimers: Record<string, number | undefined> = {};
 const drawerDirtyByKey: Record<string, boolean> = {};
 const modeByKey: Record<string, FormMode> = {};
@@ -180,26 +195,6 @@ let actionsBound = false;
 let dualFlowBound = false;
 let siteLogAttachmentPreviewObjectUrl = "";
 
-function keyOf(moduleKey: unknown, tabKey: unknown): string {
-  return `${normalize(moduleKey)}-${normalize(tabKey)}`;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
-}
-
-function asArray(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value) ? (value as Record<string, unknown>[]) : [];
-}
-
-function getElement(id: string): HTMLElement | null {
-  try {
-    return document.getElementById(id);
-  } catch {
-    return null;
-  }
-}
-
 function closeSiteLogRowMenus(exceptMenu: HTMLElement | null = null): void {
   document.querySelectorAll<HTMLElement>(".archive-row-menu.is-open[data-sl-row-menu]").forEach((menu) => {
     if (exceptMenu && menu === exceptMenu) return;
@@ -216,29 +211,6 @@ function toggleSiteLogRowMenu(triggerEl: HTMLElement): void {
   closeSiteLogRowMenus(menu);
   menu.classList.toggle("is-open", willOpen);
   triggerEl.setAttribute("aria-expanded", willOpen ? "true" : "false");
-}
-
-function getValue(id: string): string {
-  const el = getElement(id);
-  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
-    return String(el.value || "").trim();
-  }
-  return "";
-}
-
-function setValue(id: string, value: unknown): void {
-  const el = getElement(id);
-  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
-    el.value = String(value ?? "");
-  }
-}
-
-function boardTitle(moduleKey: string, tabKey: string): string {
-  const map: Record<string, string> = {
-    "contractor:execution": "گزارش کارگاهی",
-    "consultant:inspection": "تایید گزارش کارگاهی",
-  };
-  return map[`${moduleKey}:${tabKey}`] || "گزارش کارگاهی";
 }
 
 function boardCapabilities(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): SiteLogBoardCapabilities {
@@ -426,8 +398,92 @@ function contractsForOrganization(organizationId: unknown): Record<string, unkno
   return asArray(match?.contracts);
 }
 
+function projectBlockLabel(row: Record<string, unknown>): string {
+  return String(row.name ?? row.name_p ?? row.name_e ?? row.code ?? "").trim();
+}
+
+function blocksForProject(projectCode: unknown): Record<string, unknown>[] {
+  const project = upper(projectCode);
+  if (!project) return [];
+  return optionRowsFromCatalog("blocks").filter((row) => upper(row.project_code) === project);
+}
+
+function projectBlockOptions(projectCode: unknown, current = ""): string {
+  const normalizedCurrent = String(current ?? "").trim();
+  const rows = blocksForProject(projectCode);
+  let hasCurrent = false;
+  const options = rows
+    .map((row) => {
+      const label = projectBlockLabel(row);
+      if (!label) return "";
+      if (label === normalizedCurrent) hasCurrent = true;
+      const selected = label === normalizedCurrent ? " selected" : "";
+      const code = String(row.code ?? "").trim();
+      const display = code && code !== label ? `${code} - ${label}` : label;
+      return `<option value="${stateBridge.esc(label)}"${selected}>${stateBridge.esc(display)}</option>`;
+    })
+    .filter(Boolean)
+    .join("");
+  const legacy =
+    normalizedCurrent && !hasCurrent
+      ? `<option value="${stateBridge.esc(normalizedCurrent)}" selected data-legacy-option="1">${stateBridge.esc(
+          normalizedCurrent
+        )} (مقدار قبلی)</option>`
+      : "";
+  return `<option value="">بلوک</option>${legacy}${options}`;
+}
+
+function syncProjectBlockOptions(moduleKey: string, tabKey: string, current?: unknown): void {
+  const key = keyOf(moduleKey, tabKey);
+  const select = getElement(`sl-form-contract-block-${key}`);
+  if (!(select instanceof HTMLSelectElement)) return;
+  const value = current === undefined ? select.value : String(current ?? "").trim();
+  select.innerHTML = projectBlockOptions(getValue(`sl-form-project-${key}`), value);
+  if (value && Array.from(select.options).some((option) => option.value === value)) {
+    select.value = value;
+  } else if (!value) {
+    select.value = "";
+  }
+}
+
 function activityOptionsForKey(key: string): Record<string, unknown>[] {
   return asArray(activityOptionsByKey[key]);
+}
+
+function activityScopeReady(row: Record<string, unknown>): boolean {
+  return Boolean(String(row.block ?? "").trim() && String(row.floor ?? "").trim());
+}
+
+function blockAliasSet(row: Record<string, unknown>): Set<string> {
+  return new Set(
+    [row.code, row.name, row.name_p, row.name_e]
+      .map((value) => upper(value))
+      .filter(Boolean)
+  );
+}
+
+function activityBlockMatchesCatalogBlock(key: string, rowBlock: unknown, catalogBlock: unknown): boolean {
+  const selected = upper(rowBlock);
+  const catalog = upper(catalogBlock);
+  if (!catalog) return true;
+  if (!selected) return false;
+  if (selected === catalog) return true;
+  return blocksForProject(getValue(`sl-form-project-${key}`)).some((block) => {
+    const aliases = blockAliasSet(block);
+    return aliases.has(selected) && aliases.has(catalog);
+  });
+}
+
+function activityOptionMatchesScope(key: string, item: Record<string, unknown>, row: Record<string, unknown>): boolean {
+  if (!activityScopeReady(row)) return false;
+  const itemFloor = upper(item.floor);
+  const rowFloor = upper(row.floor);
+  if (itemFloor && itemFloor !== rowFloor) return false;
+  return activityBlockMatchesCatalogBlock(key, row.block, activityCatalogBlock(item));
+}
+
+function activityOptionsForRowScope(key: string, row: Record<string, unknown>): Record<string, unknown>[] {
+  return activityOptionsForKey(key).filter((item) => activityOptionMatchesScope(key, item, row));
 }
 
 function attachmentOptionsForKey(key: string): Record<string, unknown>[] {
@@ -523,8 +579,7 @@ function qcSnapshotForKey(key: string): Record<string, unknown> {
 function contractLabel(row: Record<string, unknown>): string {
   const number = String(row.contract_number ?? "").trim();
   const subject = String(row.subject ?? "").trim();
-  const blockName = String(row.block_name ?? "").trim();
-  const parts = [number, subject, blockName ? `بلوک ${blockName}` : ""].filter(Boolean);
+  const parts = [number, subject].filter(Boolean);
   return parts.join(" | ");
 }
 
@@ -555,17 +610,13 @@ function syncSelectedContractSnapshot(moduleKey: string, tabKey: string): Record
   const fallbackNumber = getValue(`sl-form-contract-number-${key}`);
   const fallbackSubject =
     String((getElement(`sl-form-contract-subject-${key}`) as HTMLSelectElement | null)?.dataset.contractSubject || "").trim();
-  const fallbackBlock = getValue(`sl-form-contract-block-${key}`);
   const contract = selectedContractFromValue(organizationId, contractId, fallbackNumber);
   const contractNumber = contract ? String(contract.contract_number ?? "").trim() : fallbackNumber;
   const contractSubject = contract ? String(contract.subject ?? "").trim() : fallbackSubject;
-  const contractBlock = contract ? String(contract.block_name ?? "").trim() : fallbackBlock;
   setValue(`sl-form-contract-number-${key}`, contractNumber);
-  setValue(`sl-form-contract-block-${key}`, contractBlock);
   const select = getElement(`sl-form-contract-subject-${key}`);
   if (select instanceof HTMLSelectElement) {
     select.dataset.contractSubject = contractSubject;
-    select.dataset.contractBlock = contractBlock;
   }
   return contract;
 }
@@ -577,7 +628,6 @@ function syncOrganizationContractSubjectOptions(
     organizationContractId?: unknown;
     contractNumber?: unknown;
     contractSubject?: unknown;
-    contractBlock?: unknown;
   }
 ): void {
   const key = keyOf(moduleKey, tabKey);
@@ -591,7 +641,6 @@ function syncOrganizationContractSubjectOptions(
         select.dataset.contractSubject ??
         ""
     ).trim();
-  const currentBlock = String(values?.contractBlock ?? getValue(`sl-form-contract-block-${key}`) ?? "").trim();
   const organizationId = getValue(`sl-form-organization-${key}`);
   const contracts = contractsForOrganization(organizationId);
   let hasCurrent = false;
@@ -620,9 +669,7 @@ function syncOrganizationContractSubjectOptions(
 
   const contract = selectedContractFromValue(organizationId, select.value, currentNumber);
   setValue(`sl-form-contract-number-${key}`, contract ? contract.contract_number : currentNumber || "");
-  setValue(`sl-form-contract-block-${key}`, contract ? contract.block_name : currentBlock || "");
   select.dataset.contractSubject = contract ? String(contract.subject ?? "").trim() : currentSubject || "";
-  select.dataset.contractBlock = contract ? String(contract.block_name ?? "").trim() : currentBlock || "";
 }
 
 function boardFilterContractRows(organizationId: unknown): Record<string, unknown>[] {
@@ -700,9 +747,79 @@ function catalogCodeOptions(catalogKey: string, current = "", placeholder = "ا�
   return buildCatalogCodeOptions(optionRowsFromCatalog(catalogKey), current, placeholder, stateBridge.esc);
 }
 
-function optionRowsForField(key: string, field: SectionFieldDef): Record<string, unknown>[] {
+function uniqueActivityCatalogValues(
+  rows: Record<string, unknown>[],
+  valueForRow: (row: Record<string, unknown>) => unknown,
+  labelForValue?: (value: string) => string
+): Record<string, unknown>[] {
+  const seen = new Map<string, Record<string, unknown>>();
+  rows.forEach((row) => {
+    const value = String(valueForRow(row) ?? "").trim();
+    if (!value) return;
+    const key = searchNeedle(value);
+    if (!seen.has(key)) {
+      seen.set(key, { value, label: labelForValue ? labelForValue(value) : value });
+    }
+  });
+  return Array.from(seen.values()).sort((a, b) => String(a.label || a.value).localeCompare(String(b.label || b.value), "fa"));
+}
+
+function floorCatalogDisplayLabel(value: string): string {
+  const target = upper(value);
+  const row = optionRowsFromCatalog("floor_catalog").find((item) => {
+    const candidates = [item.value, item.code, item.label, item.name, item.name_p, item.name_e].map((candidate) => upper(candidate));
+    return candidates.includes(target);
+  });
+  const label = String(row?.label ?? row?.name_p ?? row?.name_e ?? row?.name ?? "").trim();
+  return label && upper(label) !== target ? `${label} - ${value}` : value;
+}
+
+function activityBlockRowsForField(key: string): Record<string, unknown>[] {
+  return uniqueActivityCatalogValues(activityOptionsForKey(key), (row) => activityCatalogBlock(row));
+}
+
+function activityFloorRowsForField(key: string, row?: Record<string, unknown>): Record<string, unknown>[] {
+  const selectedBlock = String(row?.block ?? "").trim();
+  const rows = selectedBlock
+    ? activityOptionsForKey(key).filter((item) => activityBlockMatchesCatalogBlock(key, selectedBlock, activityCatalogBlock(item)))
+    : activityOptionsForKey(key);
+  return uniqueActivityCatalogValues(rows, (item) => item.floor, floorCatalogDisplayLabel);
+}
+
+function locationFloorValueForField(fieldKey: string, row?: Record<string, unknown>): string {
+  if (!row) return "";
+  if (fieldKey === "work_location") return upper(row.work_floor);
+  if (fieldKey === "consumption_location") return upper(row.consumption_floor);
+  if (fieldKey === "location") return upper(row.floor);
+  return "";
+}
+
+function locationRowsForField(key: string, field: SectionFieldDef, row?: Record<string, unknown>): Record<string, unknown>[] {
+  const projectCode = upper(getValue(`sl-form-project-${key}`));
+  const selectedFloor = locationFloorValueForField(field.key, row);
+  return optionRowsFromCatalog("location_catalog").filter((item) => {
+    if (upper(item.project_code) !== projectCode) return false;
+    const itemFloor = upper(item.floor_code);
+    return !selectedFloor || !itemFloor || itemFloor === selectedFloor;
+  });
+}
+
+function optionRowsForField(key: string, field: SectionFieldDef, row?: Record<string, unknown>): Record<string, unknown>[] {
   if (field.catalog === "__report_attachment_links__") {
     return attachmentOptionsForKey(key);
+  }
+  if (field.catalog === "activity_blocks") {
+    return activityBlockRowsForField(key);
+  }
+  if (field.catalog === "activity_floors") {
+    return activityFloorRowsForField(key, row);
+  }
+  if (field.catalog === "location_catalog") {
+    return locationRowsForField(key, field, row);
+  }
+  if (field.catalog === "blocks") {
+    const projectCode = upper(getValue(`sl-form-project-${key}`));
+    return optionRowsFromCatalog(field.catalog).filter((row) => upper(row.project_code) === projectCode);
   }
   return field.catalog ? optionRowsFromCatalog(field.catalog) : [];
 }
@@ -812,24 +929,50 @@ function handleMaterialFilterChange(select: HTMLSelectElement): void {
   syncMaterialTitleDatalist(rowEl);
 }
 
+function materialCatalogUnitValue(row: Record<string, unknown>): string {
+  return String(row.unit ?? row.default_unit ?? "").trim();
+}
+
 function activityOptionDatalistOptions(key: string): string {
   return buildActivityOptionDatalistOptions(activityOptionsForKey(key), stateBridge.esc);
 }
 
-function activityTitleDatalistOptions(key: string): string {
-  return buildActivityTitleDatalistOptions(activityOptionsForKey(key), stateBridge.esc);
+function activityTitleDatalistOptions(key: string, row?: Record<string, unknown>): string {
+  const rows = row ? activityOptionsForRowScope(key, row) : activityOptionsForKey(key);
+  return buildActivityTitleDatalistOptions(rows, stateBridge.esc);
 }
 
-function matchActivityOption(key: string, query: unknown, exactOnly = false): Record<string, unknown> | null {
-  return findActivityOption(activityOptionsForKey(key), query, exactOnly);
+function activityCodeDatalistOptions(key: string, row?: Record<string, unknown>): string {
+  const rows = row ? activityOptionsForRowScope(key, row) : activityOptionsForKey(key);
+  return buildActivityCodeDatalistOptions(rows, stateBridge.esc);
 }
 
-function pmsStepTypeaheadHtml(key: string, row: Record<string, unknown>, disabled: string, listScope: string): string {
-  return buildPmsStepTypeaheadHtml(activityOptionsForKey(key), key, row, disabled, listScope, stateBridge.esc);
+function matchActivityOption(
+  key: string,
+  query: unknown,
+  exactOnly = false,
+  row?: Record<string, unknown>
+): Record<string, unknown> | null {
+  const rows = row ? activityOptionsForRowScope(key, row) : activityOptionsForKey(key);
+  return findActivityOption(rows, query, exactOnly);
+}
+
+function pmsStepTypeaheadHtml(
+  key: string,
+  row: Record<string, unknown>,
+  disabled: string,
+  listScope: string,
+  fieldKey = "pms_step_code"
+): string {
+  return buildPmsStepTypeaheadHtml(activityOptionsForKey(key), key, row, disabled, listScope, stateBridge.esc, fieldKey);
 }
 
 function activityTitleTypeaheadHtml(key: string, row: Record<string, unknown>, disabled: string, listScope: string): string {
-  return buildActivityTitleTypeaheadHtml(activityOptionsForKey(key), key, row, disabled, listScope, stateBridge.esc);
+  return buildActivityTitleTypeaheadHtml(activityOptionsForRowScope(key, row), key, row, disabled, listScope, stateBridge.esc);
+}
+
+function activityCodeTypeaheadHtml(key: string, row: Record<string, unknown>, disabled: string, listScope: string): string {
+  return buildActivityCodeTypeaheadHtml(activityOptionsForRowScope(key, row), key, row, disabled, listScope, stateBridge.esc);
 }
 
 function activityPickerHtml(key: string): string {
@@ -913,7 +1056,7 @@ function catalogTypeaheadHtml(
 ): string {
   const valueKey = field.catalogValueKey || "code";
   const labelKey = field.catalogLabelKey || "label";
-  const rows = optionRowsForField(key, field);
+  const rows = optionRowsForField(key, field, row);
   const rawValue = String(row[field.key] ?? "");
   const useHiddenStoredValue = valueKey !== "label";
   const display = catalogDisplayValue(rawValue, rows, valueKey, labelKey, useHiddenStoredValue);
@@ -948,6 +1091,44 @@ function catalogTypeaheadHtml(
   `;
 }
 
+function catalogSelectHtml(
+  key: string,
+  field: SectionFieldDef,
+  row: Record<string, unknown>,
+  disabled: string
+): string {
+  const valueKey = field.catalogValueKey || "code";
+  const labelKey = field.catalogLabelKey || "label";
+  const rows = optionRowsForField(key, field, row);
+  const rawValue = String(row[field.key] ?? "").trim();
+  const hasCurrent = rows.some((item) => String(item[valueKey] ?? "").trim() === rawValue);
+  const commonAttrs = `data-sl-catalog-select="1" data-sl-catalog="${stateBridge.esc(
+    field.catalog || ""
+  )}" data-sl-value-key="${stateBridge.esc(valueKey)}" data-sl-label-key="${stateBridge.esc(
+    labelKey
+  )}" data-sl-target-field="${stateBridge.esc(field.key)}"`;
+  const options = rows
+    .map((item) => {
+      const value = String(item[valueKey] ?? "").trim();
+      if (!value) return "";
+      const label = String(item[labelKey] ?? value).trim() || value;
+      const selected = value === rawValue ? " selected" : "";
+      return `<option value="${stateBridge.esc(value)}"${selected}>${stateBridge.esc(label)}</option>`;
+    })
+    .filter(Boolean)
+    .join("");
+  const legacy =
+    rawValue && !hasCurrent
+      ? `<option value="${stateBridge.esc(rawValue)}" selected data-legacy-option="1">${stateBridge.esc(
+          rawValue
+        )} (مقدار قبلی)</option>`
+      : "";
+  const placeholder = rows.length ? field.label : `برای ${field.label} کاتالوگی تعریف نشده است`;
+  return `<select class="module-crud-select sl-row-input" data-sl-field="${stateBridge.esc(
+    field.key
+  )}" ${commonAttrs}${disabled}><option value="">${stateBridge.esc(placeholder)}</option>${legacy}${options}</select>`;
+}
+
 function materialTitleTypeaheadHtml(
   key: string,
   field: SectionFieldDef,
@@ -958,19 +1139,48 @@ function materialTitleTypeaheadHtml(
   return buildMaterialTitleTypeaheadHtml(materialCatalogRows(), key, field.key, row, disabled, listScope, stateBridge.esc);
 }
 
+function activityScopeLockAttrs(row: Record<string, unknown>, disabled: string): string {
+  if (disabled) return disabled;
+  if (activityScopeReady(row)) return "";
+  return ' disabled title="برای انتخاب کد فعالیت، ابتدا بلوک و طبقه را انتخاب کنید"';
+}
+
+function activityCumulativeTooltipTitle(key: string, row: Record<string, unknown>): string {
+  const hasScope = Boolean(upper(row.activity_code) && String(row.block ?? "").trim() && String(row.floor ?? "").trim());
+  if (!hasScope) return "برای نمایش تجمعی قبلی، ابتدا کد فعالیت، بلوک و طبقه را انتخاب کنید.";
+  const previousValue = previousCumulativeForRow(cumulativeSnapshotByKey[key], "activity", row);
+  return `تجمعی قبلی تا قبل از این گزارش: ${formatInputNumber(previousValue) || "0"}`;
+}
+
+function rowFieldTooltipTitle(
+  key: string,
+  section: SectionKind | undefined,
+  field: SectionFieldDef,
+  row: Record<string, unknown>
+): string {
+  if (section === "activity" && field.key === "cumulative_quantity") {
+    return activityCumulativeTooltipTitle(key, row);
+  }
+  return "";
+}
+
 function rowFieldControlHtml(
   key: string,
+  section: SectionKind | undefined,
   field: SectionFieldDef,
   row: Record<string, unknown>,
   disabled: string,
   listScope = "main"
 ): string {
   const rawValue = String(row[field.key] ?? "");
-  if (field.key === "pms_step_code") {
-    return pmsStepTypeaheadHtml(key, row, disabled, listScope);
+  if (field.key === "pms_step_code" || field.key === "supervisor_pms_step_code") {
+    return pmsStepTypeaheadHtml(key, row, disabled, listScope, field.key);
+  }
+  if (field.activityCode) {
+    return activityCodeTypeaheadHtml(key, row, activityScopeLockAttrs(row, disabled), listScope);
   }
   if (field.activityTitle) {
-    return activityTitleTypeaheadHtml(key, row, disabled, listScope);
+    return activityTitleTypeaheadHtml(key, row, activityScopeLockAttrs(row, disabled), listScope);
   }
   if (field.materialFilter) {
     return materialFilterSelectHtml(field, row, disabled);
@@ -978,27 +1188,40 @@ function rowFieldControlHtml(
   if (field.catalog === "material_catalog" && field.key === "title") {
     return materialTitleTypeaheadHtml(key, field, row, disabled, listScope);
   }
+  if (field.catalog && field.catalogControl === "select") {
+    return catalogSelectHtml(key, field, row, disabled);
+  }
   if (field.catalog) {
     return catalogTypeaheadHtml(key, field, row, disabled, listScope);
   }
   if (field.options?.length) {
+    const hasRawValue = !rawValue || field.options.some((option) => String(option.value) === rawValue);
     const options = field.options
       .map((option) => {
         const selected = String(option.value) === rawValue ? " selected" : "";
         return `<option value="${stateBridge.esc(option.value)}"${selected}>${stateBridge.esc(option.label)}</option>`;
       })
       .join("");
-    return `<select class="module-crud-select sl-row-input" data-sl-field="${stateBridge.esc(field.key)}"${disabled}>${options}</select>`;
+    const legacy = hasRawValue
+      ? ""
+      : `<option value="${stateBridge.esc(rawValue)}" selected data-legacy-option="1">${stateBridge.esc(rawValue)} (مقدار قبلی)</option>`;
+    return `<select class="module-crud-select sl-row-input" data-sl-field="${stateBridge.esc(field.key)}"${disabled}>${legacy}${options}</select>`;
   }
   const type = field.type || (field.detail ? "textarea" : "text");
   const step = field.step ? ` step="${field.step}"` : "";
   const placeholder = field.placeholder ? ` placeholder="${stateBridge.esc(field.placeholder)}"` : "";
   const readonly = field.readonly ? ' readonly aria-readonly="true" data-sl-readonly="1" tabindex="-1"' : "";
+  const effectiveDisabled = field.key === "activity_code" ? activityScopeLockAttrs(row, disabled) : disabled;
   const value = stateBridge.esc(rawValue);
+  const codeLike = isCodeLikeRowField(field.key);
+  const codeClass = codeLike ? " sl-code-input" : "";
+  const codeAttrs = codeLike ? ` dir="ltr"${value ? ` title="${value}"` : ""}` : "";
+  const tooltipTitle = rowFieldTooltipTitle(key, section, field, row);
+  const tooltipAttrs = tooltipTitle ? ` title="${stateBridge.esc(tooltipTitle)}"` : "";
   if (type === "textarea") {
-    return `<textarea class="module-crud-textarea sl-row-input" data-sl-field="${field.key}"${disabled}${readonly}${placeholder}>${value}</textarea>`;
+    return `<textarea class="module-crud-textarea sl-row-input" data-sl-field="${field.key}"${effectiveDisabled}${readonly}${placeholder}${tooltipAttrs}>${value}</textarea>`;
   }
-  return `<input class="module-crud-input sl-row-input" data-sl-field="${field.key}" type="${type}" value="${value}"${step}${disabled}${readonly}${placeholder}>`;
+  return `<input class="module-crud-input sl-row-input${codeClass}" data-sl-field="${field.key}" type="${type}" value="${value}"${step}${effectiveDisabled}${readonly}${placeholder}${codeAttrs}${tooltipAttrs}>`;
 }
 
 function rowFieldCellHtml(
@@ -1017,6 +1240,7 @@ function rowFieldCellHtml(
   }
   return `<td data-sl-col-label="${stateBridge.esc(field.label)}">${rowFieldControlHtml(
     key,
+    section,
     field,
     row,
     disabled,
@@ -1045,7 +1269,7 @@ function rowDetailHtml(
       return `
         <label class="sl-row-detail-field">
           <span>${stateBridge.esc(field.label)}</span>
-          ${rowFieldControlHtml(key, field, row, disabled, `${section}-${index}-detail`)}
+          ${rowFieldControlHtml(key, section, field, row, disabled, `${section}-${index}-detail`)}
         </label>
       `;
     })
@@ -1069,6 +1293,7 @@ function buildBoardCard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps)
   const key = keyOf(moduleKey, tabKey);
   const title = boardTitle(moduleKey, tabKey);
   const capabilities = boardCapabilities(moduleKey, tabKey, deps);
+  const canSaveForm = capabilities.canCreate || capabilities.canVerify;
   const projects = optionRowsFromCatalog("projects");
   const organizations = optionRowsFromCatalog("organizations");
   const defaultLogType = formBridge.defaultLogType(moduleKey, tabKey);
@@ -1125,6 +1350,10 @@ function buildBoardCard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps)
                   <select id="sl-form-project-${key}" class="module-crud-select">${optionHtml(projects, "code", "name", "پروژه")}</select>
                 </div>
                 <div class="module-crud-form-field">
+                  <label for="sl-form-contract-block-${key}">بلوک</label>
+                  <select id="sl-form-contract-block-${key}" class="module-crud-select">${projectBlockOptions("", "")}</select>
+                </div>
+                <div class="module-crud-form-field">
                   <label for="sl-form-organization-${key}">سازمان</label>
                   <select id="sl-form-organization-${key}" class="module-crud-select">${optionHtml(organizations, "id", "name", "سازمان")}</select>
                 </div>
@@ -1135,10 +1364,6 @@ function buildBoardCard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps)
                 <div class="module-crud-form-field">
                   <label for="sl-form-contract-number-${key}">شماره قرارداد</label>
                   <input id="sl-form-contract-number-${key}" class="module-crud-input" type="text" placeholder="خودکار از موضوع قرارداد" readonly>
-                </div>
-                <div class="module-crud-form-field">
-                  <label for="sl-form-contract-block-${key}">بلوک قرارداد</label>
-                  <input id="sl-form-contract-block-${key}" class="module-crud-input" type="text" placeholder="خودکار از موضوع قرارداد" readonly>
                 </div>
                 <div class="module-crud-form-field">
                   <label for="sl-form-log-type-${key}">نوع گزارش</label>
@@ -1214,18 +1439,21 @@ function buildBoardCard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps)
 
               <section id="sl-comments-wrap-${key}" class="ci-form-section" hidden>
                 <h4 class="module-crud-form-title">یادداشت‌ها</h4>
-                <div id="sl-comments-${key}" style="margin-bottom:8px;"></div>
+                <div id="sl-comments-${key}" class="sl-comments-list"></div>
                 <div class="sl-comment-box">
-                  <input id="sl-comment-input-${key}" class="module-crud-input" type="text" placeholder="متن یادداشت">
                   <button id="sl-return-action-${key}" type="button" class="btn btn-danger" data-sl-action="return-form" hidden>
                     <span class="material-icons-round">keyboard_return</span><span>برگشت برای اصلاح</span>
                   </button>
+                  <label class="sl-consultant-note-field" for="sl-comment-input-${key}">
+                    <span>نظر عمومی مشاور / ناظر</span>
+                    <textarea id="sl-comment-input-${key}" class="module-crud-textarea" rows="2" placeholder="نظر کلی برای تایید یا دلیل برگشت"></textarea>
+                  </label>
                 </div>
               </section>
 
               <div class="module-crud-form-actions is-sticky sl-form-sticky-actions">
                 <button type="button" class="btn btn-secondary" data-sl-action="close-form"><span class="material-icons-round">close</span><span>انصراف</span></button>
-                ${capabilities.canCreate ? `<button type="button" class="btn btn-primary" data-sl-action="save-form"><span class="material-icons-round">save</span><span>ذخیره</span></button>` : ""}
+                ${canSaveForm ? `<button type="button" class="btn btn-primary" data-sl-action="save-form"><span class="material-icons-round">save</span><span>ذخیره</span></button>` : ""}
                 ${capabilities.canCreate ? `<button type="button" class="btn btn-primary" data-sl-action="submit-form"><span class="material-icons-round">send</span><span>ارسال</span></button>` : ""}
                 ${capabilities.canVerify ? `<button type="button" class="btn btn-primary" data-sl-action="verify-form"><span class="material-icons-round">verified</span><span>تایید</span></button>` : ""}
               </div>
@@ -1246,7 +1474,7 @@ function renderSectionRows(moduleKey: string, tabKey: string, section: SectionKi
   const def = SECTION_DEFS[section];
   const mainFields = mainFieldsForSection(section);
   const colSpan = mainFields.length + 1;
-  const allowRemove = mode !== "detail" && (capabilities.canCreate || capabilities.canVerify);
+  const allowRemove = mode !== "detail" && capabilities.canCreate;
   body.innerHTML = normalizedRows
     .map((row, index) => {
       const fieldsHtml = mainFields
@@ -1366,11 +1594,26 @@ function syncGeneralInfoLock(moduleKey: string, tabKey: string, mode: FormMode):
   shamsiRegistryByKey[key]?.syncAll();
 }
 
+function syncSectionMutationActions(moduleKey: string, tabKey: string, mode: FormMode): void {
+  const key = keyOf(moduleKey, tabKey);
+  const form = getElement(`sl-form-wrap-${key}`);
+  if (!(form instanceof HTMLElement)) return;
+  const locked = mode === "verify" || mode === "detail";
+  form
+    .querySelectorAll<HTMLElement>(
+      '[data-sl-action="add-row"], [data-sl-action="copy-last-row"], .sl-section-toolbar'
+    )
+    .forEach((item) => {
+      item.hidden = locked;
+    });
+}
+
 function setFormMode(moduleKey: string, tabKey: string, mode: FormMode): void {
   const key = keyOf(moduleKey, tabKey);
   modeByKey[key] = mode;
   setValue(`sl-form-mode-${key}`, mode);
   syncGeneralInfoLock(moduleKey, tabKey, mode);
+  syncSectionMutationActions(moduleKey, tabKey, mode);
   const returnAction = getElement(`sl-return-action-${key}`);
   if (returnAction instanceof HTMLElement) returnAction.hidden = !shouldShowSiteLogReturnAction(mode);
 }
@@ -1452,13 +1695,21 @@ function updateActivityPickerUi(moduleKey: string, tabKey: string): void {
     list.innerHTML = activityOptionDatalistOptions(key);
   }
   if (picker instanceof HTMLInputElement) {
+    picker.disabled = true;
     picker.placeholder = activityOptionsForKey(key).length
-      ? "کد، عنوان، محل یا واحد فعالیت را بنویسید..."
+      ? "برای انتخاب فعالیت، داخل ردیف اول بلوک و طبقه را انتخاب کنید"
       : "برای این قرارداد کاتالوگ فعالیتی تعریف نشده است";
   }
   document.querySelectorAll<HTMLDataListElement>("datalist[data-sl-activity-title-list]").forEach((item) => {
     if (String(item.dataset.slActivityTitleList || "") === key) {
-      item.innerHTML = activityTitleDatalistOptions(key);
+      const rowEl = item.closest("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
+      item.innerHTML = activityTitleDatalistOptions(key, rowEl ? rowFieldSnapshot(rowEl) : undefined);
+    }
+  });
+  document.querySelectorAll<HTMLDataListElement>("datalist[data-sl-activity-code-list]").forEach((item) => {
+    if (String(item.dataset.slActivityCodeList || "") === key) {
+      const rowEl = item.closest("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
+      item.innerHTML = activityCodeDatalistOptions(key, rowEl ? rowFieldSnapshot(rowEl) : undefined);
     }
   });
 }
@@ -1473,6 +1724,16 @@ function rowFieldSnapshot(rowEl: HTMLElement): Record<string, unknown> {
   return row;
 }
 
+function activityCodeAlreadyInRows(rows: Record<string, unknown>[], activityCode: unknown): boolean {
+  const code = upper(activityCode);
+  if (!code) return false;
+  return rows.some((row) => upper(row.activity_code) === code);
+}
+
+function isCodeLikeRowField(fieldKey: string): boolean {
+  return fieldKey === "reference_no" || fieldKey.endsWith("_code");
+}
+
 function setRowFieldValue(rowEl: HTMLElement | null, field: string, value: unknown): void {
   if (!rowEl) return;
   const textValue = String(value ?? "");
@@ -1482,11 +1743,74 @@ function setRowFieldValue(rowEl: HTMLElement | null, field: string, value: unkno
   if (visibleEl && visibleEl !== fieldEl) visibleEl.value = textValue;
 }
 
+function updateActivityCumulativeTooltip(moduleKey: string, tabKey: string, rowEl: HTMLElement | null): void {
+  if (!rowEl) return;
+  const input = rowEl.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-sl-field="cumulative_quantity"]');
+  if (!input) return;
+  input.title = activityCumulativeTooltipTitle(keyOf(moduleKey, tabKey), rowFieldSnapshot(rowEl));
+}
+
+function clearActivityCatalogSelection(rowEl: HTMLElement | null, clearQuantities = false): void {
+  if (!rowEl) return;
+  setRowFieldValue(rowEl, "activity_code", "");
+  setRowFieldValue(rowEl, "activity_title", "");
+  setRowFieldValue(rowEl, "source_system", "MANUAL");
+  setRowFieldValue(rowEl, "external_ref", "");
+  setRowFieldValue(rowEl, "location", "");
+  setRowFieldValue(rowEl, "unit", "");
+  setRowFieldValue(rowEl, "pms_mapping_id", "");
+  setRowFieldValue(rowEl, "pms_template_code", "");
+  setRowFieldValue(rowEl, "pms_template_title", "");
+  setRowFieldValue(rowEl, "pms_template_version", "");
+  setRowFieldValue(rowEl, "pms_step_code", "");
+  setRowFieldValue(rowEl, "pms_step_title", "");
+  setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_code", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_title", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_weight_pct", "");
+  if (clearQuantities) {
+    setRowFieldValue(rowEl, "today_quantity", "");
+    setRowFieldValue(rowEl, "cumulative_quantity", "");
+  }
+}
+
+function handleActivityScopeChange(
+  moduleKey: string,
+  tabKey: string,
+  target: HTMLElement,
+  deps: SiteLogsUiDeps
+): boolean {
+  const field = String((target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).dataset?.slField || "").trim();
+  if (field !== "block" && field !== "floor") return false;
+  const sectionEl = target.closest<HTMLElement>("[data-sl-section-wrap]");
+  if (normalize(sectionEl?.dataset.slSectionWrap) !== "activity") return false;
+  const rowEl = target.closest("tr[data-sl-row-index], tr[data-sl-row-detail-for]") as HTMLElement | null;
+  if (!rowEl) return false;
+  const row = rowFieldSnapshot(rowEl);
+  const hadActivity = Boolean(upper(row.activity_code) || searchNeedle(row.activity_title) || String(row.external_ref || "").trim());
+  if (hadActivity) {
+    clearActivityCatalogSelection(rowEl, true);
+    deps.showToast("با تغییر بلوک یا طبقه، انتخاب فعالیت این ردیف پاک شد. فعالیت را دوباره از کاتالوگ همان محدوده انتخاب کنید.", "info");
+  }
+  rerenderSection(moduleKey, tabKey, "activity", deps);
+  setDrawerDirty(moduleKey, tabKey, true);
+  return true;
+}
+
 function applyAutoCumulativeToRow(moduleKey: string, tabKey: string, section: SectionKind, rowEl: HTMLElement | null, overwrite = true): void {
   if (section !== "activity" && section !== "material") return;
   if (!(rowEl instanceof HTMLElement)) return;
   const key = keyOf(moduleKey, tabKey);
   const row = rowFieldSnapshot(rowEl);
+  if (section === "activity") {
+    if (!String(row.cumulative_quantity ?? "").trim()) {
+      const initialValue = initialActivityCumulativeValueForRow(cumulativeSnapshotByKey[key], row);
+      if (initialValue) setRowFieldValue(rowEl, "cumulative_quantity", initialValue);
+    }
+    setRowFieldValue(rowEl, "today_quantity", autoActivityTodayValueForRow(cumulativeSnapshotByKey[key], rowFieldSnapshot(rowEl)));
+    updateActivityCumulativeTooltip(moduleKey, tabKey, rowEl);
+    return;
+  }
   if (!overwrite && String(row.cumulative_quantity ?? "").trim()) return;
   setRowFieldValue(rowEl, "cumulative_quantity", autoCumulativeValueForRow(cumulativeSnapshotByKey[key], section, row));
 }
@@ -1544,11 +1868,7 @@ function applyCatalogMatchSideEffects(
   }
   if (catalogKey === "material_catalog" && targetField === "title") {
     setRowFieldValue(rowEl, "material_code", match.code || "");
-    if (String(match.unit || "").trim()) {
-      setRowFieldValue(rowEl, "unit", match.unit || "");
-    } else {
-      setRowFieldValue(rowEl, "unit", "");
-    }
+    setRowFieldValue(rowEl, "unit", materialCatalogUnitValue(match));
     if (String(match.category || "").trim()) {
       setMaterialFilterSelectValue(rowEl, "category", match.category);
       syncMaterialMainGroupOptions(rowEl);
@@ -1596,6 +1916,9 @@ function applyCatalogTypeaheadValue(input: HTMLInputElement, commit = false): vo
 
   if (!String(input.value || "").trim()) {
     if (hiddenField) hiddenField.value = "";
+    if (catalogKey === "material_catalog" && targetField === "title") {
+      applyCatalogMatchSideEffects(rowEl, catalogKey, targetField, {});
+    }
     return;
   }
 
@@ -1627,117 +1950,142 @@ function applyCatalogTypeaheadValue(input: HTMLInputElement, commit = false): vo
   }
 }
 
-function applyActivityTitleTypeaheadValue(moduleKey: string, tabKey: string, input: HTMLInputElement, commit = false): boolean {
+function clearActivityCatalogReference(rowEl: HTMLElement | null, clearCounterpartField?: "activity_code" | "activity_title"): void {
+  if (!rowEl) return;
+  if (clearCounterpartField) setRowFieldValue(rowEl, clearCounterpartField, "");
+  setRowFieldValue(rowEl, "source_system", "");
+  setRowFieldValue(rowEl, "external_ref", "");
+  setRowFieldValue(rowEl, "pms_mapping_id", "");
+  setRowFieldValue(rowEl, "pms_template_code", "");
+  setRowFieldValue(rowEl, "pms_template_title", "");
+  setRowFieldValue(rowEl, "pms_template_version", "");
+  setRowFieldValue(rowEl, "pms_step_code", "");
+  setRowFieldValue(rowEl, "pms_step_title", "");
+  setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_code", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_title", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_weight_pct", "");
+}
+
+function applyActivityCatalogMatch(
+  moduleKey: string,
+  tabKey: string,
+  rowEl: HTMLElement,
+  input: HTMLInputElement,
+  match: Record<string, unknown>,
+  targetField: "activity_code" | "activity_title",
+  fallbackQuery: string
+): boolean {
+  const code = String(match.activity_code ?? "").trim();
+  const title = String(match.activity_title ?? match.activity_code ?? fallbackQuery).trim();
+  const id = Number(match.id || 0);
+  setRowFieldValue(rowEl, "activity_code", code);
+  setRowFieldValue(rowEl, "activity_title", title);
+  setRowFieldValue(rowEl, "source_system", "CATALOG");
+  setRowFieldValue(rowEl, "external_ref", id > 0 ? `site_log_activity_catalog:${id}` : "");
+  const block = activityCatalogBlock(match);
+  if (block) setRowFieldValue(rowEl, "block", block);
+  if (String(match.floor ?? "").trim()) setRowFieldValue(rowEl, "floor", match.floor || "");
+  setRowFieldValue(rowEl, "location", match.direction_location || "");
+  setRowFieldValue(rowEl, "unit", match.default_unit || "");
+  if (match.default_quantity !== null && match.default_quantity !== undefined && String(match.default_quantity).trim() !== "") {
+    const currentQuantity = String(rowFieldSnapshot(rowEl).today_quantity ?? "").trim();
+    if (!currentQuantity) setRowFieldValue(rowEl, "today_quantity", match.default_quantity);
+  }
+  setRowFieldValue(rowEl, "pms_mapping_id", Number(match.pms_mapping_id || 0) || "");
+  setRowFieldValue(rowEl, "pms_template_code", match.pms_template_code || "");
+  setRowFieldValue(rowEl, "pms_template_title", match.pms_template_title || "");
+  setRowFieldValue(rowEl, "pms_template_version", Number(match.pms_snapshot_version || match.pms_template_version || 0) || "");
+  setRowFieldValue(rowEl, "pms_step_code", "");
+  setRowFieldValue(rowEl, "pms_step_title", "");
+  setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_code", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_title", "");
+  setRowFieldValue(rowEl, "supervisor_pms_step_weight_pct", "");
+  input.value = targetField === "activity_code" ? code : title;
+  input.title = activityOptionLabel(match);
+  applyAutoCumulativeToRow(moduleKey, tabKey, "activity", rowEl);
+  return true;
+}
+
+function applyActivityTypeaheadValue(
+  moduleKey: string,
+  tabKey: string,
+  input: HTMLInputElement,
+  commit = false,
+  targetField: "activity_code" | "activity_title"
+): boolean {
   const key = keyOf(moduleKey, tabKey);
   const rowEl = input.closest("tr[data-sl-row-index]") as HTMLElement | null;
   if (!rowEl) return false;
   const query = String(input.value || "").trim();
   if (!query) {
-    setRowFieldValue(rowEl, "activity_code", "");
-    setRowFieldValue(rowEl, "activity_title", "");
-    setRowFieldValue(rowEl, "source_system", "MANUAL");
-    setRowFieldValue(rowEl, "external_ref", "");
-    setRowFieldValue(rowEl, "floor", "");
-    setRowFieldValue(rowEl, "pms_mapping_id", "");
-    setRowFieldValue(rowEl, "pms_template_code", "");
-    setRowFieldValue(rowEl, "pms_template_title", "");
-    setRowFieldValue(rowEl, "pms_template_version", "");
-    setRowFieldValue(rowEl, "pms_step_code", "");
-    setRowFieldValue(rowEl, "pms_step_title", "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+    clearActivityCatalogSelection(rowEl, false);
     return true;
   }
 
-  const match = matchActivityOption(key, query, !commit);
+  const match = matchActivityOption(key, query, !commit, rowFieldSnapshot(rowEl));
   if (match) {
-    const title = String(match.activity_title ?? match.activity_code ?? query).trim();
-    const id = Number(match.id || 0);
-    setRowFieldValue(rowEl, "activity_code", match.activity_code || "");
-    setRowFieldValue(rowEl, "activity_title", title);
-    setRowFieldValue(rowEl, "source_system", "CATALOG");
-    setRowFieldValue(rowEl, "external_ref", id > 0 ? `site_log_activity_catalog:${id}` : "");
-    setRowFieldValue(rowEl, "location", match.default_location || "");
-    setRowFieldValue(rowEl, "floor", match.floor || "");
-    setRowFieldValue(rowEl, "unit", match.default_unit || "");
-    if (match.default_quantity !== null && match.default_quantity !== undefined && String(match.default_quantity).trim() !== "") {
-      const currentQuantity = String(rowFieldSnapshot(rowEl).today_quantity ?? "").trim();
-      if (!currentQuantity) setRowFieldValue(rowEl, "today_quantity", match.default_quantity);
-    }
-    setRowFieldValue(rowEl, "pms_mapping_id", Number(match.pms_mapping_id || 0) || "");
-    setRowFieldValue(rowEl, "pms_template_code", match.pms_template_code || "");
-    setRowFieldValue(rowEl, "pms_template_title", match.pms_template_title || "");
-    setRowFieldValue(rowEl, "pms_template_version", Number(match.pms_snapshot_version || match.pms_template_version || 0) || "");
-    setRowFieldValue(rowEl, "pms_step_code", "");
-    setRowFieldValue(rowEl, "pms_step_title", "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", "");
-    input.value = title;
-    applyAutoCumulativeToRow(moduleKey, tabKey, "activity", rowEl);
-    return true;
+    return applyActivityCatalogMatch(moduleKey, tabKey, rowEl, input, match, targetField, query);
   }
 
   if (!commit) {
-    setRowFieldValue(rowEl, "activity_code", "");
-    setRowFieldValue(rowEl, "source_system", "");
-    setRowFieldValue(rowEl, "external_ref", "");
-    setRowFieldValue(rowEl, "floor", "");
-    setRowFieldValue(rowEl, "pms_mapping_id", "");
-    setRowFieldValue(rowEl, "pms_template_code", "");
-    setRowFieldValue(rowEl, "pms_template_title", "");
-    setRowFieldValue(rowEl, "pms_template_version", "");
-    setRowFieldValue(rowEl, "pms_step_code", "");
-    setRowFieldValue(rowEl, "pms_step_title", "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+    clearActivityCatalogReference(rowEl, targetField === "activity_code" ? "activity_title" : "activity_code");
     return false;
   }
 
   if (commit) {
-    setRowFieldValue(rowEl, "activity_code", "");
-    setRowFieldValue(rowEl, "activity_title", "");
-    setRowFieldValue(rowEl, "floor", "");
-    setRowFieldValue(rowEl, "source_system", "");
-    setRowFieldValue(rowEl, "external_ref", "");
-    setRowFieldValue(rowEl, "pms_mapping_id", "");
-    setRowFieldValue(rowEl, "pms_template_code", "");
-    setRowFieldValue(rowEl, "pms_template_title", "");
-    setRowFieldValue(rowEl, "pms_template_version", "");
-    setRowFieldValue(rowEl, "pms_step_code", "");
-    setRowFieldValue(rowEl, "pms_step_title", "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+    clearActivityCatalogSelection(rowEl, false);
     input.value = "";
-    input.title = "فعالیت باید از کاتالوگ انتخاب شود.";
+    input.title = "فعالیت باید از کاتالوگ همین بلوک و طبقه انتخاب شود.";
     return true;
   }
 
   return false;
 }
 
+function applyActivityTitleTypeaheadValue(moduleKey: string, tabKey: string, input: HTMLInputElement, commit = false): boolean {
+  return applyActivityTypeaheadValue(moduleKey, tabKey, input, commit, "activity_title");
+}
+
+function applyActivityCodeTypeaheadValue(moduleKey: string, tabKey: string, input: HTMLInputElement, commit = false): boolean {
+  return applyActivityTypeaheadValue(moduleKey, tabKey, input, commit, "activity_code");
+}
+
 function matchPmsStep(key: string, row: Record<string, unknown>, query: unknown, exactOnly = false): Record<string, unknown> | null {
   return findPmsStep(activityOptionsForKey(key), row, query, exactOnly);
 }
 
-function applyPmsStepTypeaheadValue(moduleKey: string, tabKey: string, input: HTMLInputElement, commit = false): void {
+function pmsStepSnapshotKeys(fieldKey: string): { title: string; weight: string } {
+  if (fieldKey === "supervisor_pms_step_code") {
+    return { title: "supervisor_pms_step_title", weight: "supervisor_pms_step_weight_pct" };
+  }
+  return { title: "pms_step_title", weight: "pms_step_weight_pct" };
+}
+
+function applyPmsStepSelectValue(moduleKey: string, tabKey: string, select: HTMLSelectElement): void {
   const key = keyOf(moduleKey, tabKey);
-  const rowEl = input.closest("tr[data-sl-row-index]") as HTMLElement | null;
+  const rowEl = select.closest("tr[data-sl-row-index]") as HTMLElement | null;
   if (!rowEl) return;
-  const hiddenField = input.parentElement?.querySelector<HTMLInputElement>('input[type="hidden"][data-sl-field="pms_step_code"]');
-  const query = String(input.value || "").trim();
-  if (!query) {
-    if (hiddenField) hiddenField.value = "";
-    setRowFieldValue(rowEl, "pms_step_title", "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+  const fieldKey = String(select.dataset.slPmsStepSelect || select.dataset.slField || "pms_step_code").trim();
+  const snapshotKeys = pmsStepSnapshotKeys(fieldKey);
+  const stepCode = String(select.value || "").trim();
+  if (!stepCode) {
+    setRowFieldValue(rowEl, fieldKey, "");
+    setRowFieldValue(rowEl, snapshotKeys.title, "");
+    setRowFieldValue(rowEl, snapshotKeys.weight, "");
     return;
   }
-  const match = matchPmsStep(key, rowFieldSnapshot(rowEl), query, !commit);
+  const match = matchPmsStep(key, rowFieldSnapshot(rowEl), stepCode, true);
   if (match) {
     const code = String(match.step_code ?? "").trim();
-    if (hiddenField) hiddenField.value = code;
-    input.value = pmsStepDisplayValue(match);
-    setRowFieldValue(rowEl, "pms_step_title", match.step_title || "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", match.weight_pct || "");
-  } else if (commit && hiddenField) {
-    hiddenField.value = upper(query);
-    setRowFieldValue(rowEl, "pms_step_title", "");
-    setRowFieldValue(rowEl, "pms_step_weight_pct", "");
+    setRowFieldValue(rowEl, fieldKey, code);
+    setRowFieldValue(rowEl, snapshotKeys.title, match.step_title || "");
+    setRowFieldValue(rowEl, snapshotKeys.weight, match.weight_pct || "");
+  } else {
+    setRowFieldValue(rowEl, fieldKey, stepCode);
+    setRowFieldValue(rowEl, snapshotKeys.title, "");
+    setRowFieldValue(rowEl, snapshotKeys.weight, "");
   }
 }
 
@@ -1765,9 +2113,10 @@ function resetForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): voi
   setValue(`sl-form-id-${key}`, "");
   setValue(`sl-form-log-type-${key}`, formBridge.defaultLogType(moduleKey, tabKey));
   setValue(`sl-form-project-${key}`, "");
-  setValue(`sl-form-organization-${key}`, "");
   setValue(`sl-form-contract-number-${key}`, "");
   setValue(`sl-form-contract-block-${key}`, "");
+  syncProjectBlockOptions(moduleKey, tabKey, "");
+  setValue(`sl-form-organization-${key}`, "");
   syncOrganizationContractSubjectOptions(moduleKey, tabKey, {});
   setValue(`sl-form-log-date-${key}`, new Date().toISOString().slice(0, 10));
   setValue(`sl-form-work-status-${key}`, "ACTIVE");
@@ -1808,6 +2157,7 @@ function fillFormFromLog(moduleKey: string, tabKey: string, row: Record<string, 
   setValue(`sl-form-id-${key}`, Number(row.id || 0));
   setValue(`sl-form-log-type-${key}`, row.log_type || "DAILY");
   setValue(`sl-form-project-${key}`, row.project_code || "");
+  syncProjectBlockOptions(moduleKey, tabKey, row.contract_block || "");
   setValue(`sl-form-organization-${key}`, row.organization_id || "");
   syncOrganizationContractSubjectOptions(
     moduleKey,
@@ -1816,7 +2166,6 @@ function fillFormFromLog(moduleKey: string, tabKey: string, row: Record<string, 
       organizationContractId: row.organization_contract_id || "",
       contractNumber: row.contract_number || "",
       contractSubject: row.contract_subject || "",
-      contractBlock: row.contract_block || "",
     }
   );
   syncSelectedContractSnapshot(moduleKey, tabKey);
@@ -1828,6 +2177,7 @@ function fillFormFromLog(moduleKey: string, tabKey: string, row: Record<string, 
   setValue(`sl-form-next-plan-${key}`, row.next_plan_summary || "");
   setValue(`sl-form-qc-open-punch-${key}`, row.qc_open_punch_count ?? "");
   setValue(`sl-form-qc-note-${key}`, row.qc_summary_note || "");
+  setValue(`sl-comment-input-${key}`, forceMode === "verify" ? row.consultant_review_draft_note || "" : "");
   setValue(`sl-form-status-${key}`, row.status_code || "DRAFT");
   renderSectionRows(moduleKey, tabKey, "manpower", asArray(row.manpower_rows), forceMode, capabilities);
   renderSectionRows(moduleKey, tabKey, "equipment", asArray(row.equipment_rows), forceMode, capabilities);
@@ -2118,6 +2468,16 @@ function addActivityOptionRow(moduleKey: string, tabKey: string, deps: SiteLogsU
     return;
   }
   const rows = collectSectionRows(moduleKey, tabKey, "activity");
+  if (activityCodeAlreadyInRows(rows, selected.activity_code)) {
+    const code = upper(selected.activity_code);
+    const title = String(selected.activity_title || "").trim();
+    const label = [code, title].filter(Boolean).join(" - ");
+    deps.showToast(
+      `این فعالیت قبلاً در همین گزارش اضافه شده است: ${label}. برای اصلاح مقدار این گزارش/تجمعی تا امروز، همان ردیف قبلی را ویرایش کنید؛ افزودن دوباره یک کد فعالیت در یک گزارش مجاز نیست.`,
+      "error"
+    );
+    return;
+  }
   const nextRow = activityRowFromCatalogItem(selected, rows.length);
   const cumulativeValue = initialActivityCumulativeValueForRow(cumulativeSnapshotByKey[key], nextRow);
   if (cumulativeValue) nextRow.cumulative_quantity = cumulativeValue;
@@ -2175,9 +2535,12 @@ function listQuery(moduleKey: string, tabKey: string): Record<string, unknown> {
 async function loadBoard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps, force = false): Promise<boolean> {
   const key = keyOf(moduleKey, tabKey);
   if (!force && loadingByKey[key]) return false;
+  const sequence = (boardLoadSeqByKey[key] || 0) + 1;
+  boardLoadSeqByKey[key] = sequence;
   loadingByKey[key] = true;
   try {
     const payload = await dataBridge.list(listQuery(moduleKey, tabKey), { fetch: deps.fetch });
+    if (boardLoadSeqByKey[key] !== sequence) return false;
     const rows = asArray(payload.data);
     rowsByKey[key] = rows;
     const capabilities = boardCapabilities(moduleKey, tabKey, deps);
@@ -2185,10 +2548,14 @@ async function loadBoard(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps
     stateBridge.renderStats(moduleKey, rows, Number(payload.total || rows.length));
     return true;
   } catch (error) {
-    deps.showToast(String((error as Error)?.message || "بارگذاری لیست گزارش‌ها ناموفق بود."), "error");
+    if (boardLoadSeqByKey[key] === sequence) {
+      deps.showToast(String((error as Error)?.message || "بارگذاری لیست گزارش‌ها ناموفق بود."), "error");
+    }
     return false;
   } finally {
-    loadingByKey[key] = false;
+    if (boardLoadSeqByKey[key] === sequence) {
+      loadingByKey[key] = false;
+    }
   }
 }
 
@@ -2237,13 +2604,64 @@ function validateAndNotify(errors: string[], deps: SiteLogsUiDeps): boolean {
 }
 
 function validateRestrictedCatalogRows(input: Record<string, unknown>, key: string): string[] {
-  return validateRestrictedCatalogRowsFromHelpers(input, optionRowsFromCatalog, activityOptionsForKey(key));
+  const projectCode = upper(input.project_code);
+  const resolveRows = (catalogKey: string): Record<string, unknown>[] => {
+    const rows = optionRowsFromCatalog(catalogKey);
+    if (catalogKey !== "location_catalog" && catalogKey !== "blocks") return rows;
+    return rows.filter((row) => upper(row.project_code) === projectCode);
+  };
+  return validateRestrictedCatalogRowsFromHelpers(input, resolveRows, activityOptionsForKey(key));
+}
+
+function validateActivityCumulativeRows(input: Record<string, unknown>, key: string): string[] {
+  const rows = asArray(input.activity_rows);
+  for (const row of rows) {
+    const cumulativeValue = toNumber(row.cumulative_quantity);
+    if (cumulativeValue === null) continue;
+    const previousValue = previousCumulativeForRow(cumulativeSnapshotByKey[key], "activity", row);
+    if (cumulativeValue + 0.000001 < previousValue) {
+      const code = String(row.activity_code || row.activity_title || "ردیف فعالیت").trim();
+      return [
+        `تجمعی تا امروز برای ${code} کمتر از تجمعی قبلی است. تجمعی قبلی ${formatInputNumber(previousValue)} است؛ برای اصلاح، عدد تجمعی را برابر یا بیشتر وارد کنید.`,
+      ];
+    }
+  }
+  return [];
+}
+
+async function saveReviewDraftForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): Promise<number> {
+  const raw = readForm(moduleKey, tabKey);
+  const id = Number(raw.id || 0);
+  if (id <= 0) {
+    deps.showToast("ابتدا یک گزارش ارسال‌شده را انتخاب کنید.", "error");
+    return 0;
+  }
+  try {
+    const payload = formBridge.buildVerifyPayload(raw);
+    const res = await dataBridge.saveReviewDraft(id, payload, { fetch: deps.fetch });
+    const row = asRecord(res.data);
+    fillFormFromLog(moduleKey, tabKey, row, currentFormMode(moduleKey, tabKey), deps);
+    setValue(`sl-form-status-${keyOf(moduleKey, tabKey)}`, row.status_code || "SUBMITTED");
+    setDrawerDirty(moduleKey, tabKey, false);
+    deps.showToast("بررسی مشاور ذخیره شد.", "success");
+    await loadBoard(moduleKey, tabKey, deps, true);
+    await refreshCommentsAndAttachments(moduleKey, tabKey, id, deps);
+    return id;
+  } catch (error) {
+    deps.showToast(String((error as Error)?.message || "ذخیره بررسی مشاور ناموفق بود."), "error");
+    return 0;
+  }
 }
 
 async function saveForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): Promise<number> {
+  const mode = currentFormMode(moduleKey, tabKey);
+  const capabilities = boardCapabilities(moduleKey, tabKey, deps);
+  if (mode === "verify" && capabilities.canVerify) {
+    return saveReviewDraftForm(moduleKey, tabKey, deps);
+  }
   const raw = readForm(moduleKey, tabKey);
   const key = keyOf(moduleKey, tabKey);
-  const errors = [...formBridge.validateBase(raw), ...validateRestrictedCatalogRows(raw, key)];
+  const errors = [...formBridge.validateBase(raw), ...validateRestrictedCatalogRows(raw, key), ...validateActivityCumulativeRows(raw, key)];
   if (!validateAndNotify(errors, deps)) return 0;
   const currentId = Number(raw.id || 0);
   try {
@@ -2273,7 +2691,8 @@ async function saveForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps)
 
 async function submitForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDeps): Promise<boolean> {
   const raw = readForm(moduleKey, tabKey);
-  const errors = formBridge.validateForSubmit(raw);
+  const key = keyOf(moduleKey, tabKey);
+  const errors = [...formBridge.validateForSubmit(raw), ...validateRestrictedCatalogRows(raw, key), ...validateActivityCumulativeRows(raw, key)];
   if (!validateAndNotify(errors, deps)) return false;
   const confirmed = window.confirm(
     "آیا از ارسال گزارش کارگاهی مطمئن هستید؟\nبعد از ارسال، پیمانکار دیگر امکان ویرایش گزارش را ندارد و گزارش برای تایید مشاور ارسال می‌شود."
@@ -2284,12 +2703,13 @@ async function submitForm(moduleKey: string, tabKey: string, deps: SiteLogsUiDep
     id = await saveForm(moduleKey, tabKey, deps);
     if (id <= 0) return false;
   } else {
-    await saveForm(moduleKey, tabKey, deps);
+    const savedId = await saveForm(moduleKey, tabKey, deps);
+    if (savedId <= 0) return false;
   }
   try {
     const res = await dataBridge.submit(id, { note: null }, { fetch: deps.fetch });
     const row = asRecord(res.data);
-    setValue(`sl-form-status-${keyOf(moduleKey, tabKey)}`, row.status_code || "SUBMITTED");
+    setValue(`sl-form-status-${key}`, row.status_code || "SUBMITTED");
     setDrawerDirty(moduleKey, tabKey, false);
     deps.showToast("ارسال با موفقیت انجام شد.", "success");
     await loadBoard(moduleKey, tabKey, deps, true);
@@ -2333,10 +2753,6 @@ async function returnForRevisionForm(moduleKey: string, tabKey: string, deps: Si
     return false;
   }
   const note = getValue(`sl-comment-input-${key}`);
-  if (!note) {
-    deps.showToast("برای برگشت گزارش، یادداشت اصلاحات الزامی است.", "error");
-    return false;
-  }
   try {
     const res = await dataBridge.returnForRevision(id, { note }, { fetch: deps.fetch });
     const row = asRecord(res.data);
@@ -2781,8 +3197,8 @@ function bindActions(deps: SiteLogsUiDeps): void {
     if (target instanceof HTMLInputElement && target.dataset.slTypeahead === "activity-title") {
       applyActivityTitleTypeaheadValue(context.moduleKey, context.tabKey, target, false);
     }
-    if (target instanceof HTMLInputElement && target.dataset.slTypeahead === "pms-step") {
-      applyPmsStepTypeaheadValue(context.moduleKey, context.tabKey, target, false);
+    if (target instanceof HTMLInputElement && target.dataset.slTypeahead === "activity-code") {
+      applyActivityCodeTypeaheadValue(context.moduleKey, context.tabKey, target, false);
     }
     applyAutoCumulativeFromTarget(context.moduleKey, context.tabKey, target);
     if (target?.closest?.(".ci-drawer-body")) {
@@ -2820,7 +3236,6 @@ function bindActions(deps: SiteLogsUiDeps): void {
     const key = keyOf(context.moduleKey, context.tabKey);
     if (targetId === `sl-form-organization-${key}`) {
       setValue(`sl-form-contract-number-${key}`, "");
-      setValue(`sl-form-contract-block-${key}`, "");
       syncOrganizationContractSubjectOptions(context.moduleKey, context.tabKey, {});
       void refreshFormRuntimeData(context.moduleKey, context.tabKey, deps);
     }
@@ -2828,7 +3243,15 @@ function bindActions(deps: SiteLogsUiDeps): void {
       syncSelectedContractSnapshot(context.moduleKey, context.tabKey);
       void refreshFormRuntimeData(context.moduleKey, context.tabKey, deps);
     }
-    if (targetId === `sl-form-project-${key}` || targetId === `sl-form-log-date-${key}`) {
+    if (targetId === `sl-form-project-${key}`) {
+      syncProjectBlockOptions(context.moduleKey, context.tabKey, "");
+      rerenderSection(context.moduleKey, context.tabKey, "manpower", deps);
+      rerenderSection(context.moduleKey, context.tabKey, "equipment", deps);
+      rerenderSection(context.moduleKey, context.tabKey, "activity", deps);
+      rerenderSection(context.moduleKey, context.tabKey, "material", deps);
+      void refreshFormRuntimeData(context.moduleKey, context.tabKey, deps);
+    }
+    if (targetId === `sl-form-log-date-${key}`) {
       void refreshFormRuntimeData(context.moduleKey, context.tabKey, deps);
     }
     const targetEl = event.target as HTMLElement;
@@ -2847,6 +3270,12 @@ function bindActions(deps: SiteLogsUiDeps): void {
     if (targetEl instanceof HTMLSelectElement && targetEl.dataset.slCatalogSelect === "1") {
       applyCatalogSelectValue(targetEl);
     }
+    if (targetEl instanceof HTMLSelectElement && targetEl.dataset.slPmsStepSelect) {
+      applyPmsStepSelectValue(context.moduleKey, context.tabKey, targetEl);
+    }
+    if (handleActivityScopeChange(context.moduleKey, context.tabKey, targetEl, deps)) {
+      return;
+    }
     if (targetEl instanceof HTMLInputElement && targetEl.dataset.slTypeahead === "catalog") {
       applyCatalogTypeaheadValue(targetEl, true);
     }
@@ -2855,8 +3284,10 @@ function bindActions(deps: SiteLogsUiDeps): void {
         rerenderSection(context.moduleKey, context.tabKey, "activity", deps);
       }
     }
-    if (targetEl instanceof HTMLInputElement && targetEl.dataset.slTypeahead === "pms-step") {
-      applyPmsStepTypeaheadValue(context.moduleKey, context.tabKey, targetEl, true);
+    if (targetEl instanceof HTMLInputElement && targetEl.dataset.slTypeahead === "activity-code") {
+      if (applyActivityCodeTypeaheadValue(context.moduleKey, context.tabKey, targetEl, true)) {
+        rerenderSection(context.moduleKey, context.tabKey, "activity", deps);
+      }
     }
     applyAutoCumulativeFromTarget(context.moduleKey, context.tabKey, targetEl);
     if (targetEl?.closest?.(".ci-drawer-body")) {
@@ -2882,6 +3313,13 @@ function bindActions(deps: SiteLogsUiDeps): void {
       if (target.dataset.slTypeahead === "activity-title") {
         event.preventDefault();
         if (applyActivityTitleTypeaheadValue(context.moduleKey, context.tabKey, target, true)) {
+          rerenderSection(context.moduleKey, context.tabKey, "activity", deps);
+        }
+        return;
+      }
+      if (target.dataset.slTypeahead === "activity-code") {
+        event.preventDefault();
+        if (applyActivityCodeTypeaheadValue(context.moduleKey, context.tabKey, target, true)) {
           rerenderSection(context.moduleKey, context.tabKey, "activity", deps);
         }
         return;

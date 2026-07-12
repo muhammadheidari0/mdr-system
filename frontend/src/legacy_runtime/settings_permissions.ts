@@ -1,4 +1,18 @@
 // @ts-nocheck
+import {
+  createPermissionsRequestSequencer,
+  debouncePermissionsAction,
+  isPermissionsAbortError,
+} from "../lib/settings_permissions_api";
+import {
+  clonePermissionValue,
+  normalizePermissionCategoryKey,
+  normalizePermissionRoleKey,
+  normalizePermissionScopePayload,
+  normalizePermissionScopeValues,
+  normalizePermissionSubtabKey,
+} from "../lib/settings_permissions_state";
+
 (() => {
   const MATRIX_ENDPOINT = '/api/v1/settings/permissions/matrix';
   const SCOPE_ENDPOINT = '/api/v1/settings/permissions/scope';
@@ -42,16 +56,116 @@
     admin: 6,
     infra: 7,
   };
-  const EXPERT_BUCKETS = {
-    hubs: { key: 'hubs', label: 'هاب‌ها', order: 1 },
-    modules_edms: { key: 'modules_edms', label: 'ماژول‌های EDMS', order: 2 },
-    modules_contractor: { key: 'modules_contractor', label: 'ماژول‌های پیمانکار', order: 3 },
-    modules_consultant: { key: 'modules_consultant', label: 'ماژول‌های مشاور', order: 4 },
-    domains: { key: 'domains', label: 'دسترسی دامنه‌ها', order: 5 },
-    actions: { key: 'actions', label: 'عملیات', order: 6 },
-    reports_dash: { key: 'reports_dash', label: 'گزارش و داشبورد', order: 7 },
-    admin: { key: 'admin', label: 'تنظیمات و مدیریت', order: 8 },
-    infra: { key: 'infra', label: 'زیرساخت و یکپارچه‌سازی', order: 9 },
+  const EXPERT_MENU_BUCKETS = {
+    dashboard: { key: 'hub_dashboard', label: 'کارتابل کاری', order: 1 },
+    edms: { key: 'hub_edms', label: 'مدیریت مدارک مهندسی', order: 2 },
+    reports: { key: 'hub_reports', label: 'گزارش‌ها', order: 3 },
+    contractor: { key: 'hub_contractor', label: 'فرم‌ها و اجرا', order: 4 },
+    consultant: { key: 'hub_consultant', label: 'نظارت و کنترل پروژه', order: 5 },
+    settings: { key: 'hub_settings', label: 'تنظیمات سیستم', order: 6 },
+    other: { key: 'hub_other', label: 'سایر دسترسی‌ها', order: 99 },
+  };
+  const EXPERT_PAGE_TO_HUB = {
+    dashboard: 'dashboard',
+    workboard: 'dashboard',
+    archive: 'edms',
+    documents: 'edms',
+    transmittal: 'edms',
+    correspondence: 'edms',
+    meeting_minutes: 'edms',
+    edms_forms: 'edms',
+    edms_settings: 'edms',
+    reports: 'reports',
+    site_logs_contractor: 'contractor',
+    comm_items_contractor: 'contractor',
+    material_requests_contractor: 'contractor',
+    work_instructions_contractor: 'contractor',
+    permit_qc_contractor: 'contractor',
+    contractor_settings: 'contractor',
+    site_logs_consultant: 'consultant',
+    comm_items_consultant: 'consultant',
+    work_instructions_consultant: 'consultant',
+    project_control_consultant: 'consultant',
+    material_requests_consultant: 'consultant',
+    permit_qc_consultant: 'consultant',
+    consultant_settings: 'consultant',
+    bim: 'consultant',
+    settings: 'settings',
+    permissions: 'settings',
+    users: 'settings',
+    organizations: 'settings',
+    lookup: 'settings',
+    storage: 'settings',
+    site_cache: 'settings',
+    integrations: 'settings',
+  };
+  const EXPERT_PAGE_LABELS = {
+    dashboard: 'کارتابل کاری',
+    workboard: 'کارتابل کاری',
+    archive: 'آرشیو مدارک',
+    documents: 'مدارک مهندسی',
+    transmittal: 'ترنسمیتال',
+    correspondence: 'مکاتبات',
+    meeting_minutes: 'صورتجلسات',
+    edms_forms: 'فرم‌ها',
+    edms_settings: 'تنظیمات داخلی مدارک مهندسی',
+    reports: 'گزارش‌ها',
+    site_logs_contractor: 'گزارش کارگاهی',
+    comm_items_contractor: 'درخواست‌ها',
+    material_requests_contractor: 'مدیریت مصالح',
+    work_instructions_contractor: 'دستورکارهای دریافتی',
+    permit_qc_contractor: 'Permit + QC',
+    contractor_settings: 'تنظیمات داخلی فرم‌ها و اجرا',
+    site_logs_consultant: 'بازدید و چک‌لیست',
+    comm_items_consultant: 'لیست نواقص',
+    work_instructions_consultant: 'دستورکار',
+    project_control_consultant: 'کنترل پروژه',
+    material_requests_consultant: 'مدیریت مصالح',
+    permit_qc_consultant: 'Permit + QC',
+    consultant_settings: 'تنظیمات داخلی نظارت و کنترل پروژه',
+    bim: 'BIM / Revit',
+    settings: 'تنظیمات سیستم',
+    permissions: 'سطح دسترسی',
+    users: 'مدیریت کاربران',
+    organizations: 'مدیریت سازمان‌ها',
+    lookup: 'فهرست‌های پایه',
+    storage: 'ذخیره‌سازی',
+    site_cache: 'کش سایت',
+    integrations: 'یکپارچه‌سازی‌ها',
+  };
+  const EXPERT_PAGE_ORDER = {
+    dashboard: 10,
+    workboard: 20,
+    archive: 10,
+    transmittal: 20,
+    correspondence: 30,
+    meeting_minutes: 40,
+    edms_forms: 50,
+    edms_settings: 90,
+    documents: 95,
+    reports: 10,
+    site_logs_contractor: 10,
+    comm_items_contractor: 20,
+    material_requests_contractor: 30,
+    work_instructions_contractor: 40,
+    permit_qc_contractor: 50,
+    contractor_settings: 90,
+    site_logs_consultant: 10,
+    comm_items_consultant: 20,
+    work_instructions_consultant: 30,
+    project_control_consultant: 40,
+    material_requests_consultant: 50,
+    permit_qc_consultant: 60,
+    consultant_settings: 90,
+    bim: 95,
+    settings: 10,
+    permissions: 20,
+    users: 30,
+    organizations: 40,
+    lookup: 50,
+    storage: 60,
+    site_cache: 70,
+    integrations: 80,
   };
   const VALID_SUBTABS = ['overview', 'expert', 'scope', 'effective'];
 
@@ -68,7 +182,6 @@
     scopeByCategory: {},
     effective: {
       query: '',
-      searchTimer: null,
       results: [],
       selectedUserId: null,
       selectedUserLabel: '',
@@ -77,6 +190,22 @@
     },
   };
   state.activeSubtab = normalizeSubtab(loadStoredValue(STORAGE_KEYS.subtab, DEFAULT_SUBTAB));
+  const effectiveUserSearchRequests = createPermissionsRequestSequencer();
+  const effectiveAccessRequests = createPermissionsRequestSequencer();
+  const scheduleExpertMatrixRender = debouncePermissionsAction(() => {
+    renderExpertMatrix();
+  }, SEARCH_DEBOUNCE_MS);
+  const scheduleScopeSuggestionsRender = debouncePermissionsAction((role, type, value) => {
+    renderScopeSuggestions(role, type, value);
+  }, 90);
+  const scheduleEffectiveUserSearch = debouncePermissionsAction(async () => {
+    try {
+      await searchEffectiveAccessUsers(state.effective.query);
+    } catch (error) {
+      if (isPermissionsAbortError(error)) return;
+      notify('error', error.message || 'Ø¬Ø³Øªâ€ŒÙˆØ¬ÙˆÛŒ Ú©Ø§Ø±Ø¨Ø± Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.');
+    }
+  }, SEARCH_DEBOUNCE_MS);
 
   function loadStoredValue(key, fallback) {
     try {
@@ -102,22 +231,19 @@
   }
 
   function cloneDeep(value) {
-    return JSON.parse(JSON.stringify(value == null ? null : value));
+    return clonePermissionValue(value);
   }
 
   function normalizeCategory(value) {
-    const key = String(value || '').trim().toLowerCase();
-    return CATEGORY_ORDER.includes(key) ? key : DEFAULT_CATEGORY;
+    return normalizePermissionCategoryKey(value, CATEGORY_ORDER, DEFAULT_CATEGORY);
   }
 
   function normalizeRole(value) {
-    const key = String(value || '').trim().toLowerCase();
-    return ROLE_ORDER.includes(key) ? key : 'user';
+    return normalizePermissionRoleKey(value, ROLE_ORDER, 'user');
   }
 
   function normalizeSubtab(value) {
-    const key = String(value || '').trim().toLowerCase();
-    return VALID_SUBTABS.includes(key) ? key : DEFAULT_SUBTAB;
+    return normalizePermissionSubtabKey(value, VALID_SUBTABS, DEFAULT_SUBTAB);
   }
 
   function categoryLabel(value) {
@@ -257,19 +383,11 @@
   }
 
   function normalizeScopeValues(values) {
-    return Array.from(new Set((values || []).map((item) => String(item || '').trim().toUpperCase()).filter(Boolean))).sort();
+    return normalizePermissionScopeValues(values);
   }
 
   function normalizeScopePayload(scope) {
-    const normalized = defaultRoleScope();
-    ROLE_ORDER.forEach((role) => {
-      const roleData = scope && typeof scope === 'object' ? scope[role] : null;
-      normalized[role] = {
-        projects: normalizeScopeValues(roleData && roleData.projects),
-        disciplines: normalizeScopeValues(roleData && roleData.disciplines),
-      };
-    });
-    return normalized;
+    return normalizePermissionScopePayload(scope, ROLE_ORDER);
   }
 
   function formatNow() {
@@ -657,21 +775,27 @@
   }
 
   function expertBucketFor(meta) {
-    if (!meta) return EXPERT_BUCKETS.actions;
+    if (!meta) return EXPERT_MENU_BUCKETS.other;
     const pageKey = String(meta.page_key || '');
-    if (meta.type === 'hub') return EXPERT_BUCKETS.hubs;
-    if (meta.type === 'module') {
-      if (['archive', 'transmittal', 'correspondence'].includes(pageKey)) return EXPERT_BUCKETS.modules_edms;
-      if (pageKey.includes('contractor') || pageKey === 'workboard') return EXPERT_BUCKETS.modules_contractor;
-      if (pageKey.includes('consultant') || pageKey === 'bim') return EXPERT_BUCKETS.modules_consultant;
-      if (['reports', 'dashboard'].includes(pageKey)) return EXPERT_BUCKETS.reports_dash;
-      if (['storage', 'site_cache', 'integrations'].includes(pageKey)) return EXPERT_BUCKETS.infra;
-      return EXPERT_BUCKETS.admin;
+    const hubKey = EXPERT_PAGE_TO_HUB[pageKey] || String(meta.section_key || '').trim() || 'other';
+    return EXPERT_MENU_BUCKETS[hubKey] || EXPERT_MENU_BUCKETS.other;
+  }
+
+  function expertPageFor(meta) {
+    const bucket = expertBucketFor(meta);
+    const pageKey = String(meta && meta.page_key || '');
+    if (meta && meta.type === 'hub') {
+      return {
+        key: `${bucket.key}:hub`,
+        label: `نمایش ${bucket.label}`,
+        order: 0,
+      };
     }
-    if (['dashboard', 'reports'].includes(pageKey)) return EXPERT_BUCKETS.reports_dash;
-    if (['settings', 'permissions', 'users', 'organizations', 'lookup'].includes(pageKey)) return EXPERT_BUCKETS.admin;
-    if (['storage', 'site_cache', 'integrations'].includes(pageKey)) return EXPERT_BUCKETS.infra;
-    return meta.type === 'domain' ? EXPERT_BUCKETS.domains : EXPERT_BUCKETS.actions;
+    return {
+      key: pageKey || `${bucket.key}:misc`,
+      label: EXPERT_PAGE_LABELS[pageKey] || String(meta && meta.page_label || pageKey || bucket.label),
+      order: EXPERT_PAGE_ORDER[pageKey] || 500,
+    };
   }
 
   function permissionMatchesExpertFilters(meta, current) {
@@ -716,7 +840,7 @@
       return current.permissionsMeta.filter((meta) => expertBucketFor(meta).key === scopeKey && permissionMatchesExpertFilters(meta, current));
     }
     if (scopeType === 'page') {
-      return current.permissionsMeta.filter((meta) => String(meta.page_key || '') === scopeKey && permissionMatchesExpertFilters(meta, current));
+      return current.permissionsMeta.filter((meta) => expertPageFor(meta).key === scopeKey && permissionMatchesExpertFilters(meta, current));
     }
     return [];
   }
@@ -827,7 +951,11 @@
       .sort((a, b) => {
         const bucketCompare = expertBucketFor(a).order - expertBucketFor(b).order;
         if (bucketCompare !== 0) return bucketCompare;
-        const pageCompare = String(a.page_label || '').localeCompare(String(b.page_label || ''), 'fa');
+        const pageA = expertPageFor(a);
+        const pageB = expertPageFor(b);
+        const pageOrderCompare = pageA.order - pageB.order;
+        if (pageOrderCompare !== 0) return pageOrderCompare;
+        const pageCompare = String(pageA.label || '').localeCompare(String(pageB.label || ''), 'fa');
         if (pageCompare !== 0) return pageCompare;
         return String(a.label_fa || a.key || '').localeCompare(String(b.label_fa || b.key || ''), 'fa');
       });
@@ -839,14 +967,15 @@
     const sectionMap = new Map();
     visibleMeta.forEach((meta) => {
       const bucket = expertBucketFor(meta);
+      const pageInfo = expertPageFor(meta);
       if (!sectionMap.has(bucket.key)) {
         const section = { ...bucket, pages: new Map() };
         sectionMap.set(bucket.key, section);
         grouped.push(section);
       }
       const section = sectionMap.get(bucket.key);
-      if (!section.pages.has(meta.page_key)) section.pages.set(meta.page_key, { key: meta.page_key, label: meta.page_label, items: [] });
-      section.pages.get(meta.page_key).items.push(meta);
+      if (!section.pages.has(pageInfo.key)) section.pages.set(pageInfo.key, { key: pageInfo.key, label: pageInfo.label, order: pageInfo.order, items: [] });
+      section.pages.get(pageInfo.key).items.push(meta);
     });
     body.innerHTML = grouped.map((section) => {
       const sectionCollapsed = current.collapsedSections.has(section.key);
@@ -862,7 +991,7 @@
           </td>
           ${current.roles.map((role) => renderAggregateRoleCell(role, sectionItems, section.key, 'section', current)).join('')}
         </tr>
-        ${Array.from(section.pages.values()).map((page) => renderExpertPage(section, page, current, sectionCollapsed)).join('')}
+        ${Array.from(section.pages.values()).sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.label || '').localeCompare(String(b.label || ''), 'fa')).map((page) => renderExpertPage(section, page, current, sectionCollapsed)).join('')}
       `;
     }).join('');
   }
@@ -986,6 +1115,8 @@
       contractor_tabs: {
         execution: 'گزارش کارگاهی',
         requests: 'درخواست‌ها',
+        material_requests: 'مدیریت مصالح',
+        instructions: 'دستورکارهای دریافتی',
         permit_qc: 'Permit + QC',
       },
       consultant_tabs: {
@@ -1089,6 +1220,7 @@
       <div class="permissions-scope-grid">
         ${renderScopeSummaryCard('Role Scope / پروژه', (payload.role_scope && payload.role_scope.projects) || [], Boolean(payload.role_scope && payload.role_scope.projects && payload.role_scope.projects.length), projectCatalog)}
         ${renderScopeSummaryCard('Role Scope / دیسیپلین', (payload.role_scope && payload.role_scope.disciplines) || [], Boolean(payload.role_scope && payload.role_scope.disciplines && payload.role_scope.disciplines.length), disciplineCatalog)}
+        ${renderScopeSummaryCard('Organization Scope / پروژه', (payload.organization_scope && payload.organization_scope.projects) || [], Boolean(payload.organization_scope && payload.organization_scope.projects && payload.organization_scope.projects.length), projectCatalog)}
         ${renderScopeSummaryCard('User Scope / پروژه', (payload.user_scope && payload.user_scope.projects) || [], Boolean(payload.user_scope && payload.user_scope.projects && payload.user_scope.projects.length), projectCatalog)}
         ${renderScopeSummaryCard('User Scope / دیسیپلین', (payload.user_scope && payload.user_scope.disciplines) || [], Boolean(payload.user_scope && payload.user_scope.disciplines && payload.user_scope.disciplines.length), disciplineCatalog)}
         ${renderScopeSummaryCard('Effective Scope / پروژه', (payload.effective_scope && payload.effective_scope.projects) || [], Boolean(payload.effective_scope && payload.effective_scope.projects_restricted), projectCatalog)}
@@ -1120,12 +1252,17 @@
     const container = document.getElementById('permissionsAuditUserResults');
     if (!container) return;
     if (!text) {
+      effectiveUserSearchRequests.cancel();
       state.effective.results = [];
       container.classList.remove('is-open');
       container.innerHTML = '';
       return;
     }
-    const payload = await request(`${USERS_SEARCH_ENDPOINT}?page=1&page_size=8&q=${encodeURIComponent(text)}`);
+    const ticket = effectiveUserSearchRequests.next();
+    const payload = await request(`${USERS_SEARCH_ENDPOINT}?page=1&page_size=8&q=${encodeURIComponent(text)}`, {
+      signal: ticket.signal,
+    });
+    if (!ticket.isCurrent()) return;
     state.effective.results = Array.isArray(payload.items) ? payload.items : [];
     renderAuditUserResults();
   }
@@ -1156,10 +1293,20 @@
     state.effective.loading = true;
     const input = document.getElementById('permissionsAuditUserSearch');
     if (input && userLabel) input.value = userLabel;
-    const payload = await request(`${USER_ACCESS_ENDPOINT}/${encodeURIComponent(userId)}`);
-    state.effective.loading = false;
-    state.effective.payload = payload;
-    renderEffectiveAccess(payload);
+    const ticket = effectiveAccessRequests.next();
+    try {
+      const payload = await request(`${USER_ACCESS_ENDPOINT}/${encodeURIComponent(userId)}`, {
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent()) return;
+      state.effective.payload = payload;
+      renderEffectiveAccess(payload);
+    } catch (error) {
+      if (isPermissionsAbortError(error)) return;
+      throw error;
+    } finally {
+      if (ticket.isCurrent()) state.effective.loading = false;
+    }
   }
 
   function renderAll() {
@@ -1463,7 +1610,7 @@
             const current = matrixState(state.activeCategory);
             current.permissionsMeta.forEach((meta) => {
               current.collapsedSections.add(expertBucketFor(meta).key);
-              current.collapsedPages.add(String(meta.page_key || ''));
+              current.collapsedPages.add(expertPageFor(meta).key);
             });
             renderExpertMatrix();
             break;
@@ -1548,19 +1695,16 @@
       if (!target) return;
       if (target.id === 'permissionsSearchInput') {
         matrixState(state.activeCategory).filters.query = target.value || '';
-        renderExpertMatrix();
+        scheduleExpertMatrixRender();
       } else if (target.id === 'permissionsAuditUserSearch') {
         state.effective.query = target.value || '';
-        if (state.effective.searchTimer) window.clearTimeout(state.effective.searchTimer);
-        state.effective.searchTimer = window.setTimeout(async () => {
-          try {
-            await searchEffectiveAccessUsers(state.effective.query);
-          } catch (error) {
-            notify('error', error.message || 'جست‌وجوی کاربر ناموفق بود.');
-          }
-        }, SEARCH_DEBOUNCE_MS);
+        scheduleEffectiveUserSearch();
       } else if (target.getAttribute('data-permissions-action') === 'scope-input') {
-        renderScopeSuggestions(normalizeRole(target.getAttribute('data-role') || ''), String(target.getAttribute('data-scope-type') || ''), target.value || '');
+        scheduleScopeSuggestionsRender(
+          normalizeRole(target.getAttribute('data-role') || ''),
+          String(target.getAttribute('data-scope-type') || ''),
+          target.value || '',
+        );
       }
     });
 

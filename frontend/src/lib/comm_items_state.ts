@@ -60,7 +60,7 @@ function isOpen(itemType: unknown, statusCode: unknown): boolean {
 function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], canEdit: boolean): boolean {
   if (!(body instanceof HTMLElement)) return false;
   if (!Array.isArray(rows) || !rows.length) {
-    body.innerHTML = `<tr><td colspan="10" class="center-text" style="padding:24px;color:#64748b;">آیتمی یافت نشد.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="12" class="center-text" style="padding:24px;color:#64748b;">آیتمی یافت نشد.</td></tr>`;
     return true;
   }
 
@@ -74,12 +74,16 @@ function renderRows(body: HTMLElement | null, rows: Record<string, unknown>[], c
       const isMutableItem = ["RFI", "NCR"].includes(itemType);
       const isRequestEditStatus = ["DRAFT", "RETURNED"].includes(status);
       const isTerminalStatus = ["CLOSED", "SUPERSEDED"].includes(status);
+      const senderOrgName = row.sender_org_name || row.organization_name || "-";
+      const audienceOrgName = row.audience_org_name || row.recipient_org_name || "-";
       const overdueBadge = isOverdue ? `<span class="module-crud-priority is-urgent">Overdue</span>` : "";
       return `
         <tr>
           <td>${index + 1}</td>
           <td style="font-family:monospace;">${esc(row.item_no || "-")}</td>
           <td><div class="ci-row-title" title="${esc(row.title || "-")}">${esc(row.title || "-")}</div></td>
+          <td><div class="ci-row-org" title="${esc(senderOrgName)}">${esc(senderOrgName)}</div></td>
+          <td><div class="ci-row-org" title="${esc(audienceOrgName)}">${esc(audienceOrgName)}</div></td>
           <td><span class="module-crud-status is-${statusClass(row.item_type)}">${esc(itemTypeLabel(row.item_type))}</span></td>
           <td><span class="module-crud-status is-${statusClass(row.status_code)}">${esc(statusLabel(row.status_code))}</span></td>
           <td><span class="module-crud-priority is-${String(row.priority || "").toLowerCase()}">${esc(row.priority || "-")}</span></td>
@@ -248,11 +252,18 @@ function scopeLabel(value: unknown): string {
 
 function renderAttachmentRows(rows: Record<string, unknown>[]): string {
   return rows
-    .map(
-      (row) => `
+    .map((row) => {
+      const attachmentId = Number(row.id || 0);
+      const fileName = String(row.file_name || "-");
+      const scopeCode = String(row.scope_code || "");
+      const slotCode = String(row.slot_code || "");
+      return `
       <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e2e8f0;padding:8px 0;gap:8px;">
         <div>
-          <div style="font-weight:600;">${esc(row.file_name || "-")}</div>
+          <div style="font-weight:600;">
+            ${esc(fileName)}
+            <span style="display:inline-flex;margin-inline-start:6px;color:#64748b;font-size:0.76rem;font-weight:700;">#${attachmentId}</span>
+          </div>
           <div style="font-size:0.82rem;color:#64748b;">
             <span>${esc(row.file_kind || "-")}</span>
             · <span>${esc(row.validation_status || "-")}</span>
@@ -262,14 +273,14 @@ function renderAttachmentRows(rows: Record<string, unknown>[]): string {
           </div>
         </div>
         <div style="display:flex;gap:6px;">
-          <a class="btn-archive-icon" href="/api/v1/comm-items/attachments/${Number(row.id || 0)}/download" target="_blank" rel="noopener">دانلود</a>
+          <button type="button" class="btn-archive-icon" data-ci-action="download-attachment" data-ci-attachment-id="${attachmentId}" data-ci-file-name="${esc(fileName)}" data-ci-scope-code="${esc(scopeCode)}" data-ci-slot-code="${esc(slotCode)}">دانلود</button>
           <button type="button" class="btn-archive-icon" data-ci-action="delete-attachment" data-ci-attachment-id="${Number(
             row.id || 0
           )}">حذف</button>
         </div>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 }
 

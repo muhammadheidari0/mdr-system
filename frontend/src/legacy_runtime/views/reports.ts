@@ -1,20 +1,18 @@
-// @ts-nocheck
-(() => {
-    function initReports() {
-        if (typeof window.initReportsView === 'function') {
-            window.initReportsView();
-        }
-    }
+const reportsRuntimeWindow = window as unknown as {
+  initReportsView?: () => void;
+  AppEvents?: {
+    on?: (eventName: string, handler: (payload: { viewId?: unknown }) => void) => void;
+  };
+};
 
-    if (window.AppEvents?.on) {
-        window.AppEvents.on('view:activated', ({ viewId }) => {
-            if (String(viewId || '').trim() === 'view-reports') {
-                initReports();
-            }
-        });
-    }
+function initReports(): void {
+  reportsRuntimeWindow.initReportsView?.();
+}
 
-    if (document.getElementById('view-reports')?.classList.contains('active')) {
-        initReports();
-    }
-})();
+reportsRuntimeWindow.AppEvents?.on?.("view:activated", ({ viewId }) => {
+  if (String(viewId || "").trim() === "view-reports") initReports();
+});
+
+if (document.getElementById("view-reports")?.classList.contains("active")) {
+  initReports();
+}

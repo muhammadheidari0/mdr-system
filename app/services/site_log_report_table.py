@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import csv
-from datetime import datetime
+from datetime import date, datetime
 from io import StringIO
 from typing import Any
 from urllib.parse import quote
@@ -15,6 +15,32 @@ SITE_LOG_REPORT_SECTION_LABELS = {
     "activity": "فعالیت",
     "issue": "موانع / ریسک‌ها",
 }
+CSV_FORMATS = {"standard", "bi", "powerbi", "power_bi"}
+
+_ASCII_DIGIT_TRANSLATION = str.maketrans(
+    {
+        "۰": "0",
+        "۱": "1",
+        "۲": "2",
+        "۳": "3",
+        "۴": "4",
+        "۵": "5",
+        "۶": "6",
+        "۷": "7",
+        "۸": "8",
+        "۹": "9",
+        "٠": "0",
+        "١": "1",
+        "٢": "2",
+        "٣": "3",
+        "٤": "4",
+        "٥": "5",
+        "٦": "6",
+        "٧": "7",
+        "٨": "8",
+        "٩": "9",
+    }
+)
 
 
 def _norm(value: Any) -> str:
@@ -23,6 +49,73 @@ def _norm(value: Any) -> str:
 
 def _upper(value: Any) -> str:
     return _norm(value).upper()
+
+
+def _normalize_ascii_text(value: Any) -> str:
+    return str(value or "").strip().translate(_ASCII_DIGIT_TRANSLATION)
+
+
+def _csv_number_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return f"{float(value):.15g}"
+    raw = _normalize_ascii_text(value)
+    if not raw or raw in {"-", "—"}:
+        return ""
+    cleaned = (
+        raw.replace("%", "")
+        .replace(" ", "")
+        .replace("\u00a0", "")
+        .replace("٫", ".")
+        .replace("٬", "")
+        .replace("،", "")
+    )
+    if "/" in cleaned and cleaned.count("/") == 1 and all(part.replace("-", "", 1).isdigit() for part in cleaned.split("/")):
+        cleaned = cleaned.replace("/", ".")
+    if "," in cleaned:
+        if "." not in cleaned and cleaned.count(",") == 1:
+            cleaned = cleaned.replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    try:
+        return f"{float(cleaned):.15g}"
+    except Exception:
+        return cleaned
+
+
+def _csv_date_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    raw = _normalize_ascii_text(value)
+    if not raw or raw in {"-", "—"}:
+        return ""
+    try:
+        normalized = raw.replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(normalized)
+        return parsed.date().isoformat()
+    except Exception:
+        return raw[:10] if len(raw) >= 10 and raw[4:5] == "-" and raw[7:8] == "-" else raw
+
+
+def _csv_cell(value: Any, column_type: str | None = None, *, for_power_bi: bool = False) -> Any:
+    if value is None:
+        return ""
+    if not for_power_bi:
+        if isinstance(value, (datetime, date)):
+            return value.isoformat()
+        return value
+    if column_type in {"number", "percent"}:
+        return _csv_number_cell(value)
+    if column_type == "date":
+        return _csv_date_cell(value)
+    return _normalize_ascii_text(value)
 
 
 def _avg_number(values: list[float]) -> float | None:
@@ -96,11 +189,13 @@ def site_log_report_columns(report_section: str = "general") -> list[dict[str, A
     if section == "material":
         return common + [
             {"key": "material_code", "label": "کد مصالح", "type": "text"},
-            {"key": "material_title", "label": "عنوان مصالح", "type": "text"},
+            {"key": "material_title", "label": "مصالح", "type": "text"},
+            {"key": "category", "label": "رشته", "type": "text"},
+            {"key": "main_group", "label": "گروه اصلی", "type": "text"},
+            {"key": "technical_specs", "label": "مشخصات", "type": "text"},
             {"key": "consumption_location", "label": "محل مصرف", "type": "text"},
             {"key": "consumption_floor", "label": "طبقه مصرف", "type": "text"},
             {"key": "unit", "label": "واحد", "type": "text"},
-            {"key": "incoming_quantity", "label": "ورودی", "type": "number"},
             {"key": "consumed_quantity", "label": "مصرفی", "type": "number"},
             {"key": "cumulative_quantity", "label": "تجمعی", "type": "number"},
             {"key": "note", "label": "توضیحات", "type": "text"},
@@ -110,11 +205,11 @@ def site_log_report_columns(report_section: str = "general") -> list[dict[str, A
         ]
     if section == "activity":
         return common + [
+            {"key": "block", "label": "بلوک", "type": "text"},
+            {"key": "floor", "label": "طبقه", "type": "text"},
             {"key": "activity_code", "label": "کد فعالیت", "type": "text"},
             {"key": "activity_title", "label": "عنوان فعالیت", "type": "text"},
             {"key": "pms_step_title", "label": "مرحله PMS", "type": "text"},
-            {"key": "location", "label": "محل", "type": "text"},
-            {"key": "floor", "label": "طبقه", "type": "text"},
             {"key": "unit", "label": "واحد", "type": "text"},
             {"key": "today_quantity", "label": "امروز", "type": "number"},
             {"key": "cumulative_quantity", "label": "تجمعی", "type": "number"},
@@ -248,7 +343,6 @@ def site_log_table_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "claimed_hours": round(sum(float(row.get("claimed_hours") or 0) for row in rows), 2),
         "verified_hours": round(sum(float(row.get("verified_hours") or 0) for row in rows), 2),
         "hours_delta": round(sum(float(row.get("hours_delta") or 0) for row in rows), 2),
-        "incoming_quantity": round(sum(float(row.get("incoming_quantity") or 0) for row in rows), 2),
         "consumed_quantity": round(sum(float(row.get("consumed_quantity") or 0) for row in rows), 2),
         "cumulative_quantity": round(sum(float(row.get("cumulative_quantity") or 0) for row in rows), 2),
         "personnel_count": sum(int(row.get("personnel_count") or 0) for row in rows),
@@ -275,13 +369,26 @@ def site_log_table_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 
-def site_log_report_csv_bytes(payload: dict[str, Any]) -> bytes:
-    fieldnames = [column["key"] for column in payload["columns"]]
+def normalize_site_log_report_csv_format(value: Any) -> str:
+    csv_format = str(value or "standard").strip().lower()
+    if not csv_format:
+        return "standard"
+    if csv_format not in CSV_FORMATS:
+        raise ValueError(f"Unsupported CSV format: {value}")
+    return "bi" if csv_format != "standard" else "standard"
+
+
+def site_log_report_csv_bytes(payload: dict[str, Any], *, csv_format: str = "standard") -> bytes:
+    normalized_format = normalize_site_log_report_csv_format(csv_format)
+    columns = list(payload["columns"])
+    fieldnames = [column["key"] for column in columns]
+    column_types = {column["key"]: column.get("type") for column in columns}
+    for_power_bi = normalized_format == "bi"
     buffer = StringIO()
     writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
     for row in payload["data"]:
-        writer.writerow({key: row.get(key) for key in fieldnames})
+        writer.writerow({key: _csv_cell(row.get(key), column_types.get(key), for_power_bi=for_power_bi) for key in fieldnames})
     return buffer.getvalue().encode("utf-8-sig")
 
 

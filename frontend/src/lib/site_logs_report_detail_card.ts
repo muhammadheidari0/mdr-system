@@ -55,7 +55,8 @@ export function createSiteLogReportDetailCard(deps: SiteLogReportDetailCardDeps)
 
   function renderNarrativeSummaryBoxes(row: DetailRow, printable = false): string {
     const currentText = summaryBlockText(row, "current_work_summary");
-    const nextPlanText = summaryBlockText(row, "next_plan_summary");
+    const secondBoxTitle = printable ? "نظر مشاور / ناظر" : "برنامه بعدی";
+    const secondBoxText = printable ? String(row.consultant_review_note ?? "").trim() : summaryBlockText(row, "next_plan_summary");
     const emptyText = printable ? "—" : "ثبت نشده";
     return `
     <div class="sl-report-summary-grid">
@@ -64,8 +65,8 @@ export function createSiteLogReportDetailCard(deps: SiteLogReportDetailCardDeps)
         <div class="sl-report-summary-box-text">${esc(currentText || emptyText)}</div>
       </article>
       <article class="sl-report-summary-box">
-        <div class="sl-report-summary-box-title">برنامه بعدی</div>
-        <div class="sl-report-summary-box-text">${esc(nextPlanText || emptyText)}</div>
+        <div class="sl-report-summary-box-title">${esc(secondBoxTitle)}</div>
+        <div class="sl-report-summary-box-text">${esc(secondBoxText || emptyText)}</div>
       </article>
     </div>
   `;
@@ -110,7 +111,7 @@ export function createSiteLogReportDetailCard(deps: SiteLogReportDetailCardDeps)
           ${renderMetaItem("سازمان", row.organization_name)}
           ${renderMetaItem("موضوع قرارداد", row.contract_subject)}
           ${renderMetaItem("شماره قرارداد", row.contract_number)}
-          ${renderMetaItem("بلوک قرارداد", row.contract_block)}
+          ${renderMetaItem("بلوک", row.contract_block)}
           ${renderMetaItem("شیفت", row.shift_label || row.shift)}
           ${renderMetaItem("ثبت‌کننده", row.created_by_name)}
         </div>
@@ -135,7 +136,7 @@ export function createSiteLogReportDetailCard(deps: SiteLogReportDetailCardDeps)
           ${renderMetaItem("نوع گزارش", logTypeLabelFa(row.log_type))}
           ${renderMetaItem("موضوع قرارداد", row.contract_subject)}
           ${renderMetaItem("شماره قرارداد", row.contract_number)}
-          ${renderMetaItem("بلوک قرارداد", row.contract_block)}
+          ${renderMetaItem("بلوک", row.contract_block)}
           ${renderMetaItem("شیفت", row.shift_label || row.shift)}
           ${renderMetaItem("تاریخ ایجاد", formatShamsiDateTime(row.created_at))}
           ${renderMetaItem("آخرین بروزرسانی", formatShamsiDateTime(row.updated_at))}
@@ -195,6 +196,21 @@ export function createSiteLogReportDetailCard(deps: SiteLogReportDetailCardDeps)
     `;
   }
 
+  function renderConsultantReviewNoteSection(row: DetailRow): string {
+    const note = String(row.consultant_review_note ?? "").trim();
+    return `
+      <section class="sl-report-section">
+        <div class="sl-report-section-head">
+          <div>
+            <h4 class="sl-report-section-title">نظر مشاور / ناظر</h4>
+            <p class="sl-report-section-subtitle">آخرین نظر ثبت‌شده مشاور درباره این گزارش.</p>
+          </div>
+        </div>
+        <div class="sl-report-summary-box-text">${esc(note || "ثبت نشده است.")}</div>
+      </section>
+    `;
+  }
+
   function renderDetailCardHtml(row: DetailRow): string {
     const manpowerRows = asDetailRows(row.manpower_rows);
     const equipmentRows = asDetailRows(row.equipment_rows);
@@ -217,6 +233,7 @@ export function createSiteLogReportDetailCard(deps: SiteLogReportDetailCardDeps)
       ${renderIssueDetail(issueRows)}
       ${renderReportAttachmentDetail(attachmentRows)}
       ${renderQcDetail(row)}
+      ${renderConsultantReviewNoteSection(row)}
       ${renderApprovalFlow(row)}
     </article>
   `;

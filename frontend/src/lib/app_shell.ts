@@ -28,6 +28,9 @@ function mapSidebarTarget(activeViewId: string): string {
   if (normalized === "view-edms-settings") {
     return "view-edms";
   }
+  if (normalized === "view-contracts-settings") {
+    return "view-contracts";
+  }
   if (normalized === "view-contractor-settings") {
     return "view-contractor";
   }

@@ -18,6 +18,7 @@ from app.db.models import (
     ReviewResult,
     SiteLog,
     SiteLogActivityCatalog,
+    SiteLogLocationCatalog,
     SiteLogMaterialCatalog,
     SiteLogMaterialRow,
     User,
@@ -43,6 +44,18 @@ def _require_material_request_schema() -> None:
             "review_results",
         }
         missing = sorted(table for table in required if not inspector.has_table(table))
+        if not missing:
+            required_columns = {
+                "material_requests": {"receipt_note", "receipt_review_note", "receipt_submitted_at", "receipt_confirmed_at"},
+                "material_request_items": {"received_quantity", "received_note"},
+            }
+            column_missing = [
+                f"{table}.{column}"
+                for table, columns in required_columns.items()
+                for column in sorted(columns - {col["name"] for col in inspector.get_columns(table)})
+            ]
+            if column_missing:
+                missing.extend(column_missing)
     if missing:
         pytest.skip(f"material request workflow schema is not migrated in this database: {', '.join(missing)}")
     _ensure_review_results()
@@ -152,32 +165,55 @@ def _ensure_material_catalog_items() -> None:
         db.commit()
 
 
-def _ensure_project_location_catalog(project_code: str) -> str:
+def _ensure_project_location_catalog(project_code: str) -> tuple[str, str]:
     project_key = str(project_code).upper()
     block_code = "A"
-    floor_code = f"MR-ACT-{uuid4().hex[:6].upper()}"
+    location_code = "A"
+    location_label = "Location A"
+    activity_floor = f"MR-ACT-FLR-{uuid4().hex[:6].upper()}"
+    activity_code = f"MR-ACT-{uuid4().hex[:6].upper()}"
     with SessionLocal() as db:
-        block = (
-            db.query(Block)
-            .filter(Block.project_code == project_key, Block.code == block_code)
+        location = (
+            db.query(SiteLogLocationCatalog)
+            .filter(
+                SiteLogLocationCatalog.project_code == project_key,
+                SiteLogLocationCatalog.code == location_code,
+            )
             .first()
         )
-        if block is None:
+        if location is None:
             db.add(
-                Block(
+                SiteLogLocationCatalog(
                     project_code=project_key,
-                    code=block_code,
-                    name_e=f"Block {block_code}",
-                    name_p=f"بلوک {block_code}",
+                    code=location_code,
+                    label=location_label,
                     sort_order=1,
                     is_active=True,
                 )
             )
+        block = (
+            db.query(Block)
+            .filter(
+                Block.project_code == project_key,
+                Block.code == block_code,
+            )
+            .first()
+        )
+        if block is None:
+            block = Block(
+                project_code=project_key,
+                code=block_code,
+            )
+            db.add(block)
+        block.name_e = "Block A"
+        block.name_p = None
+        block.sort_order = 1
+        block.is_active = True
         activity = (
             db.query(SiteLogActivityCatalog)
             .filter(
                 SiteLogActivityCatalog.project_code == project_key,
-                SiteLogActivityCatalog.activity_code == floor_code,
+                SiteLogActivityCatalog.activity_code == activity_code,
             )
             .first()
         )
@@ -185,9 +221,9 @@ def _ensure_project_location_catalog(project_code: str) -> str:
             db.add(
                 SiteLogActivityCatalog(
                     project_code=project_key,
-                    activity_code=floor_code,
-                    activity_title=f"Activity {floor_code}",
-                    floor="L1",
+                    activity_code=activity_code,
+                    activity_title=f"Activity {activity_code}",
+                    floor=activity_floor,
                     work_package="WP-CIV-01",
                     sort_order=1,
                     is_active=True,
@@ -215,7 +251,7 @@ def _ensure_project_location_catalog(project_code: str) -> str:
             )
         )
         db.commit()
-    return row_floor
+    return activity_floor, row_floor
 
 
 def _ensure_official_level() -> str:
@@ -262,7 +298,7 @@ def _create_request(
     headers: dict[str, str],
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     organization_id: int,
     organization_contract_id: int | None,
     request_kind: str = "ISSUE_TO_CONTRACTOR",
@@ -291,7 +327,8 @@ def _create_request(
                 "unit": "ton",
                 "requested_quantity": 12.5,
                 "need_by_date": need_by,
-                "usage_location": "A",
+                "usage_block": "A",
+                "usage_location": "Location A",
                 "work_package": "L1",
                 "sort_order": 0,
             },
@@ -301,7 +338,8 @@ def _create_request(
                 "unit": "bag",
                 "requested_quantity": 200,
                 "need_by_date": need_by,
-                "usage_location": "A",
+                "usage_block": "A",
+                "usage_location": "Location A",
                 "work_package": "L1",
                 "sort_order": 1,
             },
@@ -318,7 +356,7 @@ def test_material_requests_core_workflow_and_role_guards() -> None:
     _require_material_request_schema()
     admin = admin_headers(client)
     project_code, discipline_code = ensure_project_discipline(client, admin)
-    row_floor = _ensure_project_location_catalog(project_code)
+    _ensure_project_location_catalog(project_code)
     contractor = _create_org_user(org_type="contractor", project_code=project_code, discipline_code=discipline_code)
     consultant = _create_org_user(org_type="consultant", project_code=project_code, discipline_code=discipline_code)
     contractor_headers = contractor["headers"]  # type: ignore[assignment]
@@ -405,6 +443,8 @@ def test_material_requests_core_workflow_and_role_guards() -> None:
     assert len(items) == 2
     assert items[0].get("standard_description") == "Rebar size 20"
     assert items[0].get("unit") == "ton"
+    assert items[0].get("usage_block") == "A"
+    assert items[0].get("usage_location") == "Location A"
     response_items = [
         {
             "id": int(items[0]["id"]),
@@ -431,6 +471,13 @@ def test_material_requests_core_workflow_and_role_guards() -> None:
     assert responded_items[0].get("approved_quantity") == 10.0
     assert responded_items[1].get("approved_quantity") is None
 
+    consultant_receipt_submit = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/submit",
+        json={"items": []},
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert consultant_receipt_submit.status_code == 403, consultant_receipt_submit.text
+
     readonly_update = client.put(
         f"/api/v1/material-requests/{request_id}",
         json={"contractor_note": "should fail"},
@@ -445,6 +492,126 @@ def test_material_requests_core_workflow_and_role_guards() -> None:
     )
     assert readonly_comment.status_code == 409, readonly_comment.text
 
+    rejected_row_receipt = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/save",
+        json={"items": [{"id": int(responded_items[1]["id"]), "received_quantity": 1}]},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert rejected_row_receipt.status_code == 400, rejected_row_receipt.text
+
+    receipt_submit = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/submit",
+        json={
+            "receipt_note": "Warehouse issued more than approved.",
+            "items": [
+                {
+                    "id": int(responded_items[0]["id"]),
+                    "received_quantity": 11.5,
+                    "received_note": "Delivered from warehouse counter.",
+                }
+            ],
+        },
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert receipt_submit.status_code == 200, receipt_submit.text
+    receipt_submit_data = receipt_submit.json().get("data", {})
+    assert receipt_submit_data.get("status_code") == "RECEIPT_SUBMITTED"
+    receipt_items = receipt_submit_data.get("items") or []
+    assert receipt_items[0].get("received_quantity") == 11.5
+    assert receipt_items[0].get("receipt_variance_type") == "OVER_APPROVED"
+    assert receipt_items[0].get("receipt_warning", {}).get("warning_type") == "RECEIVED_OVER_APPROVED"
+
+    contractor_receipt_return = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/return",
+        json={"note": "contractor cannot return receipt"},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert contractor_receipt_return.status_code == 403, contractor_receipt_return.text
+
+    missing_receipt_return_note = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/return",
+        json={"note": ""},
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert missing_receipt_return_note.status_code == 400, missing_receipt_return_note.text
+
+    receipt_return = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/return",
+        json={"note": "Please correct the received quantity evidence."},
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert receipt_return.status_code == 200, receipt_return.text
+    assert receipt_return.json().get("data", {}).get("status_code") == "RECEIPT_RETURNED"
+
+    receipt_resubmit = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/submit",
+        json={
+            "receipt_note": "Corrected warehouse receipt.",
+            "items": [{"id": int(responded_items[0]["id"]), "received_quantity": 9.5}],
+        },
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert receipt_resubmit.status_code == 200, receipt_resubmit.text
+    assert receipt_resubmit.json().get("data", {}).get("status_code") == "RECEIPT_SUBMITTED"
+    assert receipt_resubmit.json().get("data", {}).get("items", [])[0].get("receipt_variance_type") == "UNDER_APPROVED"
+
+    receipt_confirm = client.post(
+        f"/api/v1/material-requests/{request_id}/receipt/confirm",
+        json={"note": "Final receipt confirmed."},
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert receipt_confirm.status_code == 200, receipt_confirm.text
+    receipt_confirm_data = receipt_confirm.json().get("data", {})
+    assert receipt_confirm_data.get("status_code") == "RECEIPT_CONFIRMED"
+    assert receipt_confirm_data.get("receipt_confirmed_at")
+    assert receipt_confirm_data.get("items", [])[0].get("received_quantity") == 9.5
+
+    receipt_report = client.get(
+        f"/api/v1/material-requests/list-items?module_key=contractor&q={responded_data.get('request_no')}",
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert receipt_report.status_code == 200, receipt_report.text
+    receipt_report_rows = [
+        row for row in receipt_report.json().get("data") or [] if int(row.get("request_id") or 0) == request_id
+    ]
+    assert any(row.get("received_quantity") == 9.5 for row in receipt_report_rows)
+    assert any(row.get("receipt_confirmed_at") for row in receipt_report_rows)
+
+    rejected_draft = _create_request(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=discipline_code,
+        organization_id=contractor_org_id,
+        organization_contract_id=contract_id,
+    )
+    rejected_id = int(rejected_draft.get("id") or 0)
+    rejected_submit = client.post(
+        f"/api/v1/material-requests/{rejected_id}/submit",
+        json={"note": "submitted for full rejection"},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert rejected_submit.status_code == 200, rejected_submit.text
+    rejected_detail = client.get(f"/api/v1/material-requests/{rejected_id}", headers=consultant_headers)  # type: ignore[arg-type]
+    rejected_items = rejected_detail.json().get("data", {}).get("items") or []
+    rejected_response = client.post(
+        f"/api/v1/material-requests/{rejected_id}/respond",
+        json={
+            "items": [
+                {"id": int(item["id"]), "review_result_code": "REJECTED", "review_note": "Rejected."}
+                for item in rejected_items
+            ]
+        },
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert rejected_response.status_code == 200, rejected_response.text
+    assert rejected_response.json().get("data", {}).get("review_result_code") == "REJECTED"
+    rejected_receipt = client.post(
+        f"/api/v1/material-requests/{rejected_id}/receipt/submit",
+        json={"items": []},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert rejected_receipt.status_code == 409, rejected_receipt.text
+
     print_preview = client.get(
         f"/api/v1/material-requests/{request_id}/print-preview",
         headers=contractor_headers,  # type: ignore[arg-type]
@@ -454,8 +621,32 @@ def test_material_requests_core_workflow_and_role_guards() -> None:
     assert "فرم درخواست مصالح" in print_preview.text
     assert "بالا" in print_preview.text
     assert "HIGH" not in print_preview.text
+    assert 'class="screen-toolbar"' in print_preview.text
+    assert "دانلود PDF" in print_preview.text
+    assert 'class="print-running-header"' in print_preview.text
+    assert 'class="print-running-footer"' in print_preview.text
+    assert 'class="items-table"' in print_preview.text
+    assert 'class="section items-section"' in print_preview.text
+    assert 'class="section signature-section"' in print_preview.text
+    assert "thead { display:table-header-group; }" in print_preview.text
+    assert "<colgroup>" in print_preview.text
+    assert 'class="col-name"' in print_preview.text
+    assert 'class="col-spec"' in print_preview.text
     assert re.search(r"14\d{2}/\d{2}/\d{2}", print_preview.text)
-    assert "درخواست و تایید پیمانکار" in print_preview.text
+    assert "\u0641\u0631\u0645 \u062f\u0631\u062e\u0648\u0627\u0633\u062a \u0645\u0635\u0627\u0644\u062d \u067e\u06cc\u0645\u0627\u0646\u06a9\u0627\u0631 \u062c\u0647\u062a \u062a\u0627\u06cc\u06cc\u062f \u0646\u0627\u0638\u0631" not in print_preview.text
+    assert '<div class="sig-title">\u067e\u06cc\u0645\u0627\u0646\u06a9\u0627\u0631</div>' in print_preview.text
+    assert '<div class="sig-title">\u0645\u0634\u0627\u0648\u0631</div>' in print_preview.text
+    assert '<div class="sig-title">\u06a9\u0627\u0631\u0641\u0631\u0645\u0627</div>' in print_preview.text
+    assert '<div class="sig-date">\u062a\u0627\u0631\u06cc\u062e:</div>' in print_preview.text
+    assert "\u0645\u0647\u0631 / \u0627\u0645\u0636\u0627" in print_preview.text
+    assert "\u0628\u0644\u0648\u06a9 / \u0637\u0628\u0642\u0647 \u0645\u0635\u0631\u0641" in print_preview.text
+    assert "\u0646\u0638\u0631 \u0631\u062f\u06cc\u0641" in print_preview.text
+    assert "\u0646\u062a\u06cc\u062c\u0647 \u06a9\u0644\u06cc \u0628\u0631\u0631\u0633\u06cc" in print_preview.text
+    assert "\u062a\u0648\u0636\u06cc\u062d\u0627\u062a \u06a9\u0644\u06cc \u0646\u0627\u0638\u0631" in print_preview.text
+    assert 'class="inventory-note"' in print_preview.text
+    assert "یادآوری کنترل موجودی" in print_preview.text
+    assert "موجودی انبار و اقلام قابل تخصیص پروژه باید بررسی شود" in print_preview.text
+    assert "Location A" not in print_preview.text
     assert "تایید کارگاه پیمانکار" not in print_preview.text
 
 
@@ -525,7 +716,7 @@ def test_material_request_submit_allows_simple_delivery_and_still_requires_route
     _require_material_request_schema()
     admin = admin_headers(client)
     project_code, discipline_code = ensure_project_discipline(client, admin)
-    row_floor = _ensure_project_location_catalog(project_code)
+    activity_floor, row_floor = _ensure_project_location_catalog(project_code)
     official_level = _ensure_official_level()
     contractor = _create_org_user(org_type="contractor", project_code=project_code, discipline_code=discipline_code)
     consultant = _create_org_user(org_type="consultant", project_code=project_code, discipline_code=discipline_code)
@@ -544,12 +735,56 @@ def test_material_request_submit_allows_simple_delivery_and_still_requires_route
     assert kind_labels.get("ISSUE_TO_CONTRACTOR")
     assert kind_labels.get("CONTRACTOR_DELIVERY_TO_WAREHOUSE")
     assert kind_labels.get("ISSUE_TO_CONTRACTOR") != kind_labels.get("CONTRACTOR_DELIVERY_TO_WAREHOUSE")
+    locations = catalog.json().get("locations") or []
     blocks = catalog.json().get("blocks") or []
     floors = catalog.json().get("floors") or []
-    assert any(str(row.get("project_code") or "").upper() == str(project_code).upper() for row in blocks)
-    assert any(str(row.get("project_code") or "").upper() == str(project_code).upper() and row.get("value") == "L1" for row in floors)
-    assert any(str(row.get("project_code") or "").upper() == str(project_code).upper() and row.get("value") == row_floor for row in floors)
+    assert any(
+        str(row.get("project_code") or "").upper() == str(project_code).upper()
+        and row.get("code") == "A"
+        and row.get("label")
+        for row in blocks
+    )
+    assert any(
+        str(row.get("project_code") or "").upper() == str(project_code).upper()
+        and row.get("label") == "Location A"
+        for row in locations
+    )
     assert any(str(row.get("project_code") or "").upper() == str(project_code).upper() and row.get("value") == official_level for row in floors)
+    assert not any(str(row.get("project_code") or "").upper() == str(project_code).upper() and row.get("value") == activity_floor for row in floors)
+    assert not any(str(row.get("project_code") or "").upper() == str(project_code).upper() and row.get("value") == row_floor for row in floors)
+
+    no_discipline_draft = _create_request(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=None,
+        organization_id=contractor_org_id,
+        organization_contract_id=None,
+        request_kind="ISSUE_TO_CONTRACTOR",
+        include_warehouse=False,
+    )
+    no_discipline_id = int(no_discipline_draft.get("id") or 0)
+    assert no_discipline_id > 0
+    assert no_discipline_draft.get("discipline_code") is None
+    scoped_list = client.get("/api/v1/material-requests/list?module_key=contractor", headers=contractor_headers)  # type: ignore[arg-type]
+    assert scoped_list.status_code == 200, scoped_list.text
+    scoped_rows = scoped_list.json().get("data") or []
+    assert any(int(row.get("id") or 0) == no_discipline_id for row in scoped_rows)
+    scoped_target = next(row for row in scoped_rows if int(row.get("id") or 0) == no_discipline_id)
+    assert "REB-20" in str(scoped_target.get("item_summary") or "")
+    assert "CEM-01" in str(scoped_target.get("item_summary") or "")
+    assert len(scoped_target.get("item_summary_rows") or []) == 2
+    item_report = client.get(
+        f"/api/v1/material-requests/list-items?module_key=contractor&project_code={project_code}&q={no_discipline_draft.get('request_no')}",
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert item_report.status_code == 200, item_report.text
+    item_rows = item_report.json().get("data") or []
+    target_items = [row for row in item_rows if int(row.get("request_id") or 0) == no_discipline_id]
+    assert {row.get("material_code") for row in target_items} == {"REB-20", "CEM-01"}
+    assert all(row.get("item_id") for row in target_items)
+    assert all(row.get("request_no") == no_discipline_draft.get("request_no") for row in target_items)
+    assert any(row.get("unit") == "ton" and float(row.get("requested_quantity") or 0) == 12.5 for row in target_items)
+    assert any(row.get("unit") == "bag" and float(row.get("requested_quantity") or 0) == 200 for row in target_items)
 
     delivery = _create_request(
         contractor_headers,  # type: ignore[arg-type]
@@ -568,6 +803,12 @@ def test_material_request_submit_allows_simple_delivery_and_still_requires_route
     )
     assert submit_delivery.status_code == 200, submit_delivery.text
     assert submit_delivery.json().get("data", {}).get("status_code") == "SUBMITTED"
+    delivery_receipt = client.post(
+        f"/api/v1/material-requests/{delivery_id}/receipt/submit",
+        json={"items": []},
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert delivery_receipt.status_code == 409, delivery_receipt.text
 
     no_route_contractor = _create_org_user(org_type="contractor", project_code=project_code, discipline_code=discipline_code)
     no_route_headers = no_route_contractor["headers"]  # type: ignore[assignment]
@@ -625,6 +866,8 @@ def test_material_request_catalog_returns_all_active_material_rows_for_dependent
         material_rows = catalog.json().get("material_catalog") or []
         rows_by_code = {str(row.get("code") or ""): row for row in material_rows}
         assert tail_code in rows_by_code
+        assert rows_by_code[f"{prefix}-ABN-0000"].get("unit") == "\u0639\u062f\u062f"
+        assert rows_by_code[tail_code].get("unit") == "\u0645\u062a\u0631\u0637\u0648\u0644"
         prefixed_categories = {
             str(row.get("category") or "")
             for code, row in rows_by_code.items()

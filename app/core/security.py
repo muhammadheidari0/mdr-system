@@ -1,15 +1,23 @@
 # app/core/security.py
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import bcrypt
 from jose import JWTError, jwt
+from jose.exceptions import ExpiredSignatureError
 
 from app.core.config import settings
 
 SECRET_KEY = (settings.SECRET_KEY or "").strip()
 ALGORITHM = settings.JWT_ALGORITHM
 MAX_BCRYPT_PASSWORD_BYTES = 72
+
+
+@dataclass(frozen=True)
+class TokenVerificationResult:
+    email: Optional[str]
+    reason: str = "ok"
 
 
 def _ensure_secret_key() -> None:
@@ -58,12 +66,21 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def verify_token(token: str) -> Optional[str]:
-    """????? ?????? JWT token ? ?????????? email"""
+def verify_token_with_reason(token: str) -> TokenVerificationResult:
+    """Validate JWT token and preserve a non-sensitive failure reason for diagnostics."""
     _ensure_secret_key()
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: Optional[str] = payload.get("sub")
-        return email
+        if not email:
+            return TokenVerificationResult(email=None, reason="missing_subject")
+        return TokenVerificationResult(email=email, reason="ok")
+    except ExpiredSignatureError:
+        return TokenVerificationResult(email=None, reason="expired")
     except JWTError:
-        return None
+        return TokenVerificationResult(email=None, reason="invalid")
+
+
+def verify_token(token: str) -> Optional[str]:
+    """????? ?????? JWT token ? ?????????? email"""
+    return verify_token_with_reason(token).email

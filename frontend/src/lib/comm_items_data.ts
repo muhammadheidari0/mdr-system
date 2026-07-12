@@ -32,6 +32,12 @@ export interface CommItemsCatalogQuery {
   project_code?: string;
 }
 
+export interface CommItemsAttachmentDownload {
+  blob: Blob;
+  fileName: string | null;
+  contentType: string | null;
+}
+
 export interface CommItemsDataBridge {
   requestJson(url: string, init: RequestInit | undefined, deps: CommItemsHttpDeps): Promise<unknown>;
   catalog(deps: CommItemsHttpDeps, query?: CommItemsCatalogQuery): Promise<Record<string, unknown>>;
@@ -46,6 +52,7 @@ export interface CommItemsDataBridge {
   createComment(itemId: number, payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   listAttachments(itemId: number, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   uploadAttachment(itemId: number, formData: FormData, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
+  downloadAttachment(attachmentId: number, deps: CommItemsHttpDeps): Promise<CommItemsAttachmentDownload>;
   deleteAttachment(itemId: number, attachmentId: number, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   listRelations(itemId: number, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
   createRelation(itemId: number, payload: Record<string, unknown>, deps: CommItemsHttpDeps): Promise<Record<string, unknown>>;
@@ -105,6 +112,19 @@ async function requestJson(
     throw new Error(detail || `Request failed (${response.status})`);
   }
   return parseJsonSafe(response);
+}
+
+function parseFileNameFromHeaders(headers: Headers): string | null {
+  const disposition = headers.get("Content-Disposition") || headers.get("content-disposition") || "";
+  const match = disposition.match(/filename\*=UTF-8''([^;]+)|filename=\"?([^\";]+)\"?/i);
+  if (!match) return null;
+  const raw = match[1] || match[2] || "";
+  if (!raw) return null;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 async function catalog(
@@ -251,6 +271,25 @@ async function uploadAttachment(
   );
 }
 
+async function downloadAttachment(
+  attachmentId: number,
+  deps: CommItemsHttpDeps
+): Promise<CommItemsAttachmentDownload> {
+  const id = Math.max(0, Number(attachmentId) || 0);
+  const response = await deps.fetch(`/api/v1/comm-items/attachments/${id}/download`);
+  if (!response.ok) {
+    const body = asRecord(await parseJsonSafe(response.clone()));
+    const detail = String(body.detail || body.message || "").trim();
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
+  const blob = await response.blob();
+  return {
+    blob,
+    fileName: parseFileNameFromHeaders(response.headers),
+    contentType: response.headers.get("Content-Type") || response.headers.get("content-type") || blob.type || null,
+  };
+}
+
 async function deleteAttachment(
   itemId: number,
   attachmentId: number,
@@ -351,6 +390,7 @@ export function createCommItemsDataBridge(): CommItemsDataBridge {
     createComment,
     listAttachments,
     uploadAttachment,
+    downloadAttachment,
     deleteAttachment,
     listRelations,
     createRelation,

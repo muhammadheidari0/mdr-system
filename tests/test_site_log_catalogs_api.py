@@ -9,7 +9,14 @@ from openpyxl import Workbook, load_workbook
 import pytest
 from sqlalchemy import inspect
 
-from app.db.models import SiteLog
+from app.db.models import (
+    Level,
+    PermitQcTemplate,
+    PermitQcTemplateAssignment,
+    SiteLog,
+    SiteLogActivityCatalog,
+    SiteLogActivityPmsMapping,
+)
 from app.db.session import SessionLocal
 from app.main import app
 from tests.site_logs_helpers import (
@@ -30,8 +37,10 @@ def _assert_catalog_schema_ready() -> None:
             for table_name in (
                 "site_log_role_catalog",
                 "site_log_work_section_catalog",
+                "site_log_location_catalog",
                 "site_log_equipment_catalog",
                 "site_log_material_catalog",
+                "site_log_unit_catalog",
                 "site_log_equipment_status_catalog",
                 "site_log_attachment_type_catalog",
                 "site_log_issue_type_catalog",
@@ -48,6 +57,9 @@ def _assert_catalog_schema_ready() -> None:
         activity_columns = set()
         if not missing and inspector.has_table("site_log_activity_catalog"):
             activity_columns = {column["name"] for column in inspector.get_columns("site_log_activity_catalog")}
+        location_columns = set()
+        if not missing and inspector.has_table("site_log_location_catalog"):
+            location_columns = {column["name"] for column in inspector.get_columns("site_log_location_catalog")}
     assert not missing, (
         "Site-log catalog tables are missing in the active database. "
         "Apply site-log catalog migrations through 20260508_0045 before running this test. "
@@ -56,6 +68,14 @@ def _assert_catalog_schema_ready() -> None:
     assert "work_package" in activity_columns, (
         "site_log_activity_catalog.work_package is missing. "
         "Apply migrations through 20260518_0063 before running this test."
+    )
+    assert "direction_location" in activity_columns, (
+        "site_log_activity_catalog.direction_location is missing. "
+        "Apply migrations through 20260624_0093 before running this test."
+    )
+    assert "floor_code" in location_columns, (
+        "site_log_location_catalog.floor_code is missing. "
+        "Apply migrations through 20260703_0099 before running this test."
     )
 
 
@@ -68,6 +88,8 @@ def _upsert_catalog_item(
     sort_order: int = 10,
     is_active: bool = True,
     item_id: int | None = None,
+    project_code: str | None = None,
+    floor_code: str | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "catalog_type": catalog_type,
@@ -78,6 +100,10 @@ def _upsert_catalog_item(
     }
     if item_id:
         payload["id"] = item_id
+    if project_code:
+        payload["project_code"] = project_code
+    if floor_code:
+        payload["floor_code"] = floor_code
     response = client.post(
         "/api/v1/settings/site-log-catalogs/upsert",
         json=payload,
@@ -104,6 +130,7 @@ def _upsert_activity_catalog_item(
     work_package: str | None = None,
     default_quantity: float | None = None,
     default_location: str | None = None,
+    direction_location: str | None = None,
     default_unit: str | None = None,
     sort_order: int = 10,
     is_active: bool = True,
@@ -122,6 +149,7 @@ def _upsert_activity_catalog_item(
         "work_package": work_package,
         "default_quantity": default_quantity,
         "default_location": default_location,
+        "direction_location": direction_location,
         "default_unit": default_unit,
         "sort_order": sort_order,
         "is_active": is_active,
@@ -236,7 +264,7 @@ def test_site_log_catalogs_settings_crud_and_runtime_visibility() -> None:
     assert settings_response.status_code == 200, settings_response.text
     settings_body = settings_response.json()
     assert settings_body.get("ok") is True
-    expected_catalogs = {"role", "work_section", "equipment", "material", "equipment_status", "attachment_type", "issue_type", "shift", "weather"}
+    expected_catalogs = {"role", "work_section", "location", "equipment", "material", "unit", "equipment_status", "attachment_type", "issue_type", "shift", "weather"}
     assert set((settings_body.get("catalogs") or {}).keys()) == expected_catalogs
     assert set((settings_body.get("catalog_titles") or {}).keys()) == expected_catalogs
 
@@ -263,6 +291,7 @@ def test_site_log_catalogs_settings_crud_and_runtime_visibility() -> None:
         ("work_section", "Work section"),
         ("equipment", "Equipment"),
         ("material", "Material"),
+        ("unit", "Unit"),
         ("equipment_status", "Status"),
         ("attachment_type", "Attachment type"),
         ("issue_type", "Issue type"),
@@ -293,6 +322,7 @@ def test_site_log_catalogs_settings_crud_and_runtime_visibility() -> None:
     runtime_work_section_codes = {str(item.get("code") or "") for item in (runtime_body.get("work_section_catalog") or [])}
     runtime_equipment_codes = {str(item.get("code") or "") for item in (runtime_body.get("equipment_catalog") or [])}
     runtime_material_codes = {str(item.get("code") or "") for item in (runtime_body.get("material_catalog") or [])}
+    runtime_unit_codes = {str(item.get("code") or "") for item in (runtime_body.get("unit_catalog") or [])}
     runtime_status_codes = {
         str(item.get("code") or "")
         for item in (runtime_body.get("equipment_status_catalog") or [])
@@ -311,6 +341,7 @@ def test_site_log_catalogs_settings_crud_and_runtime_visibility() -> None:
     assert str(created_items["work_section"]["code"]) in runtime_work_section_codes
     assert str(created_items["equipment"]["code"]) in runtime_equipment_codes
     assert str(created_items["material"]["code"]) in runtime_material_codes
+    assert str(created_items["unit"]["code"]) in runtime_unit_codes
     assert str(created_items["equipment_status"]["code"]) in runtime_status_codes
     assert str(created_items["attachment_type"]["code"]) in runtime_attachment_type_codes
     assert str(created_items["issue_type"]["code"]) in runtime_issue_type_codes
@@ -374,6 +405,241 @@ def test_site_log_catalogs_settings_crud_and_runtime_visibility() -> None:
         for item in (runtime_after_delete_body.get("equipment_status_catalog") or [])
     }
     assert str(created_items["equipment_status"]["code"]) not in runtime_status_codes_after
+
+
+def test_site_log_material_catalog_auto_code_edit_and_duplicate_message() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    label = f"Auto coded material {uuid4().hex[:6]}"
+
+    auto_response = client.post(
+        "/api/v1/settings/site-log-catalogs/upsert",
+        json={
+            "catalog_type": "material",
+            "code": "",
+            "label": label,
+            "category": "Auto category",
+            "main_group": "Auto main group",
+            "sort_order": 10,
+            "is_active": True,
+        },
+        headers=admin,
+    )
+    assert auto_response.status_code == 200, auto_response.text
+    auto_item = auto_response.json().get("item") or {}
+    auto_code = str(auto_item.get("code") or "")
+    assert auto_code.startswith("MAT")
+    assert str(auto_item.get("label") or "") == label
+
+    edited_code = f"MATX{uuid4().hex[:6].upper()}"[:32]
+    edit_response = client.post(
+        "/api/v1/settings/site-log-catalogs/upsert",
+        json={
+            "catalog_type": "material",
+            "id": int(auto_item.get("id") or 0),
+            "code": edited_code,
+            "label": f"{label} edited",
+            "category": "Auto category",
+            "main_group": "Auto main group",
+            "sort_order": 20,
+            "is_active": True,
+        },
+        headers=admin,
+    )
+    assert edit_response.status_code == 200, edit_response.text
+    assert (edit_response.json().get("item") or {}).get("code") == edited_code
+
+    duplicate_response = client.post(
+        "/api/v1/settings/site-log-catalogs/upsert",
+        json={
+            "catalog_type": "material",
+            "code": edited_code,
+            "label": f"{label} duplicate",
+            "category": "Auto category",
+            "main_group": "Auto main group",
+        },
+        headers=admin,
+    )
+    assert duplicate_response.status_code == 409, duplicate_response.text
+    assert "کد مصالح" in duplicate_response.text
+    assert edited_code in duplicate_response.text
+
+
+def test_site_log_location_catalog_is_project_scoped_and_runtime_visible() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    first_project, discipline_code = ensure_project_discipline(client, admin)
+    second_project = f"LOC{uuid4().hex[:6].upper()}"
+    create_second_project = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": second_project, "name_e": f"Location Project {second_project}", "is_active": True},
+        headers=admin,
+    )
+    assert create_second_project.status_code == 200, create_second_project.text
+
+    floor_code = f"FL{uuid4().hex[:4].upper()}"
+    with SessionLocal() as db:
+        if not db.query(Level).filter(Level.code == floor_code).first():
+            db.add(Level(code=floor_code, name_e=f"Floor {floor_code}", name_p=None, sort_order=77))
+            db.commit()
+
+    location_code = f"L{uuid4().hex[:6].upper()}"
+    first_location = _upsert_catalog_item(
+        admin,
+        catalog_type="location",
+        project_code=first_project,
+        floor_code=floor_code,
+        code=location_code,
+        label="Project A Location",
+    )
+    second_location = _upsert_catalog_item(
+        admin,
+        catalog_type="location",
+        project_code=second_project,
+        code=location_code,
+        label="Project B Location",
+    )
+    assert (first_location.get("item") or {}).get("project_code") == first_project
+    assert (first_location.get("item") or {}).get("floor_code") == floor_code
+    assert (second_location.get("item") or {}).get("project_code") == second_project
+
+    settings_payload = client.get("/api/v1/settings/site-log-catalogs", headers=admin)
+    assert settings_payload.status_code == 200, settings_payload.text
+    settings_locations = settings_payload.json().get("catalogs", {}).get("location") or []
+    settings_location = next(
+        (
+            item
+            for item in settings_locations
+            if item.get("project_code") == first_project and item.get("code") == location_code
+        ),
+        None,
+    )
+    assert settings_location is not None
+    assert settings_location.get("floor_code") == floor_code
+
+    missing_project = client.post(
+        "/api/v1/settings/site-log-catalogs/upsert",
+        json={"catalog_type": "location", "code": f"M{location_code}", "label": "Missing project"},
+        headers=admin,
+    )
+    assert missing_project.status_code == 400, missing_project.text
+
+    duplicate = client.post(
+        "/api/v1/settings/site-log-catalogs/upsert",
+        json={
+            "catalog_type": "location",
+            "project_code": first_project,
+            "code": location_code,
+            "label": "Duplicate",
+        },
+        headers=admin,
+    )
+    assert duplicate.status_code == 409, duplicate.text
+    assert "کد محل" in duplicate.text
+    assert location_code in duplicate.text
+
+    viewer = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=first_project,
+        discipline_code=discipline_code,
+        email_prefix=f"site_log_location_viewer_{uuid4().hex[:6]}",
+        organization_role="viewer",
+    )
+    runtime = client.get("/api/v1/site-logs/catalog", headers=viewer["headers"])  # type: ignore[arg-type]
+    assert runtime.status_code == 200, runtime.text
+    locations = runtime.json().get("location_catalog") or []
+    assert any(
+        item.get("project_code") == first_project
+        and item.get("code") == location_code
+        and item.get("floor_code") == floor_code
+        for item in locations
+    )
+    assert not any(item.get("project_code") == second_project for item in locations)
+    floors = runtime.json().get("floor_catalog") or []
+    assert any(
+        item.get("value") == floor_code
+        for item in floors
+    )
+
+
+def test_site_log_location_catalog_excel_template_import_and_duplicates() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    project_code, _discipline_code = ensure_project_discipline(client, admin)
+    floor_code = f"LF{uuid4().hex[:4].upper()}"
+    with SessionLocal() as db:
+        if not db.query(Level).filter(Level.code == floor_code).first():
+            db.add(Level(code=floor_code, name_e=f"Level {floor_code}", name_p=None, sort_order=88))
+            db.commit()
+
+    template_res = client.get("/api/v1/settings/site-log-catalogs/location/template", headers=admin)
+    assert template_res.status_code == 200, template_res.text
+    assert "spreadsheetml.sheet" in (template_res.headers.get("content-type") or "")
+    assert "site_log_location_catalog_template.xlsx" in (template_res.headers.get("content-disposition") or "")
+    template_workbook = load_workbook(BytesIO(template_res.content), read_only=True, data_only=True)
+    try:
+        template_sheet = template_workbook.active
+        headers = [template_sheet.cell(row=1, column=index).value for index in range(1, 7)]
+        assert headers == ["ردیف", "کد پروژه", "کد محل", "طبقه", "عنوان محل", "وضعیت"]
+    finally:
+        template_workbook.close()
+
+    location_code = f"XL{uuid4().hex[:6].upper()}"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["ردیف", "کد پروژه", "کد محل", "طبقه", "عنوان محل", "وضعیت"])
+    sheet.append([1, project_code, location_code, floor_code, "Excel Imported Location", "فعال"])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    buffer.seek(0)
+
+    import_res = client.post(
+        "/api/v1/settings/site-log-catalogs/location/import",
+        data={"overwrite_existing": "false"},
+        files={
+            "file": (
+                "locations.xlsx",
+                buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=admin,
+    )
+    assert import_res.status_code == 200, import_res.text
+    body = import_res.json()
+    assert body.get("created") == 1
+    location_items = body.get("catalogs", {}).get("location") or []
+    saved = next((item for item in location_items if item.get("project_code") == project_code and item.get("code") == location_code), None)
+    assert saved is not None
+    assert saved.get("floor_code") == floor_code
+
+    duplicate_workbook = Workbook()
+    duplicate_sheet = duplicate_workbook.active
+    duplicate_sheet.append(["ردیف", "کد پروژه", "کد محل", "طبقه", "عنوان محل", "وضعیت"])
+    duplicate_sheet.append([1, project_code, f"DUP{uuid4().hex[:5].upper()}", floor_code, "Duplicate A", "فعال"])
+    duplicate_sheet.append([2, project_code, duplicate_sheet.cell(row=2, column=3).value, floor_code, "Duplicate B", "فعال"])
+    duplicate_buffer = BytesIO()
+    duplicate_workbook.save(duplicate_buffer)
+    duplicate_workbook.close()
+    duplicate_buffer.seek(0)
+
+    duplicate_res = client.post(
+        "/api/v1/settings/site-log-catalogs/location/import",
+        data={"overwrite_existing": "false"},
+        files={
+            "file": (
+                "locations_duplicate.xlsx",
+                duplicate_buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=admin,
+    )
+    assert duplicate_res.status_code == 409, duplicate_res.text
+    assert "تکراری" in duplicate_res.text
 
 
 def test_site_log_material_and_equipment_catalog_bulk_upsert() -> None:
@@ -812,6 +1078,451 @@ def test_site_log_activity_catalog_crud_and_runtime_fallback() -> None:
     assert inactive_duplicate.status_code == 409, inactive_duplicate.text
 
 
+def test_site_log_activity_catalog_work_package_filter_and_bulk_update() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    _existing_project_code, discipline_code = ensure_project_discipline(client, admin)
+    project_code = f"ACTB{uuid4().hex[:5].upper()}"
+    project_upsert = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": project_code, "name_e": f"Activity Bulk Project {project_code}", "is_active": True},
+        headers=admin,
+    )
+    assert project_upsert.status_code == 200, project_upsert.text
+    block_id = _ensure_block(admin, project_code)
+    org_code = f"ACTBORG{uuid4().hex[:5].upper()}"
+    create_org = client.post(
+        "/api/v1/settings/organizations/upsert",
+        json={
+            "code": org_code,
+            "name": f"Activity Bulk Org {org_code}",
+            "org_type": "contractor",
+            "is_active": True,
+            "contracts": [
+                {
+                    "contract_number": f"BCN-{uuid4().hex[:4].upper()}",
+                    "subject": "Bulk Reference Contract",
+                    "block_id": block_id,
+                }
+            ],
+        },
+        headers=admin,
+    )
+    assert create_org.status_code == 200, create_org.text
+    org_item = create_org.json().get("item") or {}
+    organization_id = int(org_item.get("id") or 0)
+    organization_contract_id = int((org_item.get("contracts") or [{}])[0].get("id") or 0)
+    assert organization_id > 0
+    assert organization_contract_id > 0
+
+    first = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"B{uuid4().hex[:4].upper()}",
+        activity_title="Bulk Activity One",
+        floor="B01",
+        work_package="WP-ALPHA",
+        default_location="BLOCK-ALPHA",
+        direction_location="NORTH",
+        sort_order=10,
+    )
+    second = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"B{uuid4().hex[:4].upper()}",
+        activity_title="Bulk Activity Two",
+        floor="L10",
+        work_package="WP-BETA",
+        default_location="BLOCK-BETA",
+        direction_location="SOUTH",
+        sort_order=20,
+    )
+    first_id = int((first.get("item") or {}).get("id") or 0)
+    second_id = int((second.get("item") or {}).get("id") or 0)
+    assert first_id > 0
+    assert second_id > 0
+
+    filtered = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&work_package=ALPHA",
+        headers=admin,
+    )
+    assert filtered.status_code == 200, filtered.text
+    filtered_items = filtered.json().get("items") or []
+    assert [item.get("id") for item in filtered_items] == [first_id]
+
+    bulk_update = client.post(
+        "/api/v1/settings/site-log-activity-catalog/bulk-update",
+        json={
+            "activity_ids": [first_id, second_id],
+            "organization_id": organization_id,
+            "organization_contract_id": organization_contract_id,
+            "work_package": "WP-GAMMA",
+        },
+        headers=admin,
+    )
+    assert bulk_update.status_code == 200, bulk_update.text
+    assert bulk_update.json().get("updated") == 2
+
+    after = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&work_package=GAMMA",
+        headers=admin,
+    )
+    assert after.status_code == 200, after.text
+    after_items = after.json().get("items") or []
+    assert {int(item.get("id") or 0) for item in after_items} == {first_id, second_id}
+    assert {item.get("scope_code") for item in after_items} == {"contract"}
+    assert {int(item.get("organization_id") or 0) for item in after_items} == {organization_id}
+    assert {int(item.get("organization_contract_id") or 0) for item in after_items} == {organization_contract_id}
+    assert {item.get("work_package") for item in after_items} == {"WP-GAMMA"}
+
+    after_ids = client.get(
+        f"/api/v1/settings/site-log-activity-catalog/ids?project_code={project_code}&work_package=GAMMA",
+        headers=admin,
+    )
+    assert after_ids.status_code == 200, after_ids.text
+    assert set(after_ids.json().get("ids") or []) == {first_id, second_id}
+    assert after_ids.json().get("total") == 2
+
+    block_filtered = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&default_location=ALPHA",
+        headers=admin,
+    )
+    assert block_filtered.status_code == 200, block_filtered.text
+    assert [int(item.get("id") or 0) for item in block_filtered.json().get("items") or []] == [first_id]
+
+    direction_filtered = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&direction_location=SOUTH",
+        headers=admin,
+    )
+    assert direction_filtered.status_code == 200, direction_filtered.text
+    assert [int(item.get("id") or 0) for item in direction_filtered.json().get("items") or []] == [second_id]
+
+    floor_filtered = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&floor=B01",
+        headers=admin,
+    )
+    assert floor_filtered.status_code == 200, floor_filtered.text
+    assert [int(item.get("id") or 0) for item in floor_filtered.json().get("items") or []] == [first_id]
+
+    boq_res = client.post(
+        "/api/v1/settings/payment-contract-items/upsert",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "organization_contract_id": organization_contract_id,
+            "item_code": f"BOQ-{uuid4().hex[:5].upper()}",
+            "title": "Bulk linked payment item",
+            "unit": "m3",
+            "contract_quantity": 100,
+            "unit_rate": 250,
+            "is_active": True,
+        },
+        headers=admin,
+    )
+    assert boq_res.status_code == 200, boq_res.text
+    payment_item_id = int((boq_res.json().get("item") or {}).get("id") or 0)
+    assert payment_item_id > 0
+
+    boq_bulk_update = client.post(
+        "/api/v1/settings/site-log-activity-catalog/bulk-update",
+        json={
+            "activity_ids": [first_id, second_id],
+            "payment_contract_item_id": payment_item_id,
+        },
+        headers=admin,
+    )
+    assert boq_bulk_update.status_code == 200, boq_bulk_update.text
+    linked_items = boq_bulk_update.json().get("items") or []
+    assert {int(item.get("payment_contract_item_id") or 0) for item in linked_items} == {payment_item_id}
+    assert {item.get("payment_item_code") for item in linked_items} == {(boq_res.json().get("item") or {}).get("item_code")}
+    assert all(len(item.get("payment_contract_items") or []) == 1 for item in linked_items)
+
+    with_boq = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&boq_status=with_boq",
+        headers=admin,
+    )
+    assert with_boq.status_code == 200, with_boq.text
+    assert {int(item.get("id") or 0) for item in with_boq.json().get("items") or []} == {first_id, second_id}
+
+    with_boq_ids = client.get(
+        f"/api/v1/settings/site-log-activity-catalog/ids?project_code={project_code}&boq_status=with_boq",
+        headers=admin,
+    )
+    assert with_boq_ids.status_code == 200, with_boq_ids.text
+    assert set(with_boq_ids.json().get("ids") or []) == {first_id, second_id}
+
+    without_boq = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&boq_status=without_boq",
+        headers=admin,
+    )
+    assert without_boq.status_code == 200, without_boq.text
+    assert without_boq.json().get("items") == []
+
+    second_boq_res = client.post(
+        "/api/v1/settings/payment-contract-items/upsert",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "organization_contract_id": organization_contract_id,
+            "item_code": f"BOQ-{uuid4().hex[:5].upper()}",
+            "title": "Second linked payment item",
+            "unit": "m3",
+            "contract_quantity": 80,
+            "unit_rate": 125,
+            "is_active": True,
+        },
+        headers=admin,
+    )
+    assert second_boq_res.status_code == 200, second_boq_res.text
+    second_payment_item_id = int((second_boq_res.json().get("item") or {}).get("id") or 0)
+    assert second_payment_item_id > 0
+
+    second_boq_bulk_update = client.post(
+        "/api/v1/settings/site-log-activity-catalog/bulk-update",
+        json={
+            "activity_ids": [first_id, second_id],
+            "payment_contract_item_ids": [payment_item_id, second_payment_item_id],
+        },
+        headers=admin,
+    )
+    assert second_boq_bulk_update.status_code == 200, second_boq_bulk_update.text
+    multi_linked_items = second_boq_bulk_update.json().get("items") or []
+    assert {
+        tuple(sorted(int(link.get("payment_contract_item_id") or 0) for link in item.get("payment_contract_items") or []))
+        for item in multi_linked_items
+    } == {(payment_item_id, second_payment_item_id)}
+
+    delete_boq = client.post(
+        "/api/v1/settings/site-log-activity-catalog/boq/delete",
+        json={"activity_id": first_id, "payment_contract_item_id": second_payment_item_id},
+        headers=admin,
+    )
+    assert delete_boq.status_code == 200, delete_boq.text
+    remaining_links = (delete_boq.json().get("item") or {}).get("payment_contract_items") or []
+    assert [int(link.get("payment_contract_item_id") or 0) for link in remaining_links] == [payment_item_id]
+
+    clear_boq = client.post(
+        "/api/v1/settings/site-log-activity-catalog/bulk-update",
+        json={
+            "activity_ids": [first_id, second_id],
+            "payment_contract_item_id": None,
+        },
+        headers=admin,
+    )
+    assert clear_boq.status_code == 200, clear_boq.text
+    assert {item.get("payment_contract_item_id") for item in clear_boq.json().get("items") or []} == {None}
+
+    without_boq_after_clear = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&boq_status=without_boq",
+        headers=admin,
+    )
+    assert without_boq_after_clear.status_code == 200, without_boq_after_clear.text
+    assert {int(item.get("id") or 0) for item in without_boq_after_clear.json().get("items") or []} == {first_id, second_id}
+
+
+def test_site_log_activity_catalog_pagination_keeps_legacy_full_payload() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    _existing_project_code, _discipline_code = ensure_project_discipline(client, admin)
+    project_code = f"ACTP{uuid4().hex[:5].upper()}"
+    project_upsert = client.post(
+        "/api/v1/settings/projects/upsert",
+        json={"code": project_code, "name_e": f"Activity Pagination Project {project_code}", "is_active": True},
+        headers=admin,
+    )
+    assert project_upsert.status_code == 200, project_upsert.text
+
+    first = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"P{uuid4().hex[:4].upper()}",
+        activity_title="Paged Activity One",
+        work_package="WP-PAGE",
+        sort_order=10,
+    )
+    second = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"P{uuid4().hex[:4].upper()}",
+        activity_title="Paged Activity Two Target",
+        work_package="WP-PAGE",
+        sort_order=20,
+    )
+    third = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"P{uuid4().hex[:4].upper()}",
+        activity_title="Paged Activity Three",
+        work_package="WP-PAGE",
+        sort_order=30,
+        is_active=False,
+    )
+    expected_ids = [
+        int((first.get("item") or {}).get("id") or 0),
+        int((second.get("item") or {}).get("id") or 0),
+        int((third.get("item") or {}).get("id") or 0),
+    ]
+    assert all(item_id > 0 for item_id in expected_ids)
+
+    legacy = client.get(f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}", headers=admin)
+    assert legacy.status_code == 200, legacy.text
+    legacy_body = legacy.json()
+    assert "pagination" not in legacy_body
+    assert [int(item.get("id") or 0) for item in legacy_body.get("items") or []] == expected_ids
+
+    paged = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&page=1&page_size=2&sort_by=sort_order",
+        headers=admin,
+    )
+    assert paged.status_code == 200, paged.text
+    paged_body = paged.json()
+    assert [int(item.get("id") or 0) for item in paged_body.get("items") or []] == expected_ids[:2]
+    assert paged_body.get("pagination") == {"page": 1, "page_size": 2, "total": 3, "total_pages": 2, "from": 1, "to": 2}
+    assert paged_body.get("activity_summary", {}).get("total") == 3
+    assert paged_body.get("activity_summary", {}).get("active") == 2
+    assert paged_body.get("activity_summary", {}).get("inactive") == 1
+    assert paged_body.get("activity_summary", {}).get("max_sort_order") == 30
+    assert paged_body.get("pms_summary", {}).get("total") == 3
+
+    searched = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&search=Target&page=1&page_size=50",
+        headers=admin,
+    )
+    assert searched.status_code == 200, searched.text
+    assert [int(item.get("id") or 0) for item in searched.json().get("items") or []] == [expected_ids[1]]
+
+    inactive = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&status=inactive&page=1&page_size=50",
+        headers=admin,
+    )
+    assert inactive.status_code == 200, inactive.text
+    assert [int(item.get("id") or 0) for item in inactive.json().get("items") or []] == [expected_ids[2]]
+
+
+def test_site_log_activity_catalog_includes_permit_qc_template_title() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+    work_package = f"WP-PERMIT-{uuid4().hex[:4].upper()}"
+    activity_code = f"PQ{uuid4().hex[:4].upper()}"
+    permit_template_name = f"Permit wall check {uuid4().hex[:4].upper()}"
+
+    created = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=activity_code,
+        activity_title="Activity with permit assignment",
+        work_package=work_package,
+        sort_order=10,
+    )
+    activity_id = int((created.get("item") or {}).get("id") or 0)
+    assert activity_id > 0
+
+    with SessionLocal() as db:
+        template = PermitQcTemplate(
+            code=f"PQT{uuid4().hex[:6].upper()}",
+            name=permit_template_name,
+            project_code=project_code,
+            discipline_code=discipline_code,
+            is_active=True,
+        )
+        db.add(template)
+        db.flush()
+        db.add(
+            PermitQcTemplateAssignment(
+                template_id=int(template.id or 0),
+                project_code=project_code,
+                discipline_code=discipline_code,
+                work_package=work_package,
+                priority=100,
+                is_active=True,
+            )
+        )
+        db.commit()
+
+    response = client.get(
+        f"/api/v1/settings/site-log-activity-catalog?project_code={project_code}&work_package={work_package}",
+        headers=admin,
+    )
+    assert response.status_code == 200, response.text
+    row = next(item for item in response.json().get("items") or [] if int(item.get("id") or 0) == activity_id)
+    assert row.get("permit_qc_template_title") == permit_template_name
+    assert row.get("permit_qc_template_count") == 1
+    assignments = row.get("permit_qc_template_assignments") or []
+    assert assignments[0].get("template_name") == permit_template_name
+
+
+def test_site_log_activity_pms_mapping_delete_accepts_selected_activity_ids() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    project_code, _discipline_code = ensure_project_discipline(client, admin)
+
+    first = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"DP{uuid4().hex[:4].upper()}",
+        activity_title="Disconnect PMS activity one",
+        sort_order=10,
+    )
+    second = _upsert_activity_catalog_item(
+        admin,
+        project_code=project_code,
+        activity_code=f"DP{uuid4().hex[:4].upper()}",
+        activity_title="Disconnect PMS activity two",
+        sort_order=20,
+    )
+    activity_ids = [
+        int((first.get("item") or {}).get("id") or 0),
+        int((second.get("item") or {}).get("id") or 0),
+    ]
+    assert all(activity_id > 0 for activity_id in activity_ids)
+
+    template_code = f"DEL{uuid4().hex[:5].upper()}"
+    template_res = client.post(
+        "/api/v1/settings/site-log-pms/templates/upsert",
+        json={
+            "code": template_code,
+            "title": "Disconnect PMS template",
+            "sort_order": 10,
+            "is_active": True,
+            "steps": [
+                {"step_code": "DONE", "step_title": "Done", "weight_pct": 100, "sort_order": 10, "is_active": True},
+            ],
+        },
+        headers=admin,
+    )
+    assert template_res.status_code == 200, template_res.text
+    template_id = int((template_res.json().get("item") or {}).get("id") or 0)
+    assert template_id > 0
+
+    apply_res = client.post(
+        "/api/v1/settings/site-log-pms/mappings/apply",
+        json={"activity_ids": activity_ids, "template_id": template_id, "overwrite": False},
+        headers=admin,
+    )
+    assert apply_res.status_code == 200, apply_res.text
+    assert apply_res.json().get("applied") == 2
+
+    delete_res = client.post(
+        "/api/v1/settings/site-log-pms/mappings/delete",
+        json={"activity_ids": activity_ids},
+        headers=admin,
+    )
+    assert delete_res.status_code == 200, delete_res.text
+    body = delete_res.json()
+    assert body.get("deleted") == 2
+    assert {item.get("pms_status") for item in body.get("items") or []} == {"none"}
+    assert all(item.get("pms_mapping_id") is None for item in body.get("items") or [])
+
+    with SessionLocal() as db:
+        remaining = (
+            db.query(SiteLogActivityPmsMapping.id)
+            .filter(SiteLogActivityPmsMapping.activity_catalog_id.in_(activity_ids))
+            .count()
+        )
+    assert remaining == 0
+
+
 def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -> None:
     _assert_catalog_schema_ready()
     admin = admin_headers(client)
@@ -860,7 +1571,7 @@ def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -
     template_workbook = load_workbook(BytesIO(template_res.content), read_only=True, data_only=True)
     try:
         template_sheet = template_workbook.active
-        headers = [template_sheet.cell(row=1, column=index).value for index in range(1, 13)]
+        headers = [template_sheet.cell(row=1, column=index).value for index in range(1, 14)]
         assert headers == [
             "کد فعالیت",
             "عنوان فعالیت",
@@ -870,7 +1581,8 @@ def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -
             "WBS",
             "پکیج کاری",
             "مقدار",
-            "محل پیش‌فرض",
+            "بلوک",
+            "جهت / محل",
             "واحد",
             "ترتیب",
             "وضعیت",
@@ -882,10 +1594,10 @@ def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -
     code_two = f"IMP{uuid4().hex[:4].upper()}"
     workbook = Workbook()
     sheet = workbook.active
-    sheet.append(["کد فعالیت", "عنوان فعالیت", "تیپ", "کد تیپ", "طبقه", "WBS", "پکیج کاری", "مقدار", "محل پیش‌فرض", "واحد", "ترتیب", "وضعیت"])
-    sheet.append([code_one, "Imported Activity One", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 42.5, "Block A", "m3", 10, "فعال"])
-    sheet.append([code_two, "Imported Activity Two", "Formwork", "FORM", "GF", "1.2.4", "T202-PKG0002", 10, "Block B", "kg", 20, "غیرفعال"])
-    sheet.append(["", "Missing Code", "Steel", "STL", "B2", "1.2.5", "T202-PKG0003", 1, "Block C", "m2", 30, "فعال"])
+    sheet.append(["کد فعالیت", "عنوان فعالیت", "تیپ", "کد تیپ", "طبقه", "WBS", "پکیج کاری", "مقدار", "بلوک", "جهت / محل", "واحد", "ترتیب", "وضعیت"])
+    sheet.append([code_one, "Imported Activity One", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 42.5, "Block A", "Axis 1", "m3", 10, "فعال"])
+    sheet.append([code_two, "Imported Activity Two", "Formwork", "FORM", "GF", "1.2.4", "T202-PKG0002", 10, "Block B", "North side", "kg", 20, "غیرفعال"])
+    sheet.append(["", "Missing Code", "Steel", "STL", "B2", "1.2.5", "T202-PKG0003", 1, "Block C", "Axis 3", "m2", 30, "فعال"])
     buffer = BytesIO()
     workbook.save(buffer)
     workbook.close()
@@ -926,15 +1638,16 @@ def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -
     assert row_one.get("work_package") == "T202-PKG0001"
     assert row_one.get("default_quantity") == 42.5
     assert row_one.get("default_location") == "Block A"
+    assert row_one.get("direction_location") == "Axis 1"
     assert row_two.get("is_active") is False
 
     code_three = f"IMP{uuid4().hex[:4].upper()}"
     second_import_workbook = Workbook()
     second_import_sheet = second_import_workbook.active
-    second_import_sheet.append(["activity_code", "activity_title", "activity_type", "activity_type_code", "floor", "wbs_code", "work_package", "default_quantity", "default_location", "default_unit", "sort_order", "is_active"])
-    second_import_sheet.append([code_one, "Imported Activity One Updated", "Concrete Updated", "CONC-U", "B2", "1.2.3.1", "T202-PKG0099", 55, "Block A1", "m3", 15, "yes"])
-    second_import_sheet.append([code_three, "Imported Activity Three", "Rebar", "RB", "B3", "1.2.6", "T202-PKG0030", 7, "Block D", "kg", 30, "yes"])
-    second_import_sheet.append([code_three, "Imported Activity Three Duplicate", "Rebar", "RB", "B3", "1.2.6", "T202-PKG0030", 8, "Block E", "kg", 35, "yes"])
+    second_import_sheet.append(["activity_code", "activity_title", "activity_type", "activity_type_code", "floor", "wbs_code", "work_package", "default_quantity", "default_location", "direction_location", "default_unit", "sort_order", "is_active"])
+    second_import_sheet.append([code_one, "Imported Activity One Updated", "Concrete Updated", "CONC-U", "B2", "1.2.3.1", "T202-PKG0099", 55, "Block A1", "Axis 1A", "m3", 15, "yes"])
+    second_import_sheet.append([code_three, "Imported Activity Three", "Rebar", "RB", "B3", "1.2.6", "T202-PKG0030", 7, "Block D", "Axis 4", "kg", 30, "yes"])
+    second_import_sheet.append([code_three, "Imported Activity Three Duplicate", "Rebar", "RB", "B3", "1.2.6", "T202-PKG0030", 8, "Block E", "Axis 5", "kg", 35, "yes"])
     second_import_buffer = BytesIO()
     second_import_workbook.save(second_import_buffer)
     second_import_workbook.close()
@@ -970,6 +1683,7 @@ def test_site_log_activity_catalog_excel_import_create_only_skips_duplicates() -
     assert unchanged_row.get("activity_title") == "Imported Activity One"
     assert created_row is not None
     assert created_row.get("activity_title") == "Imported Activity Three"
+    assert created_row.get("direction_location") == "Axis 4"
 
     duplicate_only_workbook = Workbook()
     duplicate_only_sheet = duplicate_only_workbook.active
@@ -1093,6 +1807,8 @@ def test_site_log_activity_pms_mapping_snapshot_reapply_and_report_step() -> Non
                     "external_ref": f"site_log_activity_catalog:{activity_id}",
                     "pms_mapping_id": mapping_id,
                     "pms_step_code": "INSTALL",
+                    "block": "Deck",
+                    "floor": "GEN",
                     "today_quantity": 350,
                     "unit": "each",
                     "sort_order": 0,
@@ -1107,6 +1823,48 @@ def test_site_log_activity_pms_mapping_snapshot_reapply_and_report_step() -> Non
     assert saved_activity.get("pms_step_code") == "INSTALL"
     assert saved_activity.get("pms_step_title") == "Install"
     assert saved_activity.get("pms_step_weight_pct") == 80
+    log_id = int((log_res.json().get("data") or {}).get("id") or 0)
+    assert log_id > 0
+
+    submit_res = client.post(f"/api/v1/site-logs/{log_id}/submit", json={}, headers=admin)
+    assert submit_res.status_code == 200, submit_res.text
+
+    bad_supervisor_pms = client.post(
+        f"/api/v1/site-logs/{log_id}/review-draft",
+        json={
+            "activity_rows": [
+                {
+                    "sort_order": 0,
+                    "pms_mapping_id": mapping_id,
+                    "pms_step_code": "INSTALL",
+                    "supervisor_pms_step_code": "NOT-A-STEP",
+                }
+            ]
+        },
+        headers=admin,
+    )
+    assert bad_supervisor_pms.status_code == 400, bad_supervisor_pms.text
+    assert "Supervisor PMS step" in bad_supervisor_pms.text
+
+    supervisor_pms = client.post(
+        f"/api/v1/site-logs/{log_id}/review-draft",
+        json={
+            "activity_rows": [
+                {
+                    "sort_order": 0,
+                    "pms_mapping_id": mapping_id,
+                    "pms_step_code": "INSTALL",
+                    "supervisor_pms_step_code": "QC",
+                }
+            ]
+        },
+        headers=admin,
+    )
+    assert supervisor_pms.status_code == 200, supervisor_pms.text
+    reviewed_activity = (supervisor_pms.json().get("data") or {}).get("activity_rows", [])[0]
+    assert reviewed_activity.get("supervisor_pms_step_code") == "QC"
+    assert reviewed_activity.get("supervisor_pms_step_title") == "QC Check"
+    assert reviewed_activity.get("supervisor_pms_step_weight_pct") == 20
 
     update_template = client.post(
         "/api/v1/settings/site-log-pms/templates/upsert",
@@ -1143,6 +1901,63 @@ def test_site_log_activity_pms_mapping_snapshot_reapply_and_report_step() -> Non
     reapplied = (reapply_res.json().get("items") or [])[0]
     assert reapplied.get("pms_status") == "mapped"
     assert reapplied.get("pms_snapshot_version") == 2
+
+
+def test_site_log_activity_pms_mapping_apply_handles_large_selection() -> None:
+    _assert_catalog_schema_ready()
+    admin = admin_headers(client)
+    project_code, _discipline_code = ensure_project_discipline(client, admin)
+
+    template_code = f"TPL{uuid4().hex[:5].upper()}"
+    template_res = client.post(
+        "/api/v1/settings/site-log-pms/templates/upsert",
+        json={
+            "code": template_code,
+            "title": "Large Bulk PMS",
+            "sort_order": 10,
+            "is_active": True,
+            "steps": [
+                {"step_code": "DONE", "step_title": "Done", "weight_pct": 100, "sort_order": 10, "is_active": True},
+            ],
+        },
+        headers=admin,
+    )
+    assert template_res.status_code == 200, template_res.text
+    template_id = int((template_res.json().get("item") or {}).get("id") or 0)
+    assert template_id > 0
+
+    batch_prefix = f"PB{uuid4().hex[:6].upper()}"
+    with SessionLocal() as db:
+        rows = [
+            SiteLogActivityCatalog(
+                project_code=project_code,
+                activity_code=f"{batch_prefix}-{index:04d}",
+                activity_title=f"Bulk PMS activity {index}",
+                sort_order=index,
+                is_active=True,
+            )
+            for index in range(1005)
+        ]
+        db.add_all(rows)
+        db.commit()
+        activity_ids = [int(row.id or 0) for row in rows]
+
+    apply_res = client.post(
+        "/api/v1/settings/site-log-pms/mappings/apply",
+        json={"activity_ids": activity_ids, "template_id": template_id, "overwrite": False},
+        headers=admin,
+    )
+    assert apply_res.status_code == 200, apply_res.text
+    assert apply_res.json().get("applied") == len(activity_ids)
+
+    with SessionLocal() as db:
+        mapped_count = (
+            db.query(SiteLogActivityPmsMapping.id)
+            .join(SiteLogActivityCatalog, SiteLogActivityCatalog.id == SiteLogActivityPmsMapping.activity_catalog_id)
+            .filter(SiteLogActivityCatalog.activity_code.like(f"{batch_prefix}-%"))
+            .count()
+        )
+    assert mapped_count == len(activity_ids)
 
 
 def test_site_log_shift_weather_catalog_validation_and_labels() -> None:

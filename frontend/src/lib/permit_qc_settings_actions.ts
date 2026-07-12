@@ -148,16 +148,21 @@ export function buildTemplateStationPayload(input: {
   stationKey: string;
   stationLabel: string;
   isRequired: boolean;
+  isHoldPoint?: boolean;
+  holdPointNote?: string | null;
   isActive: boolean;
   sortOrder: number;
 }): SettingsPayload {
+  const isHoldPoint = Boolean(input.isHoldPoint);
   return withOptionalId(
     {
       station_key: input.stationKey,
       station_label: input.stationLabel,
       topic_code: null,
       organization_id: null,
-      is_required: input.isRequired,
+      is_required: input.isRequired || isHoldPoint,
+      is_hold_point: isHoldPoint,
+      hold_point_note: optionalText(input.holdPointNote),
       is_active: input.isActive,
       sort_order: Number(input.sortOrder || 0),
     },
@@ -172,7 +177,9 @@ export function buildTemplateStationDeactivatePayload(stationId: number, station
     station_label: station.station_label,
     topic_code: null,
     organization_id: null,
-    is_required: Boolean(station.is_required),
+    is_required: Boolean(station.is_required) || Boolean(station.is_hold_point),
+    is_hold_point: Boolean(station.is_hold_point),
+    hold_point_note: optionalText(station.hold_point_note),
     is_active: false,
     sort_order: Number(station.sort_order || 0),
   };

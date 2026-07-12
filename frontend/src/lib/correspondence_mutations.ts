@@ -18,6 +18,7 @@ export interface CorrespondenceSavePayload {
   department_code?: string | null;
   discipline_code?: string | null;
   tag_id?: number | null;
+  tag_ids?: number[] | null;
   doc_type?: string | null;
   direction?: string;
   reference_no?: string | null;

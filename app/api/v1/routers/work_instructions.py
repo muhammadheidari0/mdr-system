@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.dependencies import (
     User,
-    apply_organization_query_filters,
     apply_scope_query_filters,
     enforce_organization_access,
     enforce_scope_access,
+    get_user_accessible_organization_ids,
     get_db,
     require_permission,
 )
@@ -270,7 +270,35 @@ def _load_relation_or_404(db: Session, relation_id: int) -> WorkInstructionRelat
     return row
 
 
-def _enforce_instruction_scope(db: Session, user: User, row: WorkInstruction) -> None:
+def _instruction_access_org_ids(row: WorkInstruction) -> set[int]:
+    return {
+        int(org_id)
+        for org_id in (row.organization_id, row.recipient_org_id, row.contractor_org_id)
+        if int(org_id or 0) > 0
+    }
+
+
+def _instruction_visibility_filter(db: Session, user: User):
+    allowed_org_ids = get_user_accessible_organization_ids(db, user)
+    if not allowed_org_ids:
+        return None
+    return or_(
+        WorkInstruction.organization_id.in_(allowed_org_ids),
+        WorkInstruction.recipient_org_id.in_(allowed_org_ids),
+        WorkInstruction.contractor_org_id.in_(allowed_org_ids),
+    )
+
+
+def _enforce_instruction_view_scope(db: Session, user: User, row: WorkInstruction) -> None:
+    enforce_scope_access(db, user, project_code=row.project_code, discipline_code=row.discipline_code)
+    allowed_org_ids = get_user_accessible_organization_ids(db, user)
+    if not allowed_org_ids:
+        return
+    if _instruction_access_org_ids(row).isdisjoint({int(org_id) for org_id in allowed_org_ids}):
+        raise HTTPException(status_code=403, detail="Access denied for organization scope")
+
+
+def _enforce_instruction_owner_scope(db: Session, user: User, row: WorkInstruction) -> None:
     enforce_scope_access(db, user, project_code=row.project_code, discipline_code=row.discipline_code)
     enforce_organization_access(db, user, organization_id=row.organization_id)
 
@@ -682,7 +710,9 @@ def _base_query(db: Session, user: User):
         project_column=WorkInstruction.project_code,
         discipline_column=WorkInstruction.discipline_code,
     )
-    query = apply_organization_query_filters(query, db, user, organization_column=WorkInstruction.organization_id)
+    visibility_filter = _instruction_visibility_filter(db, user)
+    if visibility_filter is not None:
+        query = query.filter(visibility_filter)
     return query
 
 
@@ -771,6 +801,7 @@ def list_work_instructions(
     legacy_only: Optional[bool] = Query(default=None),
     editable_only: Optional[bool] = Query(default=None),
     overdue_only: bool = Query(default=False),
+    view_scope: Optional[str] = Query(default=None),
     sort_by: str = Query(default="created_at"),
     sort_dir: str = Query(default="desc"),
     db: Session = Depends(get_db),
@@ -787,6 +818,15 @@ def list_work_instructions(
         query = query.filter(WorkInstruction.priority == _normalize_priority(priority))
     if recipient_org_id:
         query = query.filter(WorkInstruction.recipient_org_id == int(recipient_org_id))
+    if _norm(view_scope).lower() == "received":
+        allowed_org_ids = get_user_accessible_organization_ids(db, user)
+        if allowed_org_ids:
+            query = query.filter(
+                or_(
+                    WorkInstruction.recipient_org_id.in_(allowed_org_ids),
+                    WorkInstruction.contractor_org_id.in_(allowed_org_ids),
+                )
+            )
     if assignee_user_id:
         query = query.filter(WorkInstruction.assignee_user_id == int(assignee_user_id))
     if legacy_only is not None:
@@ -933,7 +973,7 @@ def get_work_instruction(
     user: User = Depends(require_permission("work_instructions:read")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     return {"ok": True, "data": _serialize_instruction(row)}
 
 
@@ -945,7 +985,7 @@ def update_work_instruction(
     user: User = Depends(require_permission("work_instructions:update")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_owner_scope(db, user, row)
     _enforce_mutable(row)
     changed_by_id = getattr(user, "id", None)
     fields_set = set(getattr(payload, "model_fields_set", set()) or set())
@@ -1029,7 +1069,7 @@ def transition_work_instruction(
     user: User = Depends(require_permission("work_instructions:transition")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_owner_scope(db, user, row)
     _enforce_mutable(row)
     from_status = _upper(row.status_code)
     to_status = _upper(payload.to_status_code)
@@ -1064,7 +1104,7 @@ def get_work_instruction_timeline(
     user: User = Depends(require_permission("work_instructions:read")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     status_logs = (
         db.query(WorkInstructionStatusLog)
         .options(joinedload(WorkInstructionStatusLog.changed_by))
@@ -1105,7 +1145,7 @@ def list_work_instruction_comments(
     user: User = Depends(require_permission("work_instructions:read")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     comments = (
         db.query(WorkInstructionComment)
         .options(joinedload(WorkInstructionComment.created_by))
@@ -1124,7 +1164,7 @@ def create_work_instruction_comment(
     user: User = Depends(require_permission("work_instructions:comment_create")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     _enforce_mutable(row)
     comment = WorkInstructionComment(
         instruction_id=instruction_id,
@@ -1148,7 +1188,7 @@ def list_work_instruction_attachments(
     user: User = Depends(require_permission("work_instructions:read")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     query = (
         db.query(WorkInstructionAttachment)
         .options(joinedload(WorkInstructionAttachment.uploaded_by))
@@ -1182,7 +1222,7 @@ def upload_work_instruction_attachment(
     user: User = Depends(require_permission("work_instructions:attachment_upload")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     _enforce_mutable(row)
     if not file or not file.filename:
         raise HTTPException(status_code=400, detail="file is required")
@@ -1264,7 +1304,7 @@ def download_work_instruction_attachment(
 ):
     attachment = _load_attachment_or_404(db, attachment_id)
     row = _load_instruction_or_404(db, attachment.instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     if str(attachment.stored_path or "").strip().startswith("webdav://"):
         return _download_webdav_attachment(db, attachment)
     file_path = Path(attachment.stored_path)
@@ -1281,7 +1321,7 @@ def delete_work_instruction_attachment(
     user: User = Depends(require_permission("work_instructions:attachment_delete")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_owner_scope(db, user, row)
     _enforce_mutable(row)
     attachment = _load_attachment_or_404(db, attachment_id)
     if int(attachment.instruction_id or 0) != int(instruction_id):
@@ -1299,7 +1339,7 @@ def list_work_instruction_relations(
     user: User = Depends(require_permission("work_instructions:read")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_view_scope(db, user, row)
     options = (
         joinedload(WorkInstructionRelation.created_by),
         joinedload(WorkInstructionRelation.from_instruction),
@@ -1336,7 +1376,7 @@ def create_work_instruction_relation(
     user: User = Depends(require_permission("work_instructions:relation_manage")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_owner_scope(db, user, row)
     _enforce_mutable(row)
     target_type = _norm(payload.target_type).lower()
     relation_type = _upper(payload.relation_type)
@@ -1351,7 +1391,7 @@ def create_work_instruction_relation(
         if int(payload.target_id) == int(instruction_id):
             raise HTTPException(status_code=400, detail="Cannot create relation to the same work instruction.")
         target = _load_instruction_or_404(db, payload.target_id)
-        _enforce_instruction_scope(db, user, target)
+        _enforce_instruction_view_scope(db, user, target)
         to_instruction_id = int(payload.target_id)
     else:
         target = db.query(CommItem).filter(CommItem.id == int(payload.target_id)).first()
@@ -1408,7 +1448,7 @@ def delete_work_instruction_relation(
     user: User = Depends(require_permission("work_instructions:relation_manage")),
 ):
     row = _load_instruction_or_404(db, instruction_id)
-    _enforce_instruction_scope(db, user, row)
+    _enforce_instruction_owner_scope(db, user, row)
     _enforce_mutable(row)
     relation = _load_relation_or_404(db, relation_id)
     if int(instruction_id) not in {

@@ -7,7 +7,7 @@ import io
 import secrets
 from typing import Any
 from datetime import date, datetime, time, timedelta
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import desc, func, or_
 from fastapi import UploadFile, HTTPException
 
@@ -180,6 +180,49 @@ def _next_archive_file_name_suffix(db: Session, revision_id: int | None, file_ki
         or 0
     )
     return f"{int(existing_count) + 1:02d}"
+
+
+def _live_revision_output_file_query(db: Session, revision_id: int):
+    return (
+        db.query(ArchiveFile)
+        .filter(
+            ArchiveFile.revision_id == int(revision_id),
+            ArchiveFile.deleted_at.is_(None),
+            or_(ArchiveFile.file_kind.is_(None), func.lower(ArchiveFile.file_kind) != "native"),
+        )
+    )
+
+
+def _ensure_revision_accepts_output_file(
+    db: Session,
+    revision: DocumentRevision,
+    *,
+    allow_existing_output_file: bool = False,
+) -> None:
+    if allow_existing_output_file:
+        return
+    existing_output = (
+        _live_revision_output_file_query(db, int(revision.id or 0))
+        .order_by(ArchiveFile.id.asc())
+        .first()
+    )
+    if existing_output:
+        raise HTTPException(status_code=409, detail="برای این Revision فایل PDF/خروجی از قبل ثبت شده است.")
+
+
+def _demote_revision_primary_natives(db: Session, revision_id: int) -> None:
+    rows = (
+        db.query(ArchiveFile)
+        .filter(
+            ArchiveFile.revision_id == int(revision_id),
+            ArchiveFile.deleted_at.is_(None),
+            func.lower(ArchiveFile.file_kind) == "native",
+            ArchiveFile.is_primary.is_(True),
+        )
+        .all()
+    )
+    for row in rows:
+        row.is_primary = False
 
 
 def _document_project_folder(document: MdrDocument) -> str:
@@ -384,6 +427,32 @@ def _active_archive_public_share(db: Session, file_id: int) -> ArchiveFilePublic
         .order_by(ArchiveFilePublicShare.created_at.desc(), ArchiveFilePublicShare.id.desc())
         .first()
     )
+
+
+def active_archive_public_share_map(db: Session, file_ids: list[int]) -> dict[int, ArchiveFilePublicShare]:
+    clean_ids = [int(file_id) for file_id in file_ids if int(file_id or 0) > 0]
+    if not clean_ids:
+        return {}
+    now = datetime.utcnow()
+    rows = (
+        db.query(ArchiveFilePublicShare)
+        .filter(
+            ArchiveFilePublicShare.file_id.in_(clean_ids),
+            ArchiveFilePublicShare.provider == "nextcloud",
+            ArchiveFilePublicShare.revoked_at.is_(None),
+            or_(ArchiveFilePublicShare.expires_at.is_(None), ArchiveFilePublicShare.expires_at > now),
+        )
+        .order_by(
+            ArchiveFilePublicShare.file_id.asc(),
+            ArchiveFilePublicShare.created_at.desc(),
+            ArchiveFilePublicShare.id.desc(),
+        )
+        .all()
+    )
+    result: dict[int, ArchiveFilePublicShare] = {}
+    for row in rows:
+        result.setdefault(int(row.file_id or 0), row)
+    return result
 
 
 def serialize_archive_public_share(
@@ -1097,12 +1166,12 @@ def get_document_detail(db: Session, document_id: int, user: Any) -> dict[str, A
             joinedload(MdrDocument.preparer_organization),
             joinedload(MdrDocument.updated_by),
             joinedload(MdrDocument.deleted_by),
-            joinedload(MdrDocument.revisions).joinedload(DocumentRevision.archive_files),
-            joinedload(MdrDocument.comments).joinedload(DocumentComment.revision),
-            joinedload(MdrDocument.activities),
-            joinedload(MdrDocument.outgoing_relations).joinedload(DocumentRelation.target_document),
-            joinedload(MdrDocument.incoming_relations).joinedload(DocumentRelation.source_document),
-            joinedload(MdrDocument.tag_assignments).joinedload(DocumentTagAssignment.tag),
+            selectinload(MdrDocument.revisions).selectinload(DocumentRevision.archive_files),
+            selectinload(MdrDocument.comments).selectinload(DocumentComment.revision),
+            selectinload(MdrDocument.activities),
+            selectinload(MdrDocument.outgoing_relations).selectinload(DocumentRelation.target_document),
+            selectinload(MdrDocument.incoming_relations).selectinload(DocumentRelation.source_document),
+            selectinload(MdrDocument.tag_assignments).selectinload(DocumentTagAssignment.tag),
         )
         .filter(MdrDocument.id == int(document_id))
         .first()
@@ -1132,6 +1201,15 @@ def get_document_detail(db: Session, document_id: int, user: Any) -> dict[str, A
         ),
         reverse=True,
     )
+    active_share_map = active_archive_public_share_map(
+        db,
+        [
+            int(row.id or 0)
+            for revision in revisions
+            for row in (revision.archive_files or [])
+            if row.deleted_at is None and int(row.id or 0) > 0
+        ],
+    )
     revision_payload = []
     for revision in revisions:
         files = [
@@ -1157,9 +1235,7 @@ def get_document_detail(db: Session, document_id: int, user: Any) -> dict[str, A
                         "is_primary": bool(row.is_primary),
                         "uploaded_at": row.uploaded_at.isoformat() if row.uploaded_at else None,
                         **public_share_support_payload(row),
-                        "public_share": serialize_archive_public_share(
-                            _active_archive_public_share(db, int(row.id or 0))
-                        ),
+                        "public_share": serialize_archive_public_share(active_share_map.get(int(row.id or 0))),
                     }
                     for row in files
                 ],
@@ -1629,6 +1705,7 @@ def replace_archive_file(
             commit=False,
             actor=user,
             log_revision=False,
+            allow_existing_output_file=True,
         )
         now = datetime.utcnow()
         old_file.deleted_at = now
@@ -2594,6 +2671,7 @@ def save_upload_file(
     touch_revision: bool = True,
     update_revision_pointer: bool = True,
     file_name_suffix: str | None = None,
+    allow_existing_output_file: bool = False,
 ) -> ArchiveFile:
     del is_admin
     storage = StorageManager(db)
@@ -2621,6 +2699,15 @@ def save_upload_file(
         db.flush()
 
     normalized_kind = _normalize_archive_file_kind(file_kind)
+    if normalized_kind == "pdf":
+        _ensure_revision_accepts_output_file(
+            db,
+            rev,
+            allow_existing_output_file=allow_existing_output_file,
+        )
+        if is_primary:
+            _demote_revision_primary_natives(db, int(rev.id or 0))
+
     resolved_name_suffix = file_name_suffix
     if normalized_kind == "native" and not resolved_name_suffix:
         resolved_name_suffix = _next_archive_file_name_suffix(db, int(rev.id or 0), normalized_kind)

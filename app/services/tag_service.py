@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -36,7 +37,11 @@ def normalize_tag_color(color: str | None) -> str | None:
     value = str(color or "").strip()
     if not value:
         return None
-    return value
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return value.lower()
+    if re.fullmatch(r"[0-9a-fA-F]{6}", value):
+        return f"#{value.lower()}"
+    raise HTTPException(status_code=400, detail="Tag color must be a valid hex color")
 
 
 def list_tags(db: Session, *, scope: str | None = TAG_SCOPE_DOCUMENT) -> list[DocumentTag]:

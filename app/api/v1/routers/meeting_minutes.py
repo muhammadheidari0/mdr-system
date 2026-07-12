@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from html import escape as html_escape
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -39,6 +41,10 @@ from app.services.nextcloud_adapter import NextcloudAdapter
 from app.services.storage import StorageManager
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
+from app.services.meeting_minutes_query_service import (
+    dashboard_payload as meeting_minutes_dashboard_payload,
+    list_payload as meeting_minutes_list_payload,
+)
 
 
 router = APIRouter(prefix="/meeting-minutes", tags=["Meeting Minutes"])
@@ -475,6 +481,21 @@ def _serialize_attachment(row: MeetingMinuteAttachment) -> dict[str, Any]:
         "uploaded_by_name": getattr(getattr(row, "uploaded_by", None), "full_name", None),
         "uploaded_at": _to_iso(row.uploaded_at),
     }
+
+
+def _content_disposition_header(disposition: str, filename: str) -> str:
+    clean_disposition = "inline" if _norm(disposition).lower() == "inline" else "attachment"
+    clean_filename = safe_name(filename) or "file"
+    ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii")
+    ascii_fallback = re.sub(r'[\r\n"\\;]+', "_", ascii_fallback).strip(" ._")
+    suffix = Path(clean_filename).suffix
+    ascii_suffix = suffix if suffix and suffix.isascii() else ""
+    if not ascii_fallback or ascii_fallback.startswith(".") or ascii_fallback == ascii_suffix.lstrip("."):
+        ascii_fallback = f"file{ascii_suffix}"
+    encoded_filename = quote(clean_filename, safe="")
+    if encoded_filename == ascii_fallback:
+        return f'{clean_disposition}; filename="{ascii_fallback}"'
+    return f'{clean_disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_filename}'
 
 
 def _latest_document_revision(db: Session, document_id: int) -> DocumentRevision | None:
@@ -1019,7 +1040,7 @@ def _download_webdav_attachment(db: Session, row: MeetingMinuteAttachment) -> St
     return StreamingResponse(
         adapter.download_file_stream(remote_path),
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": _content_disposition_header("attachment", filename)},
     )
 
 
@@ -1212,9 +1233,7 @@ def get_meeting_minutes_dashboard(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("meeting_minutes:read")),
 ):
-    query = _base_minute_query(db)
-    query = apply_scope_query_filters(query, db, user, project_column=MeetingMinute.project_code)
-    return {"ok": True, "stats": _summary_for_query(db, query)}
+    return meeting_minutes_dashboard_payload(db, user)
 
 
 @router.get("/list")
@@ -1238,11 +1257,11 @@ def list_meeting_minutes(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("meeting_minutes:read")),
 ):
-    query = _base_minute_query(db)
-    query = apply_scope_query_filters(query, db, user, project_column=MeetingMinute.project_code)
-    query = _apply_minute_filters(
-        query,
+    return meeting_minutes_list_payload(
         db,
+        user,
+        skip=skip,
+        limit=limit,
         search=search,
         project_code=project_code,
         meeting_type=meeting_type,
@@ -1255,52 +1274,9 @@ def list_meeting_minutes(
         relation_search=relation_search,
         date_from=date_from,
         date_to=date_to,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
-    summary = _summary_for_query(db, query)
-    total = int(summary["total"])
-    sort_map = {
-        "meeting_no": MeetingMinute.meeting_no,
-        "title": MeetingMinute.title,
-        "project_code": MeetingMinute.project_code,
-        "meeting_type": MeetingMinute.meeting_type,
-        "meeting_date": MeetingMinute.meeting_date,
-        "status": MeetingMinute.status,
-        "created_at": MeetingMinute.created_at,
-        "updated_at": MeetingMinute.updated_at,
-    }
-    sort_column = sort_map.get(_lower(sort_by), MeetingMinute.meeting_date)
-    order_expr = sort_column.asc() if _lower(sort_dir) == "asc" else sort_column.desc()
-    rows = (
-        query.options(
-            selectinload(MeetingMinute.project),
-            selectinload(MeetingMinute.created_by),
-            selectinload(MeetingMinute.resolutions),
-            selectinload(MeetingMinute.attachments),
-        )
-        .order_by(order_expr, MeetingMinute.id.desc())
-        .offset(skip)
-        .limit(limit)
-        .all()
-    )
-    minute_ids = [int(row.id) for row in rows]
-    res_counts, open_counts, overdue_counts, attachment_counts = _counts_for_minutes(db, minute_ids)
-    return {
-        "ok": True,
-        "total": total,
-        "skip": skip,
-        "limit": limit,
-        "summary": summary,
-        "data": [
-            _serialize_minute(
-                row,
-                resolution_counts=res_counts,
-                open_resolution_counts=open_counts,
-                overdue_resolution_counts=overdue_counts,
-                attachment_counts=attachment_counts,
-            )
-            for row in rows
-        ],
-    }
 
 
 @router.get("/next-number")
@@ -1866,7 +1842,12 @@ def download_meeting_attachment(
     file_path = Path(row.stored_path)
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Attachment file not found")
-    return FileResponse(path=str(file_path), filename=row.file_name, media_type=row.mime_type)
+    filename = safe_name(row.file_name or file_path.name) or file_path.name
+    return FileResponse(
+        path=str(file_path),
+        media_type=row.mime_type,
+        headers={"Content-Disposition": _content_disposition_header("attachment", filename)},
+    )
 
 
 @router.delete("/attachments/{attachment_id}")

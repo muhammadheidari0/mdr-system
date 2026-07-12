@@ -369,6 +369,276 @@ def test_recipient_can_answer_rfi_through_response_action() -> None:
     assert data.get("rfi", {}).get("answer_text") == response_text
 
 
+def test_response_attachment_upload_is_limited_to_recipient() -> None:
+    headers = _admin_headers()
+    project_code, discipline_code, _org_id = _ensure_scoped_context(headers)
+    contractor, consultant = _scoped_party_users(headers, project_code, discipline_code)
+
+    payload = {
+        "item_type": "RFI",
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": contractor["organization_id"],
+        "recipient_org_id": consultant["organization_id"],
+        "title": f"RFI response attachment guard {uuid4().hex[:6]}",
+        "status_code": "DRAFT",
+        "priority": "NORMAL",
+        "response_due_date": (datetime.utcnow() + timedelta(days=4)).strftime("%Y-%m-%dT00:00:00"),
+        "rfi": {
+            "question_text": "Please clarify the attachment ownership rule for response files.",
+        },
+    }
+    create_res = client.post("/api/v1/comm-items/create", json=payload, headers=contractor["headers"])
+    assert create_res.status_code == 200, create_res.text
+    item_id = int(create_res.json().get("data", {}).get("id") or 0)
+    assert item_id > 0
+
+    requester_reference_upload = client.post(
+        f"/api/v1/comm-items/{item_id}/attachments",
+        data={
+            "file_kind": "attachment",
+            "scope_code": "REFERENCE",
+            "slot_code": "RFI_REFERENCE",
+            "note": "question reference",
+        },
+        files={"file": ("reference.txt", b"request reference", "text/plain")},
+        headers=contractor["headers"],
+    )
+    assert requester_reference_upload.status_code == 200, requester_reference_upload.text
+
+    submit_res = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "SUBMITTED"},
+        headers=contractor["headers"],
+    )
+    assert submit_res.status_code == 200, submit_res.text
+
+    requester_late_reference_upload = client.post(
+        f"/api/v1/comm-items/{item_id}/attachments",
+        data={
+            "file_kind": "attachment",
+            "scope_code": "REFERENCE",
+            "slot_code": "RFI_REFERENCE",
+            "note": "late question reference",
+        },
+        files={"file": ("reference.txt", b"late request reference", "text/plain")},
+        headers=contractor["headers"],
+    )
+    assert requester_late_reference_upload.status_code == 403, requester_late_reference_upload.text
+
+    requester_response_upload = client.post(
+        f"/api/v1/comm-items/{item_id}/attachments",
+        data={
+            "file_kind": "attachment",
+            "scope_code": "RESPONSE",
+            "slot_code": "RFI_RESPONSE",
+            "note": "requester response attempt",
+        },
+        files={"file": ("response.txt", b"requester response", "text/plain")},
+        headers=contractor["headers"],
+    )
+    assert requester_response_upload.status_code == 403, requester_response_upload.text
+    assert "active turn" in requester_response_upload.text
+
+    recipient_response_upload = client.post(
+        f"/api/v1/comm-items/{item_id}/attachments",
+        data={
+            "file_kind": "attachment",
+            "scope_code": "RESPONSE",
+            "slot_code": "RFI_RESPONSE",
+            "note": "consultant response file",
+        },
+        files={"file": ("response.txt", b"consultant response", "text/plain")},
+        headers=consultant["headers"],
+    )
+    assert recipient_response_upload.status_code == 200, recipient_response_upload.text
+    response_body = recipient_response_upload.json().get("data", {})
+    assert response_body.get("scope_code") == "RESPONSE"
+    assert response_body.get("slot_code") == "RFI_RESPONSE"
+
+
+def test_returned_rfi_turn_controls_requester_and_responder_edits() -> None:
+    headers = _admin_headers()
+    project_code, discipline_code, _org_id = _ensure_scoped_context(headers)
+    contractor, consultant = _scoped_party_users(headers, project_code, discipline_code)
+
+    payload = {
+        "item_type": "RFI",
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": contractor["organization_id"],
+        "recipient_org_id": consultant["organization_id"],
+        "title": f"RFI returned turn {uuid4().hex[:6]}",
+        "status_code": "DRAFT",
+        "priority": "NORMAL",
+        "response_due_date": (datetime.utcnow() + timedelta(days=4)).strftime("%Y-%m-%dT00:00:00"),
+        "rfi": {
+            "question_text": "Please clarify the returned turn ownership for requester and responder edits.",
+        },
+    }
+    create_res = client.post("/api/v1/comm-items/create", json=payload, headers=contractor["headers"])
+    assert create_res.status_code == 200, create_res.text
+    item_id = int(create_res.json().get("data", {}).get("id") or 0)
+    assert item_id > 0
+
+    submit_res = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "SUBMITTED"},
+        headers=contractor["headers"],
+    )
+    assert submit_res.status_code == 200, submit_res.text
+
+    returned_to_requester = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "RETURNED", "note": "Clarify the question."},
+        headers=consultant["headers"],
+    )
+    assert returned_to_requester.status_code == 200, returned_to_requester.text
+    requester_context = returned_to_requester.json().get("data", {}).get("workflow_context", {})
+    assert requester_context.get("active_party") == "requester"
+    assert requester_context.get("request_form_editable") is False
+
+    requester_update = client.put(
+        f"/api/v1/comm-items/{item_id}",
+        json={"rfi": {"question_text": "Updated requester clarification after consultant return."}},
+        headers=contractor["headers"],
+    )
+    assert requester_update.status_code == 200, requester_update.text
+    requester_context = requester_update.json().get("data", {}).get("workflow_context", {})
+    assert requester_context.get("active_party") == "requester"
+    assert requester_context.get("request_form_editable") is True
+    assert requester_context.get("response_editable") is False
+
+    responder_too_early = client.post(
+        f"/api/v1/comm-items/{item_id}/respond",
+        json={"answer_text": "Responder cannot answer until requester resubmits."},
+        headers=consultant["headers"],
+    )
+    assert responder_too_early.status_code == 409, responder_too_early.text
+
+    resubmit_res = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "SUBMITTED"},
+        headers=contractor["headers"],
+    )
+    assert resubmit_res.status_code == 200, resubmit_res.text
+    responder_context = resubmit_res.json().get("data", {}).get("workflow_context", {})
+    assert responder_context.get("active_party") == "responder"
+
+    first_response = client.post(
+        f"/api/v1/comm-items/{item_id}/respond",
+        json={"answer_text": "Initial consultant answer that may need revision."},
+        headers=consultant["headers"],
+    )
+    assert first_response.status_code == 200, first_response.text
+
+    requester_update_after_response = client.put(
+        f"/api/v1/comm-items/{item_id}",
+        json={"rfi": {"question_text": "Requester must not edit the question after response."}},
+        headers=contractor["headers"],
+    )
+    assert requester_update_after_response.status_code == 409, requester_update_after_response.text
+
+    returned_to_responder = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "RETURNED", "note": "Please revise the answer."},
+        headers=contractor["headers"],
+    )
+    assert returned_to_responder.status_code == 200, returned_to_responder.text
+    response_context = returned_to_responder.json().get("data", {}).get("workflow_context", {})
+    assert response_context.get("active_party") == "responder"
+    assert response_context.get("response_editable") is False
+
+    requester_update_during_response_return = client.put(
+        f"/api/v1/comm-items/{item_id}",
+        json={"rfi": {"question_text": "Requester must not edit during responder return."}},
+        headers=contractor["headers"],
+    )
+    assert requester_update_during_response_return.status_code == 409, requester_update_during_response_return.text
+
+    revised_response = client.post(
+        f"/api/v1/comm-items/{item_id}/respond",
+        json={"answer_text": "Revised consultant answer after requester return."},
+        headers=consultant["headers"],
+    )
+    assert revised_response.status_code == 200, revised_response.text
+    revised_data = revised_response.json().get("data", {})
+    assert revised_data.get("status_code") == "RESPONDED"
+    assert revised_data.get("rfi", {}).get("answer_text") == "Revised consultant answer after requester return."
+
+
+def test_ncr_response_return_allows_responder_revision() -> None:
+    headers = _admin_headers()
+    project_code, discipline_code, _org_id = _ensure_scoped_context(headers)
+    contractor, consultant = _scoped_party_users(headers, project_code, discipline_code)
+
+    payload = {
+        "item_type": "NCR",
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": contractor["organization_id"],
+        "recipient_org_id": consultant["organization_id"],
+        "title": f"NCR response revision {uuid4().hex[:6]}",
+        "status_code": "DRAFT",
+        "priority": "NORMAL",
+        "ncr": {
+            "kind": "NCR",
+            "severity": "MINOR",
+            "nonconformance_text": "Installed work requires a formal NCR response revision path test.",
+            "containment_action": "Hold the affected work area.",
+        },
+    }
+    create_res = client.post("/api/v1/comm-items/create", json=payload, headers=contractor["headers"])
+    assert create_res.status_code == 200, create_res.text
+    item_id = int(create_res.json().get("data", {}).get("id") or 0)
+    assert item_id > 0
+
+    submit_res = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "SUBMITTED"},
+        headers=contractor["headers"],
+    )
+    assert submit_res.status_code == 200, submit_res.text
+
+    first_response = client.post(
+        f"/api/v1/comm-items/{item_id}/respond",
+        json={
+            "rectification_method": "Repair affected work with approved procedure.",
+            "root_cause": "Incorrect installation sequence.",
+            "corrective_action": "Rework and inspect the affected area.",
+            "preventive_action": "Brief the installation crew before restart.",
+        },
+        headers=consultant["headers"],
+    )
+    assert first_response.status_code == 200, first_response.text
+
+    returned_to_responder = client.post(
+        f"/api/v1/comm-items/{item_id}/transition",
+        json={"to_status_code": "RETURNED", "note": "Revise the corrective action detail."},
+        headers=contractor["headers"],
+    )
+    assert returned_to_responder.status_code == 200, returned_to_responder.text
+    contractor_context = returned_to_responder.json().get("data", {}).get("workflow_context", {})
+    assert contractor_context.get("active_party") == "responder"
+    assert contractor_context.get("response_editable") is False
+
+    revised_response = client.post(
+        f"/api/v1/comm-items/{item_id}/respond",
+        json={
+            "rectification_method": "Revised repair method with witness inspection.",
+            "root_cause": "Incorrect installation sequence and missing supervision hold point.",
+            "corrective_action": "Rework, inspect, and submit evidence package.",
+            "preventive_action": "Add supervisor hold point to future installations.",
+        },
+        headers=consultant["headers"],
+    )
+    assert revised_response.status_code == 200, revised_response.text
+    data = revised_response.json().get("data", {})
+    assert data.get("status_code") == "RESPONDED"
+    assert data.get("ncr", {}).get("rectification_method") == "Revised repair method with witness inspection."
+    assert data.get("ncr", {}).get("corrective_action") == "Rework, inspect, and submit evidence package."
+
+
 def test_submit_uses_routed_rfi_recipient_and_keeps_audience() -> None:
     headers = _admin_headers()
     project_code, discipline_code, _org_id = _ensure_scoped_context(headers)

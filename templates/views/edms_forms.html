@@ -47,6 +47,7 @@
                 <option value="NCR">NCR</option>
                 <option value="WORK_INSTRUCTION">دستورکار</option>
                 <option value="PERMIT_QC">Permit/QC</option>
+                <option value="MATERIAL_REQUEST">درخواست مصالح</option>
             </select>
             <select id="edmsFormsOwner" class="archive-filter-select">
                 <option value="all">همه مسئولیت‌ها</option>
@@ -54,6 +55,7 @@
                 <option value="consultant">دست مشاور / کنترل</option>
                 <option value="closed">بسته‌شده</option>
             </select>
+            <input id="edmsFormsOrganization" class="archive-filter-select" type="text" placeholder="سازمان">
             <input id="edmsFormsProject" class="archive-filter-select" type="text" placeholder="پروژه">
             <input id="edmsFormsDiscipline" class="archive-filter-select" type="text" placeholder="دیسیپلین">
             <input id="edmsFormsStatus" class="archive-filter-select" type="text" placeholder="وضعیت">
@@ -80,6 +82,8 @@
                         <th>وضعیت</th>
                         <th>مسئول فعلی</th>
                         <th>تاریخ</th>
+                        <th>تاریخ آخرین اقدام</th>
+                        <th>کاربر آخرین اقدام</th>
                         <th>سررسید</th>
                         <th>پیوست</th>
                         <th>اقدام</th>
@@ -87,7 +91,7 @@
                     </tr>
                 </thead>
                 <tbody id="edmsFormsTableBody">
-                    <tr><td colspan="12" class="archive-empty">در حال بارگذاری...</td></tr>
+                    <tr><td colspan="14" class="archive-empty">در حال بارگذاری...</td></tr>
                 </tbody>
             </table>
         </div>

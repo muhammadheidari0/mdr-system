@@ -28,8 +28,10 @@ from app.api.dependencies import (
 )
 from app.core.organizations import OrganizationType
 from app.db.models import (
+    Block,
     CommItem,
     Discipline,
+    Level,
     Organization,
     OrganizationContract,
     PermitQcPermit,
@@ -48,6 +50,7 @@ from app.db.models import (
     SiteLogEquipmentStatusCatalog,
     SiteLogIssueTypeCatalog,
     SiteLogIssueRow,
+    SiteLogLocationCatalog,
     SiteLogManpowerRow,
     SiteLogMaterialCatalog,
     SiteLogMaterialRow,
@@ -55,6 +58,7 @@ from app.db.models import (
     SiteLogSequence,
     SiteLogShiftCatalog,
     SiteLogStatusLog,
+    SiteLogUnitCatalog,
     SiteLogWeatherCatalog,
     SiteLogWorkSectionCatalog,
     SiteLogWorkflowStatus,
@@ -70,8 +74,15 @@ from app.services.power_bi_tokens import (
     is_power_bi_token_value,
     resolve_power_bi_report_access,
 )
+from app.services.site_log_list_payload import serialize_site_log_list_row, site_log_list_counts
+from app.services.site_log_legacy_reports import (
+    build_site_log_progress_report,
+    build_site_log_variance_report,
+    build_site_log_volume_report,
+)
 from app.services.site_log_report_payload import build_site_log_table_payload
 from app.services.site_log_report_table import (
+    normalize_site_log_report_csv_format,
     site_log_report_csv_bytes,
     site_log_report_csv_filename,
     site_log_report_csv_headers,
@@ -344,13 +355,15 @@ def _load_log_or_404(db: Session, log_id: int) -> SiteLog:
             joinedload(SiteLog.created_by),
             joinedload(SiteLog.submitted_by),
             joinedload(SiteLog.verified_by),
-            joinedload(SiteLog.manpower_rows),
-            joinedload(SiteLog.equipment_rows),
-            joinedload(SiteLog.activity_rows),
-            joinedload(SiteLog.material_rows),
-            joinedload(SiteLog.issue_rows).joinedload(SiteLogIssueRow.reviewed_by_user),
-            joinedload(SiteLog.attachment_rows).joinedload(SiteLogAttachmentRow.linked_attachment),
-            joinedload(SiteLog.attachments).joinedload(SiteLogAttachment.uploaded_by),
+            selectinload(SiteLog.manpower_rows),
+            selectinload(SiteLog.equipment_rows),
+            selectinload(SiteLog.activity_rows),
+            selectinload(SiteLog.material_rows),
+            selectinload(SiteLog.issue_rows).selectinload(SiteLogIssueRow.reviewed_by_user),
+            selectinload(SiteLog.attachment_rows).selectinload(SiteLogAttachmentRow.linked_attachment),
+            selectinload(SiteLog.attachments).selectinload(SiteLogAttachment.uploaded_by),
+            selectinload(SiteLog.status_logs).selectinload(SiteLogStatusLog.changed_by),
+            selectinload(SiteLog.comments).selectinload(SiteLogComment.created_by),
         )
         .filter(SiteLog.id == log_id)
         .first()
@@ -433,12 +446,30 @@ def _choice_label_map(db: Session, model: Any) -> dict[str, str]:
     return {_upper(getattr(row, "code", None)): _norm(getattr(row, "label", None)) for row in rows if _upper(getattr(row, "code", None))}
 
 
-def _site_log_choice_labels(db: Session) -> dict[str, dict[str, str]]:
+def _site_log_material_metadata(db: Session) -> dict[str, dict[str, str | None]]:
+    if not _material_catalog_has_excel_columns(db):
+        return {}
+    rows = _material_catalog_query(db).all()
     return {
+        _upper(row.code): {
+            "category": _norm(getattr(row, "category", None)) or None,
+            "main_group": _norm(getattr(row, "main_group", None)) or None,
+            "technical_specs": _norm(getattr(row, "subgroup", None)) or None,
+        }
+        for row in rows
+        if _upper(row.code)
+    }
+
+
+def _site_log_choice_labels(db: Session, *, include_material_meta: bool = False) -> dict[str, dict[str, Any]]:
+    labels: dict[str, dict[str, Any]] = {
         "shift": _choice_label_map(db, SiteLogShiftCatalog),
         "weather": _choice_label_map(db, SiteLogWeatherCatalog),
         "issue_type": _choice_label_map(db, SiteLogIssueTypeCatalog),
     }
+    if include_material_meta:
+        labels["material_meta"] = _site_log_material_metadata(db)
+    return labels
 
 
 def _choice_label(labels: dict[str, dict[str, str]] | None, catalog_type: str, code: Any) -> str | None:
@@ -649,9 +680,98 @@ def _has_verified_payload(
         (row.get("verified_count") is not None or row.get("verified_status") or row.get("verified_hours") is not None)
         for row in equipment
     ) or any(
-        (row.get("verified_progress_pct") is not None) for row in activity
+        (
+            row.get("verified_progress_pct") is not None
+            or _norm(row.get("supervisor_pms_step_code"))
+            or _norm(row.get("supervisor_pms_step_title"))
+            or row.get("supervisor_pms_step_weight_pct") is not None
+        )
+        for row in activity
     ) or any(
         (row.get("review_status") or row.get("review_note")) for row in (issue or [])
+    )
+
+
+def _verified_payload_value_is_present(field_name: str, value: Any) -> bool:
+    if field_name in {"verified_status", "review_status", "review_note", "supervisor_pms_step_code", "supervisor_pms_step_title"}:
+        return bool(_norm(value))
+    return value is not None
+
+
+def _verified_payload_value_matches(field_name: str, payload_value: Any, current_value: Any) -> bool:
+    if field_name in {"verified_status", "review_status", "supervisor_pms_step_code"}:
+        return _upper(payload_value) == _upper(current_value)
+    if field_name in {"review_note", "supervisor_pms_step_title"}:
+        return _norm(payload_value) == _norm(current_value)
+    left = _to_float(payload_value)
+    right = _to_float(current_value)
+    if left is None or right is None:
+        return left is None and right is None
+    return abs(left - right) < 0.000001
+
+
+def _matching_existing_row(existing_rows: list[Any], payload: dict[str, Any]) -> Any | None:
+    payload_id = _to_int(payload.get("id"))
+    if payload_id:
+        for row in existing_rows:
+            if int(getattr(row, "id", 0) or 0) == payload_id:
+                return row
+    sort_order = _to_int(payload.get("sort_order"))
+    if sort_order is not None:
+        for row in existing_rows:
+            if int(getattr(row, "sort_order", 0) or 0) == sort_order:
+                return row
+    return None
+
+
+def _has_changed_verified_payload(
+    existing_rows: list[Any],
+    payload_rows: list[dict[str, Any]],
+    field_names: tuple[str, ...],
+) -> bool:
+    current_rows = list(existing_rows or [])
+    for payload in payload_rows or []:
+        present_fields = [
+            field_name
+            for field_name in field_names
+            if _verified_payload_value_is_present(field_name, payload.get(field_name))
+        ]
+        if not present_fields:
+            continue
+        target = _matching_existing_row(current_rows, payload)
+        if target is None:
+            return True
+        for field_name in present_fields:
+            if not _verified_payload_value_matches(field_name, payload.get(field_name), getattr(target, field_name, None)):
+                return True
+    return False
+
+
+def _has_forbidden_contractor_verified_payload(
+    row: SiteLog,
+    manpower: list[dict[str, Any]],
+    equipment: list[dict[str, Any]],
+    activity: list[dict[str, Any]],
+    issue: list[dict[str, Any]] | None = None,
+) -> bool:
+    return (
+        _has_changed_verified_payload(list(row.manpower_rows or []), manpower, ("verified_count", "verified_hours"))
+        or _has_changed_verified_payload(
+            list(row.equipment_rows or []),
+            equipment,
+            ("verified_count", "verified_status", "verified_hours"),
+        )
+        or _has_changed_verified_payload(
+            list(row.activity_rows or []),
+            activity,
+            (
+                "verified_progress_pct",
+                "supervisor_pms_step_code",
+                "supervisor_pms_step_title",
+                "supervisor_pms_step_weight_pct",
+            ),
+        )
+        or _has_changed_verified_payload(list(row.issue_rows or []), issue or [], ("review_status", "review_note"))
     )
 
 
@@ -672,6 +792,78 @@ def _has_verified_values(row: SiteLog) -> bool:
     ) or any((x.verified_progress_pct is not None) for x in row.activity_rows) or any(
         (_norm(getattr(x, "review_status", None)) or _norm(getattr(x, "review_note", None))) for x in row.issue_rows
     )
+
+
+def _latest_consultant_review_note(row: SiteLog) -> str | None:
+    status = _upper(row.status_code)
+    if status == "VERIFIED":
+        target_statuses = {"VERIFIED"}
+    elif status == "RETURNED":
+        target_statuses = {"RETURNED"}
+    else:
+        return None
+    for item in sorted(row.status_logs or [], key=lambda value: (value.changed_at or datetime.min, value.id or 0), reverse=True):
+        if _upper(item.to_status) in target_statuses and _norm(item.note):
+            return _norm(item.note)
+    return None
+
+
+def _review_draft_comments(row: SiteLog) -> list[SiteLogComment]:
+    return [item for item in (row.comments or []) if _upper(item.comment_type) == "REVIEW_DRAFT"]
+
+
+def _latest_review_draft_comment(row: SiteLog) -> SiteLogComment | None:
+    drafts = _review_draft_comments(row)
+    if not drafts:
+        return None
+    return sorted(drafts, key=lambda value: (value.created_at or datetime.min, value.id or 0), reverse=True)[0]
+
+
+def _latest_review_draft_note(row: SiteLog) -> str | None:
+    draft = _latest_review_draft_comment(row)
+    if not draft:
+        return None
+    return _norm(draft.comment_text) or None
+
+
+def _clear_extra_review_drafts(db: Session, row: SiteLog, keep: SiteLogComment | None = None) -> None:
+    keep_id = int(getattr(keep, "id", 0) or 0)
+    for item in _review_draft_comments(row):
+        if keep_id and int(item.id or 0) == keep_id:
+            continue
+        db.delete(item)
+
+
+def _save_review_draft_note(db: Session, row: SiteLog, note: str | None, user_id: int | None) -> None:
+    text = _norm(note)
+    draft = _latest_review_draft_comment(row)
+    if not text:
+        _clear_extra_review_drafts(db, row)
+        return
+    if draft:
+        draft.comment_text = text
+        draft.created_by_id = user_id
+        draft.created_at = datetime.utcnow()
+        _clear_extra_review_drafts(db, row, keep=draft)
+    else:
+        db.add(SiteLogComment(site_log_id=row.id, comment_text=text, comment_type="review_draft", created_by_id=user_id, created_at=datetime.utcnow()))
+
+
+def _finalize_review_note_comment(db: Session, row: SiteLog, note: str | None, comment_type: str, user_id: int | None) -> str | None:
+    text = _norm(note) or _latest_review_draft_note(row)
+    draft = _latest_review_draft_comment(row)
+    if text:
+        if draft:
+            draft.comment_text = text
+            draft.comment_type = comment_type
+            draft.created_by_id = user_id
+            draft.created_at = datetime.utcnow()
+            _clear_extra_review_drafts(db, row, keep=draft)
+        else:
+            db.add(SiteLogComment(site_log_id=row.id, comment_text=text, comment_type=comment_type, created_by_id=user_id, created_at=datetime.utcnow()))
+    else:
+        _clear_extra_review_drafts(db, row)
+    return text or None
 
 
 def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
@@ -703,6 +895,8 @@ def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[st
         "summary": row.summary,
         "current_work_summary": row.current_work_summary,
         "next_plan_summary": row.next_plan_summary,
+        "consultant_review_note": _latest_consultant_review_note(row),
+        "consultant_review_draft_note": _latest_review_draft_note(row),
         "status_code": row.status_code,
         "created_by_id": row.created_by_id,
         "created_by_name": row.created_by.full_name if row.created_by else None,
@@ -736,6 +930,7 @@ def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[st
                 "role_code": x.role_code,
                 "role_label": x.role_label,
                 "work_section_label": x.work_section_label,
+                "work_block": getattr(x, "work_block", None),
                 "work_location": x.work_location,
                 "work_floor": x.work_floor,
                 "claimed_count": x.claimed_count,
@@ -753,6 +948,7 @@ def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[st
                 "id": x.id,
                 "equipment_code": x.equipment_code,
                 "equipment_label": x.equipment_label,
+                "work_block": getattr(x, "work_block", None),
                 "work_location": x.work_location,
                 "work_floor": x.work_floor,
                 "claimed_count": x.claimed_count,
@@ -776,6 +972,7 @@ def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[st
                 "external_ref": x.external_ref,
                 "claimed_progress_pct": x.claimed_progress_pct,
                 "verified_progress_pct": x.verified_progress_pct,
+                "block": getattr(x, "block", None),
                 "location": x.location,
                 "floor": x.floor,
                 "unit": x.unit,
@@ -787,6 +984,9 @@ def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[st
                 "pms_step_code": x.pms_step_code,
                 "pms_step_title": x.pms_step_title,
                 "pms_step_weight_pct": x.pms_step_weight_pct,
+                "supervisor_pms_step_code": getattr(x, "supervisor_pms_step_code", None),
+                "supervisor_pms_step_title": getattr(x, "supervisor_pms_step_title", None),
+                "supervisor_pms_step_weight_pct": getattr(x, "supervisor_pms_step_weight_pct", None),
                 "today_quantity": x.today_quantity,
                 "cumulative_quantity": x.cumulative_quantity,
                 "supervisor_today_quantity": getattr(x, "supervisor_today_quantity", None),
@@ -812,6 +1012,7 @@ def _serialize(row: SiteLog, include_rows: bool = False, catalog_labels: dict[st
                 "id": x.id,
                 "material_code": x.material_code,
                 "title": x.title,
+                "consumption_block": getattr(x, "consumption_block", None),
                 "consumption_location": x.consumption_location,
                 "consumption_floor": x.consumption_floor,
                 "unit": x.unit,
@@ -893,6 +1094,23 @@ def _site_log_pdf_date(value: Any) -> str:
         return text.split("T", 1)[0] or text
 
 
+SITE_LOG_CONSULTANT_REVIEW_PDF_STATUS = "رویت و ثبت توسط مشاور"
+SITE_LOG_APPROVAL_SCOPE_NOTE = (
+    "توضیح دامنه تأیید: مقادیر فعالیت‌های اجرایی، مصالح مصرفی، مقادیر تجمیعی، نفرات و تجهیزات "
+    "بر اساس اعلام پیمانکار و مستندات پیوست همان روز ثبت شده است. رؤیت یا امضای مشاور/ناظر در این گزارش "
+    "صرفاً به منزله ثبت و بررسی اولیه گزارش روزانه است و تأیید نهایی مقدار کار، مصرف واقعی مصالح، کیفیت اجرا، "
+    "مالکیت یا تحویل قطعی مصالح یا قابلیت پرداخت در صورت‌وضعیت نیست؛ رسیدگی نهایی حسب مورد در متره، صورت‌جلسه، "
+    "کنترل کیفیت، اسناد انبار، بالانس مصالح، صورت‌وضعیت و مفاد قرارداد انجام می‌شود."
+)
+
+
+def _site_log_pdf_status_label(value: Any) -> str:
+    status = _norm(value).strip().upper()
+    if status == "VERIFIED":
+        return SITE_LOG_CONSULTANT_REVIEW_PDF_STATUS
+    return _site_log_pdf_text(value)
+
+
 def _site_log_pdf_number(value: Any, digits: int = 0) -> str:
     if value is None or value == "":
         return "-"
@@ -962,9 +1180,20 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
         parent=cell_style,
         textColor=colors.HexColor("#475569"),
     )
+    note_style = ParagraphStyle(
+        "SiteLogApprovalScopeNote",
+        parent=cell_style,
+        fontSize=7,
+        leading=10,
+        alignment=TA_RIGHT,
+        textColor=colors.HexColor("#1e3a8a"),
+    )
 
     def cell(value: Any, *, label: bool = False):
         return Paragraph(html_escape(_site_log_pdf_text(value)), label_style if label else cell_style)
+
+    def note_cell(value: Any):
+        return Paragraph(html_escape(_site_log_pdf_text(value)), note_style)
 
     def table_style(header: bool = False) -> TableStyle:
         commands: list[tuple[Any, ...]] = [
@@ -995,7 +1224,7 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
     ]
 
     header_rows = [
-        [cell("Log No", label=True), cell(payload.get("log_no")), cell("Status", label=True), cell(payload.get("status_code"))],
+        [cell("Log No", label=True), cell(payload.get("log_no")), cell("Status", label=True), cell(_site_log_pdf_status_label(payload.get("status_code")))],
         [cell("Project", label=True), cell(payload.get("project_code")), cell("Date", label=True), cell(_site_log_pdf_date(payload.get("log_date")))],
         [cell("Organization", label=True), cell(payload.get("organization_name")), cell("Log Type", label=True), cell(payload.get("log_type"))],
         [cell("Contract No", label=True), cell(payload.get("contract_number")), cell("Contract Subject", label=True), cell(payload.get("contract_subject"))],
@@ -1008,7 +1237,7 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
     elements.append(Paragraph("Management Summary", heading_style))
     summary_rows = [
         [cell("Current Work", label=True), cell(payload.get("current_work_summary") or payload.get("summary"))],
-        [cell("Next Plan", label=True), cell(payload.get("next_plan_summary"))],
+        [cell("Consultant Note", label=True), cell(payload.get("consultant_review_note"))],
         [cell("QC Summary", label=True), cell(payload.get("qc_summary_note"))],
     ]
     summary_table = Table(summary_rows, colWidths=[3.2 * cm, 14.4 * cm])
@@ -1045,11 +1274,12 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
     add_section(
         "Manpower",
         list(payload.get("manpower_rows") or []),
-        ["#", "Role", "Work Section", "Location", "Floor", "Claimed Count", "Claimed Hours", "Verified Count", "Verified Hours", "Note"],
+        ["#", "Role", "Work Section", "Block", "Location", "Floor", "Claimed Count", "Claimed Hours", "Verified Count", "Verified Hours", "Note"],
         lambda row, index: [
             index,
             row.get("role_label") or row.get("role_code"),
             row.get("work_section_label"),
+            row.get("work_block"),
             row.get("work_location"),
             row.get("work_floor"),
             _site_log_pdf_number(row.get("claimed_count")),
@@ -1058,16 +1288,17 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
             _site_log_pdf_number(row.get("verified_hours"), 1),
             row.get("note"),
         ],
-        [0.8, 2.4, 2.2, 2.0, 1.3, 1.5, 1.5, 1.5, 1.5, 3.0],
+        [0.8, 2.2, 2.0, 1.5, 1.8, 1.2, 1.4, 1.4, 1.4, 1.4, 2.7],
     )
 
     add_section(
         "Equipment",
         list(payload.get("equipment_rows") or []),
-        ["#", "Equipment", "Work Location", "Floor", "Claimed Count", "Claimed Status", "Claimed Hours", "Verified Count", "Verified Status", "Verified Hours"],
+        ["#", "Equipment", "Block", "Work Location", "Floor", "Claimed Count", "Claimed Status", "Claimed Hours", "Verified Count", "Verified Status", "Verified Hours"],
         lambda row, index: [
             index,
             row.get("equipment_label") or row.get("equipment_code"),
+            row.get("work_block"),
             row.get("work_location"),
             row.get("work_floor"),
             _site_log_pdf_number(row.get("claimed_count")),
@@ -1077,44 +1308,44 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
             row.get("verified_status"),
             _site_log_pdf_number(row.get("verified_hours"), 1),
         ],
-        [0.8, 2.9, 2.0, 1.2, 1.5, 1.6, 1.5, 1.5, 1.6, 1.5],
+        [0.8, 2.6, 1.5, 1.8, 1.2, 1.4, 1.5, 1.4, 1.4, 1.5, 1.4],
     )
 
     add_section(
         "Activities",
         list(payload.get("activity_rows") or []),
-        ["#", "Code", "Title", "Location", "Floor", "Unit", "Today", "Cumulative", "Status"],
+        ["#", "Block", "Floor", "Code", "Title", "Unit", "Today", "Cumulative", "Status"],
         lambda row, index: [
             index,
+            row.get("block"),
+            row.get("floor"),
             row.get("activity_code"),
             row.get("activity_title"),
-            row.get("location"),
-            row.get("floor"),
             row.get("unit"),
             _site_log_pdf_number(row.get("today_quantity"), 2),
             _site_log_pdf_number(row.get("cumulative_quantity"), 2),
             row.get("activity_status"),
         ],
-        [0.8, 1.8, 4.6, 1.8, 1.2, 1.2, 1.5, 1.6, 2.0],
+        [0.8, 1.4, 1.1, 1.6, 4.0, 1.1, 1.4, 1.5, 1.8],
     )
 
     add_section(
         "Materials",
         list(payload.get("material_rows") or []),
-        ["#", "Code", "Title", "Consumption Location", "Floor", "Unit", "Incoming", "Consumed", "Cumulative", "Note"],
+        ["#", "Code", "Title", "Block", "Consumption Location", "Floor", "Unit", "Consumed", "Cumulative", "Note"],
         lambda row, index: [
             index,
             row.get("material_code"),
             row.get("title"),
+            row.get("consumption_block"),
             row.get("consumption_location"),
             row.get("consumption_floor"),
             row.get("unit"),
-            _site_log_pdf_number(row.get("incoming_quantity"), 2),
             _site_log_pdf_number(row.get("consumed_quantity"), 2),
             _site_log_pdf_number(row.get("cumulative_quantity"), 2),
             row.get("note"),
         ],
-        [0.8, 1.5, 2.8, 2.0, 1.2, 1.1, 1.4, 1.4, 1.4, 2.8],
+        [0.8, 1.4, 2.8, 1.4, 2.0, 1.1, 1.1, 1.4, 1.4, 3.2],
     )
 
     add_section(
@@ -1149,11 +1380,32 @@ def _build_site_log_pdf(payload: dict[str, Any]) -> bytes:
         )
 
     elements.append(PageBreak())
+    approval_scope_table = Table([[note_cell(SITE_LOG_APPROVAL_SCOPE_NOTE)]], colWidths=[17.6 * cm])
+    approval_scope_table.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (-1, -1), font_name),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#eff6ff")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#bfdbfe")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    elements.append(Paragraph("Approval Scope", heading_style))
+    elements.append(approval_scope_table)
+    elements.append(Spacer(1, 0.15 * cm))
+
     footer_table = Table(
         [
             [cell("Created By", label=True), cell(payload.get("created_by_name")), cell("Created At", label=True), cell(_site_log_pdf_date(payload.get("created_at")))],
             [cell("Submitted By", label=True), cell(payload.get("submitted_by_name")), cell("Submitted At", label=True), cell(_site_log_pdf_date(payload.get("submitted_at")))],
-            [cell("Verified By", label=True), cell(payload.get("verified_by_name")), cell("Verified At", label=True), cell(_site_log_pdf_date(payload.get("verified_at")))],
+            [cell("Consultant Review By", label=True), cell(payload.get("verified_by_name")), cell("Review At", label=True), cell(_site_log_pdf_date(payload.get("verified_at")))],
         ],
         colWidths=[2.8 * cm, 6.0 * cm, 2.8 * cm, 6.0 * cm],
     )
@@ -1371,7 +1623,7 @@ def _resolve_contract_snapshot(
             int(contract.id),
             _norm(contract.contract_number) or None,
             _norm(contract.subject) or None,
-            _norm(block_name) or None,
+            _norm(contract_block) or _norm(block_name) or None,
         )
     return (
         None,
@@ -1408,6 +1660,7 @@ def _serialize_activity_catalog_item(row: SiteLogActivityCatalog) -> dict[str, A
         "work_package": row.work_package,
         "default_quantity": float(row.default_quantity) if row.default_quantity is not None else None,
         "default_location": row.default_location,
+        "direction_location": row.direction_location,
         "default_unit": row.default_unit,
         "sort_order": int(row.sort_order or 0),
         "is_active": bool(row.is_active),
@@ -1520,6 +1773,7 @@ class ManpowerIn(BaseModel):
     role_code: Optional[str] = Field(default=None, max_length=64)
     role_label: Optional[str] = Field(default=None, max_length=255)
     work_section_label: Optional[str] = Field(default=None, max_length=255)
+    work_block: Optional[str] = Field(default=None, max_length=255)
     work_location: Optional[str] = Field(default=None, max_length=255)
     work_floor: Optional[str] = Field(default=None, max_length=64)
     claimed_count: Optional[int] = Field(default=None, ge=0)
@@ -1534,6 +1788,7 @@ class EquipmentIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     equipment_code: Optional[str] = Field(default=None, max_length=64)
     equipment_label: Optional[str] = Field(default=None, max_length=255)
+    work_block: Optional[str] = Field(default=None, max_length=255)
     work_location: Optional[str] = Field(default=None, max_length=255)
     work_floor: Optional[str] = Field(default=None, max_length=64)
     claimed_count: Optional[int] = Field(default=None, ge=0)
@@ -1554,6 +1809,7 @@ class ActivityIn(BaseModel):
     external_ref: Optional[str] = Field(default=None, max_length=128)
     claimed_progress_pct: Optional[float] = Field(default=None, ge=0, le=100)
     verified_progress_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    block: Optional[str] = Field(default=None, max_length=255)
     location: Optional[str] = Field(default=None, max_length=255)
     floor: Optional[str] = Field(default=None, max_length=64)
     unit: Optional[str] = Field(default=None, max_length=64)
@@ -1565,6 +1821,9 @@ class ActivityIn(BaseModel):
     pms_step_code: Optional[str] = Field(default=None, max_length=64)
     pms_step_title: Optional[str] = Field(default=None, max_length=255)
     pms_step_weight_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    supervisor_pms_step_code: Optional[str] = Field(default=None, max_length=64)
+    supervisor_pms_step_title: Optional[str] = Field(default=None, max_length=255)
+    supervisor_pms_step_weight_pct: Optional[float] = Field(default=None, ge=0, le=100)
     today_quantity: Optional[float] = Field(default=None, ge=0)
     cumulative_quantity: Optional[float] = Field(default=None, ge=0)
     activity_status: Optional[str] = Field(default=None, max_length=64)
@@ -1577,6 +1836,7 @@ class MaterialIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     material_code: Optional[str] = Field(default=None, max_length=64)
     title: Optional[str] = Field(default=None, max_length=255)
+    consumption_block: Optional[str] = Field(default=None, max_length=255)
     consumption_location: Optional[str] = Field(default=None, max_length=255)
     consumption_floor: Optional[str] = Field(default=None, max_length=64)
     unit: Optional[str] = Field(default=None, max_length=64)
@@ -1668,7 +1928,7 @@ class SubmitIn(BaseModel):
 
 
 class ReturnIn(BaseModel):
-    note: str = Field(..., min_length=1)
+    note: Optional[str] = None
 
 
 class VerifyIn(BaseModel):
@@ -1692,6 +1952,7 @@ def _sanitize_manpower(rows: list[ManpowerIn] | None) -> list[dict[str, Any]]:
             "role_code": _upper(r.role_code) or None,
             "role_label": _norm(r.role_label) or None,
             "work_section_label": _norm(r.work_section_label) or None,
+            "work_block": _norm(r.work_block) or None,
             "work_location": _norm(r.work_location) or None,
             "work_floor": _norm(r.work_floor) or None,
             "claimed_count": _to_int(r.claimed_count),
@@ -1701,7 +1962,7 @@ def _sanitize_manpower(rows: list[ManpowerIn] | None) -> list[dict[str, Any]]:
             "note": _norm(r.note) or None,
             "sort_order": int(r.sort_order if r.sort_order is not None else i),
         }
-        if any([row["role_code"], row["role_label"], row["work_section_label"], row["work_location"], row["work_floor"], row["claimed_count"] is not None, row["claimed_hours"] is not None, row["verified_count"] is not None, row["verified_hours"] is not None, row["note"]]):
+        if any([row["role_code"], row["role_label"], row["work_section_label"], row["work_block"], row["work_location"], row["work_floor"], row["claimed_count"] is not None, row["claimed_hours"] is not None, row["verified_count"] is not None, row["verified_hours"] is not None, row["note"]]):
             out.append(row)
     return out
 
@@ -1713,6 +1974,7 @@ def _sanitize_equipment(rows: list[EquipmentIn] | None) -> list[dict[str, Any]]:
             "id": _to_int(r.id),
             "equipment_code": _upper(r.equipment_code) or None,
             "equipment_label": _norm(r.equipment_label) or None,
+            "work_block": _norm(r.work_block) or None,
             "work_location": _norm(r.work_location) or None,
             "work_floor": _norm(r.work_floor) or None,
             "claimed_count": _to_int(r.claimed_count),
@@ -1727,6 +1989,7 @@ def _sanitize_equipment(rows: list[EquipmentIn] | None) -> list[dict[str, Any]]:
         if any([
             row["equipment_code"],
             row["equipment_label"],
+            row["work_block"],
             row["work_location"],
             row["work_floor"],
             row["claimed_count"] is not None,
@@ -1752,6 +2015,7 @@ def _sanitize_activity(rows: list[ActivityIn] | None) -> list[dict[str, Any]]:
             "external_ref": _norm(r.external_ref) or None,
             "claimed_progress_pct": _to_float(r.claimed_progress_pct),
             "verified_progress_pct": _to_float(r.verified_progress_pct),
+            "block": _norm(r.block) or None,
             "location": _norm(r.location) or None,
             "floor": _norm(r.floor) or None,
             "unit": _norm(r.unit) or None,
@@ -1763,6 +2027,9 @@ def _sanitize_activity(rows: list[ActivityIn] | None) -> list[dict[str, Any]]:
             "pms_step_code": _upper(r.pms_step_code) or None,
             "pms_step_title": _norm(r.pms_step_title) or None,
             "pms_step_weight_pct": _to_float(r.pms_step_weight_pct),
+            "supervisor_pms_step_code": _upper(r.supervisor_pms_step_code) or None,
+            "supervisor_pms_step_title": _norm(r.supervisor_pms_step_title) or None,
+            "supervisor_pms_step_weight_pct": _to_float(r.supervisor_pms_step_weight_pct),
             "today_quantity": _to_float(r.today_quantity),
             "cumulative_quantity": _to_float(r.cumulative_quantity),
             "activity_status": _norm(r.activity_status) or None,
@@ -1777,12 +2044,14 @@ def _sanitize_activity(rows: list[ActivityIn] | None) -> list[dict[str, Any]]:
                 row["external_ref"],
                 row["claimed_progress_pct"] is not None,
                 row["verified_progress_pct"] is not None,
+                row["block"],
                 row["location"],
                 row["floor"],
                 row["unit"],
                 row["personnel_count"] is not None,
                 row["pms_mapping_id"],
                 row["pms_step_code"],
+                row["supervisor_pms_step_code"],
                 row["today_quantity"] is not None,
                 row["cumulative_quantity"] is not None,
                 row["activity_status"],
@@ -1794,9 +2063,238 @@ def _sanitize_activity(rows: list[ActivityIn] | None) -> list[dict[str, Any]]:
     return out
 
 
-def _apply_activity_pms_snapshots(db: Session, rows: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+def _validate_unique_activity_codes(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    seen: dict[str, int] = {}
+    for index, row in enumerate(rows or []):
+        code = _upper(row.get("activity_code"))
+        if not code:
+            continue
+        if code in seen:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"کد فعالیت اجرایی تکراری است: {code}. "
+                    "برای هر گزارش فقط یک ردیف از هر کد فعالیت مجاز است؛ مقدار همان ردیف قبلی را ویرایش کنید."
+                ),
+            )
+        seen[code] = index
+    return rows
+
+
+def _activity_catalog_id_from_ref(value: Any) -> int:
+    text = _norm(value)
+    prefix = "site_log_activity_catalog:"
+    if not text.startswith(prefix):
+        return 0
+    try:
+        return int(text[len(prefix):] or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _block_alias_sets(db: Session, project_code: str) -> list[set[str]]:
+    rows = (
+        db.query(Block)
+        .filter(Block.project_code == _upper(project_code), Block.is_active == True)
+        .all()
+    )
+    return [
+        {alias for alias in [_upper(row.code), _upper(row.name_e), _upper(row.name_p)] if alias}
+        for row in rows
+    ]
+
+
+def _activity_block_matches_catalog_location(row_block: Any, catalog_location: Any, block_aliases: list[set[str]]) -> bool:
+    selected = _upper(row_block)
+    catalog = _upper(catalog_location)
+    if not catalog:
+        return True
+    if not selected:
+        return False
+    if selected == catalog:
+        return True
+    return any(selected in aliases and catalog in aliases for aliases in block_aliases)
+
+
+def _validate_activity_scope(db: Session, project_code: str, rows: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
     if rows is None:
         return None
+    project_value = _upper(project_code)
+    codes = sorted({_upper(row.get("activity_code")) for row in rows if _upper(row.get("activity_code"))})
+    ref_ids = sorted({_activity_catalog_id_from_ref(row.get("external_ref")) for row in rows if _activity_catalog_id_from_ref(row.get("external_ref")) > 0})
+    catalog_query = db.query(SiteLogActivityCatalog).filter(
+        SiteLogActivityCatalog.project_code == project_value,
+        SiteLogActivityCatalog.is_active == True,
+    )
+    if codes or ref_ids:
+        catalog_query = catalog_query.filter(
+            or_(
+                SiteLogActivityCatalog.activity_code.in_(codes) if codes else False,
+                SiteLogActivityCatalog.id.in_(ref_ids) if ref_ids else False,
+            )
+        )
+    else:
+        catalog_query = catalog_query.filter(False)
+    catalog_rows = catalog_query.all()
+    by_code = {_upper(item.activity_code): item for item in catalog_rows if _upper(item.activity_code)}
+    by_id = {int(item.id or 0): item for item in catalog_rows if int(item.id or 0) > 0}
+    block_aliases = _block_alias_sets(db, project_value)
+    for index, row in enumerate(rows or []):
+        if not _norm(row.get("block")):
+            raise HTTPException(
+                status_code=400,
+                detail=f"فعالیت‌ها، ردیف {index + 1}: قبل از انتخاب کد فعالیت، بلوک را انتخاب کنید.",
+            )
+        if not _norm(row.get("floor")):
+            raise HTTPException(
+                status_code=400,
+                detail=f"فعالیت‌ها، ردیف {index + 1}: قبل از انتخاب کد فعالیت، طبقه را انتخاب کنید.",
+            )
+        catalog_id = _activity_catalog_id_from_ref(row.get("external_ref"))
+        item = by_id.get(catalog_id) if catalog_id > 0 else None
+        if item is None:
+            item = by_code.get(_upper(row.get("activity_code")))
+        if item is None:
+            continue
+        item_code = _upper(item.activity_code)
+        row_code = _upper(row.get("activity_code"))
+        if row_code and item_code and row_code != item_code:
+            raise HTTPException(
+                status_code=400,
+                detail=f"فعالیت‌ها، ردیف {index + 1}: کد فعالیت با انتخاب کاتالوگ همخوانی ندارد.",
+            )
+        if _norm(item.floor) and _upper(item.floor) != _upper(row.get("floor")):
+            raise HTTPException(
+                status_code=400,
+                detail=f"فعالیت‌ها، ردیف {index + 1}: طبقه انتخاب‌شده با طبقه کاتالوگ فعالیت {item_code} همخوانی ندارد.",
+            )
+        if not _activity_block_matches_catalog_location(row.get("block"), item.default_location, block_aliases):
+            raise HTTPException(
+                status_code=400,
+                detail=f"فعالیت‌ها، ردیف {index + 1}: بلوک انتخاب‌شده با محل/بلوک کاتالوگ فعالیت {item_code} همخوانی ندارد.",
+            )
+    return rows
+
+
+def _activity_pms_step_codes(row: dict[str, Any]) -> set[str]:
+    return {
+        code
+        for code in (
+            _upper(row.get("pms_step_code")),
+            _upper(row.get("supervisor_pms_step_code")),
+        )
+        if code
+    }
+
+
+def _activity_pms_mapping_supports_steps(mapping: SiteLogActivityPmsMapping, step_codes: set[str]) -> bool:
+    if not step_codes:
+        return True
+    active_codes = _activity_pms_mapping_active_step_codes(mapping)
+    return bool(active_codes.intersection(step_codes))
+
+
+def _activity_pms_mapping_active_step_codes(mapping: SiteLogActivityPmsMapping) -> set[str]:
+    active_codes = {
+        code
+        for code in (_upper(step.step_code) for step in mapping.steps or [] if bool(step.is_active))
+        if code
+    }
+    return active_codes
+
+
+def _clear_activity_pms_step_if_unsupported(
+    row: dict[str, Any],
+    active_codes: set[str],
+    *,
+    code_field: str,
+    title_field: str,
+    weight_field: str,
+) -> None:
+    step_code = _upper(row.get(code_field))
+    if step_code and step_code not in active_codes:
+        row[code_field] = None
+        row[title_field] = None
+        row[weight_field] = None
+
+
+def _refresh_activity_pms_mapping_refs(
+    db: Session,
+    rows: list[dict[str, Any]],
+    *,
+    project_code: str | None,
+) -> None:
+    project_value = _upper(project_code)
+    activity_codes = sorted({_upper(row.get("activity_code")) for row in rows if _upper(row.get("activity_code"))})
+    catalog_ids = sorted(
+        {
+            catalog_id
+            for row in rows
+            for catalog_id in (_activity_catalog_id_from_ref(row.get("external_ref")),)
+            if catalog_id > 0
+        }
+    )
+    if not activity_codes and not catalog_ids:
+        return
+
+    query = db.query(SiteLogActivityCatalog).options(
+        joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
+        joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
+    )
+    if project_value:
+        query = query.filter(SiteLogActivityCatalog.project_code == project_value)
+    filters = []
+    if activity_codes:
+        filters.append(SiteLogActivityCatalog.activity_code.in_(activity_codes))
+    if catalog_ids:
+        filters.append(SiteLogActivityCatalog.id.in_(catalog_ids))
+    catalog_rows = query.filter(SiteLogActivityCatalog.is_active == True).filter(or_(*filters)).all()  # noqa: E712
+    by_id = {int(item.id or 0): item for item in catalog_rows}
+    by_code = {_upper(item.activity_code): item for item in catalog_rows if _upper(item.activity_code)}
+
+    for row in rows:
+        mapping_id = int(row.get("pms_mapping_id") or 0)
+        step_codes = _activity_pms_step_codes(row)
+        if mapping_id <= 0 and not step_codes:
+            continue
+        catalog_id = _activity_catalog_id_from_ref(row.get("external_ref"))
+        catalog = by_id.get(catalog_id) if catalog_id > 0 else None
+        if catalog is None:
+            catalog = by_code.get(_upper(row.get("activity_code")))
+        mapping = getattr(catalog, "pms_mapping", None) if catalog is not None else None
+        if mapping is None:
+            continue
+        if not _activity_pms_mapping_supports_steps(mapping, step_codes):
+            continue
+        current_mapping_id = int(mapping.id or 0)
+        if current_mapping_id > 0 and current_mapping_id != mapping_id:
+            row["pms_mapping_id"] = current_mapping_id
+            active_codes = _activity_pms_mapping_active_step_codes(mapping)
+            _clear_activity_pms_step_if_unsupported(
+                row,
+                active_codes,
+                code_field="pms_step_code",
+                title_field="pms_step_title",
+                weight_field="pms_step_weight_pct",
+            )
+            _clear_activity_pms_step_if_unsupported(
+                row,
+                active_codes,
+                code_field="supervisor_pms_step_code",
+                title_field="supervisor_pms_step_title",
+                weight_field="supervisor_pms_step_weight_pct",
+            )
+
+
+def _apply_activity_pms_snapshots(
+    db: Session,
+    rows: list[dict[str, Any]] | None,
+    *,
+    project_code: str | None = None,
+) -> list[dict[str, Any]] | None:
+    if rows is None:
+        return None
+    _refresh_activity_pms_mapping_refs(db, rows, project_code=project_code)
     mapping_ids = sorted({int(row.get("pms_mapping_id") or 0) for row in rows if int(row.get("pms_mapping_id") or 0) > 0})
     mappings: dict[int, SiteLogActivityPmsMapping] = {}
     if mapping_ids:
@@ -1810,9 +2308,31 @@ def _apply_activity_pms_snapshots(db: Session, rows: list[dict[str, Any]] | None
             .all()
         )
         mappings = {int(row.id or 0): row for row in loaded}
+
+    def apply_step_snapshot(
+        row: dict[str, Any],
+        mapping: SiteLogActivityPmsMapping,
+        *,
+        code_field: str,
+        title_field: str,
+        weight_field: str,
+        label: str,
+    ) -> None:
+        step_code = _upper(row.get(code_field))
+        if not step_code:
+            row[code_field] = None
+            row[title_field] = None
+            row[weight_field] = None
+            return
+        step = next((item for item in mapping.steps or [] if bool(item.is_active) and _upper(item.step_code) == step_code), None)
+        if not step:
+            raise HTTPException(status_code=400, detail=f"{label} is not valid for the selected activity: {step_code}")
+        row[code_field] = _upper(step.step_code)
+        row[title_field] = _norm(step.step_title) or None
+        row[weight_field] = float(step.weight_pct or 0)
+
     for row in rows:
         mapping_id = int(row.get("pms_mapping_id") or 0)
-        step_code = _upper(row.get("pms_step_code"))
         if mapping_id <= 0:
             row["pms_mapping_id"] = None
             row["pms_template_code"] = None
@@ -1821,6 +2341,9 @@ def _apply_activity_pms_snapshots(db: Session, rows: list[dict[str, Any]] | None
             row["pms_step_code"] = None
             row["pms_step_title"] = None
             row["pms_step_weight_pct"] = None
+            row["supervisor_pms_step_code"] = None
+            row["supervisor_pms_step_title"] = None
+            row["supervisor_pms_step_weight_pct"] = None
             continue
         mapping = mappings.get(mapping_id)
         if not mapping:
@@ -1828,17 +2351,22 @@ def _apply_activity_pms_snapshots(db: Session, rows: list[dict[str, Any]] | None
         row["pms_template_code"] = _upper(mapping.template_code)
         row["pms_template_title"] = _norm(mapping.template_title) or None
         row["pms_template_version"] = int(mapping.snapshot_version or 1)
-        if not step_code:
-            row["pms_step_code"] = None
-            row["pms_step_title"] = None
-            row["pms_step_weight_pct"] = None
-            continue
-        step = next((item for item in mapping.steps or [] if bool(item.is_active) and _upper(item.step_code) == step_code), None)
-        if not step:
-            raise HTTPException(status_code=400, detail=f"PMS step is not valid for the selected activity: {step_code}")
-        row["pms_step_code"] = _upper(step.step_code)
-        row["pms_step_title"] = _norm(step.step_title) or None
-        row["pms_step_weight_pct"] = float(step.weight_pct or 0)
+        apply_step_snapshot(
+            row,
+            mapping,
+            code_field="pms_step_code",
+            title_field="pms_step_title",
+            weight_field="pms_step_weight_pct",
+            label="PMS step",
+        )
+        apply_step_snapshot(
+            row,
+            mapping,
+            code_field="supervisor_pms_step_code",
+            title_field="supervisor_pms_step_title",
+            weight_field="supervisor_pms_step_weight_pct",
+            label="Supervisor PMS step",
+        )
     return rows
 
 
@@ -1849,6 +2377,7 @@ def _sanitize_material(rows: list[MaterialIn] | None) -> list[dict[str, Any]]:
             "id": _to_int(r.id),
             "material_code": _upper(r.material_code) or None,
             "title": _norm(r.title) or None,
+            "consumption_block": _norm(r.consumption_block) or None,
             "consumption_location": _norm(r.consumption_location) or None,
             "consumption_floor": _norm(r.consumption_floor) or None,
             "unit": _norm(r.unit) or None,
@@ -1862,6 +2391,7 @@ def _sanitize_material(rows: list[MaterialIn] | None) -> list[dict[str, Any]]:
             [
                 row["material_code"],
                 row["title"],
+                row["consumption_block"],
                 row["consumption_location"],
                 row["consumption_floor"],
                 row["unit"],
@@ -2104,6 +2634,18 @@ def _verify_update_rows(
             target = current.get(key) or SiteLogActivityRow(sort_order=key, source_system="MANUAL")
             if target not in row.activity_rows:
                 row.activity_rows.append(target)
+            if "pms_mapping_id" in p:
+                target.pms_mapping_id = p.get("pms_mapping_id")
+                target.pms_template_code = p.get("pms_template_code")
+                target.pms_template_title = p.get("pms_template_title")
+                target.pms_template_version = p.get("pms_template_version")
+                target.pms_step_code = p.get("pms_step_code")
+                target.pms_step_title = p.get("pms_step_title")
+                target.pms_step_weight_pct = p.get("pms_step_weight_pct")
+            if "supervisor_pms_step_code" in p:
+                target.supervisor_pms_step_code = p.get("supervisor_pms_step_code")
+                target.supervisor_pms_step_title = p.get("supervisor_pms_step_title")
+                target.supervisor_pms_step_weight_pct = p.get("supervisor_pms_step_weight_pct")
             if p.get("verified_progress_pct") is not None:
                 target.verified_progress_pct = p.get("verified_progress_pct")
             if p.get("note") is not None:
@@ -2130,10 +2672,48 @@ def _verify_update_rows(
                 if user_id and not target.reviewed_by_user_id:
                     target.reviewed_by_user_id = user_id
 
+
+def _apply_consultant_review_payload(db: Session, row: SiteLog, payload: VerifyIn, user: User) -> None:
+    activity = _sanitize_activity(payload.activity_rows)
+    activity = _apply_activity_pms_snapshots(db, activity, project_code=row.project_code) if activity else activity
+    _verify_update_rows(
+        row,
+        _sanitize_manpower(payload.manpower_rows),
+        _sanitize_equipment(payload.equipment_rows),
+        activity,
+        _sanitize_issue(payload.issue_rows),
+        user_id=getattr(user, "id", None),
+    )
+
+
+def _site_log_floor_catalog(db: Session) -> list[dict[str, str]]:
+    level_rows = db.query(Level).order_by(Level.sort_order.asc(), Level.code.asc()).all()
+    floors: list[dict[str, str]] = []
+    for level in level_rows:
+        value = _upper(level.code)
+        if not value:
+            continue
+        label_parts = [value, _norm(level.name_p) or _norm(level.name_e)]
+        label = " - ".join(part for part in label_parts if part) or value
+        floors.append({"value": value, "label": label})
+    return floors
+
+
 @router.get("/catalog")
 def catalog(db: Session = Depends(get_db), user: User = Depends(require_permission("site_logs:read"))):
     projects = apply_scope_query_filters(db.query(Project), db, user, project_column=Project.code, discipline_column=None).order_by(Project.code.asc()).all()
     disciplines = apply_scope_query_filters(db.query(Discipline), db, user, project_column=None, discipline_column=Discipline.code).order_by(Discipline.code.asc()).all()
+    blocks = (
+        apply_scope_query_filters(
+            db.query(Block).filter(Block.is_active == True),
+            db,
+            user,
+            project_column=Block.project_code,
+            discipline_column=None,
+        )
+        .order_by(Block.project_code.asc(), Block.sort_order.asc(), Block.code.asc())
+        .all()
+    )
     orgs = (
         apply_organization_query_filters(
             db.query(Organization)
@@ -2149,7 +2729,30 @@ def catalog(db: Session = Depends(get_db), user: User = Depends(require_permissi
     statuses = db.query(SiteLogWorkflowStatus).filter(SiteLogWorkflowStatus.is_active == True).order_by(SiteLogWorkflowStatus.sort_order.asc(), SiteLogWorkflowStatus.code.asc()).all()
     role_catalog = db.query(SiteLogRoleCatalog).filter(SiteLogRoleCatalog.is_active == True).order_by(SiteLogRoleCatalog.sort_order.asc(), SiteLogRoleCatalog.code.asc()).all()
     work_section_catalog = db.query(SiteLogWorkSectionCatalog).filter(SiteLogWorkSectionCatalog.is_active == True).order_by(SiteLogWorkSectionCatalog.sort_order.asc(), SiteLogWorkSectionCatalog.code.asc()).all()
+    location_catalog = (
+        apply_scope_query_filters(
+            db.query(SiteLogLocationCatalog).filter(SiteLogLocationCatalog.is_active == True),
+            db,
+            user,
+            project_column=SiteLogLocationCatalog.project_code,
+            discipline_column=None,
+        )
+        .order_by(SiteLogLocationCatalog.project_code.asc(), SiteLogLocationCatalog.sort_order.asc(), SiteLogLocationCatalog.code.asc())
+        .all()
+    )
+    floor_catalog = _site_log_floor_catalog(db)
     equipment_catalog = db.query(SiteLogEquipmentCatalog).filter(SiteLogEquipmentCatalog.is_active == True).order_by(SiteLogEquipmentCatalog.sort_order.asc(), SiteLogEquipmentCatalog.code.asc()).all()
+    try:
+        unit_catalog = (
+            db.query(SiteLogUnitCatalog)
+            .filter(SiteLogUnitCatalog.is_active == True)
+            .order_by(SiteLogUnitCatalog.sort_order.asc(), SiteLogUnitCatalog.code.asc())
+            .all()
+            if inspect(db.get_bind()).has_table("site_log_unit_catalog")
+            else []
+        )
+    except Exception:
+        unit_catalog = []
     material_has_meta = _material_catalog_has_excel_columns(db)
     material_catalog_rows = _material_catalog_query(db).filter(SiteLogMaterialCatalog.is_active == True).order_by(SiteLogMaterialCatalog.sort_order.asc(), SiteLogMaterialCatalog.code.asc()).all()
     equipment_status_catalog = db.query(SiteLogEquipmentStatusCatalog).filter(SiteLogEquipmentStatusCatalog.is_active == True).order_by(SiteLogEquipmentStatusCatalog.sort_order.asc(), SiteLogEquipmentStatusCatalog.code.asc()).all()
@@ -2189,6 +2792,7 @@ def catalog(db: Session = Depends(get_db), user: User = Depends(require_permissi
             continue
         seen_materials.add(key)
         material_catalog.append({"code": code, "label": label or code, "unit": _norm(unit) or None})
+    floor_label_by_code = {item["value"]: item["label"] for item in floor_catalog}
     return {
         "ok": True,
         "log_types": [{"code": "DAILY", "label": "Daily Report"}, {"code": "WEEKLY", "label": "Weekly Report"}, {"code": "SAFETY_INCIDENT", "label": "Safety Incident"}],
@@ -2201,6 +2805,19 @@ def catalog(db: Session = Depends(get_db), user: User = Depends(require_permissi
         "section_codes": sorted(list(SECTIONS)),
         "projects": [{"code": x.code, "name": x.name_e or x.name_p or x.code} for x in projects],
         "disciplines": [{"code": x.code, "name": x.name_e or x.name_p or x.code} for x in disciplines],
+        "blocks": [
+            {
+                "id": x.id,
+                "project_code": x.project_code,
+                "code": x.code,
+                "name": x.name_e or x.name_p or x.code,
+                "label": x.name_e or x.name_p or x.code,
+                "name_e": x.name_e,
+                "name_p": x.name_p,
+                "sort_order": x.sort_order,
+            }
+            for x in blocks
+        ],
         "organizations": [
             {
                 "id": x.id,
@@ -2222,7 +2839,20 @@ def catalog(db: Session = Depends(get_db), user: User = Depends(require_permissi
         ],
         "role_catalog": [{"code": x.code, "label": x.label} for x in role_catalog],
         "work_section_catalog": [{"code": x.code, "label": x.label} for x in work_section_catalog],
+        "location_catalog": [
+            {
+                "id": x.id,
+                "project_code": x.project_code,
+                "code": x.code,
+                "label": x.label,
+                "floor_code": _upper(getattr(x, "floor_code", None)) or None,
+                "floor_label": floor_label_by_code.get(_upper(getattr(x, "floor_code", None))) or None,
+            }
+            for x in location_catalog
+        ],
+        "floor_catalog": floor_catalog,
         "equipment_catalog": [{"code": x.code, "label": x.label} for x in equipment_catalog],
+        "unit_catalog": [{"code": x.code, "label": x.label} for x in unit_catalog],
         "material_catalog": material_catalog,
         "equipment_status_catalog": [{"code": x.code, "label": x.label} for x in equipment_status_catalog],
         "attachment_type_catalog": [{"code": x.code, "label": x.label} for x in attachment_type_catalog],
@@ -2357,7 +2987,7 @@ def cumulative_snapshot(
 
     activity: dict[str, dict[str, Any]] = {}
     for row, log in activity_q.order_by(SiteLog.log_date.asc(), SiteLog.id.asc(), SiteLogActivityRow.sort_order.asc(), SiteLogActivityRow.id.asc()).all():
-        key = _cumulative_snapshot_key(row.activity_code, row.pms_step_code, row.location, row.floor, row.unit)
+        key = _cumulative_snapshot_key(row.activity_code, row.block, row.floor)
         if not key.replace("|", ""):
             continue
         previous = float(activity.get(key, {}).get("previous_cumulative_quantity") or 0)
@@ -2372,7 +3002,7 @@ def cumulative_snapshot(
 
     material: dict[str, dict[str, Any]] = {}
     for row, log in material_q.order_by(SiteLog.log_date.asc(), SiteLog.id.asc(), SiteLogMaterialRow.sort_order.asc(), SiteLogMaterialRow.id.asc()).all():
-        key = _cumulative_snapshot_key(row.material_code, row.consumption_location, row.consumption_floor, row.unit)
+        key = _cumulative_snapshot_key(row.material_code, row.consumption_block, row.consumption_location, row.consumption_floor, row.unit)
         if not key.replace("|", ""):
             continue
         previous = float(material.get(key, {}).get("previous_cumulative_quantity") or 0)
@@ -2415,7 +3045,45 @@ def list_logs(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("site_logs:read")),
 ):
-    q = db.query(SiteLog).options(joinedload(SiteLog.organization))
+    q = db.query(SiteLog).options(
+        load_only(
+            SiteLog.id,
+            SiteLog.log_no,
+            SiteLog.log_type,
+            SiteLog.project_code,
+            SiteLog.discipline_code,
+            SiteLog.organization_id,
+            SiteLog.organization_contract_id,
+            SiteLog.log_date,
+            SiteLog.work_status,
+            SiteLog.shift,
+            SiteLog.contract_number,
+            SiteLog.contract_subject,
+            SiteLog.contract_block,
+            SiteLog.qc_test_count,
+            SiteLog.qc_inspection_count,
+            SiteLog.qc_open_ncr_count,
+            SiteLog.qc_open_punch_count,
+            SiteLog.qc_summary_note,
+            SiteLog.qc_snapshot_at,
+            SiteLog.weather,
+            SiteLog.summary,
+            SiteLog.current_work_summary,
+            SiteLog.next_plan_summary,
+            SiteLog.status_code,
+            SiteLog.created_by_id,
+            SiteLog.submitted_by_id,
+            SiteLog.submitted_at,
+            SiteLog.verified_by_id,
+            SiteLog.verified_at,
+            SiteLog.created_at,
+            SiteLog.updated_at,
+        ),
+        joinedload(SiteLog.organization).load_only(Organization.id, Organization.name),
+        joinedload(SiteLog.created_by).load_only(DbUser.id, DbUser.full_name),
+        joinedload(SiteLog.submitted_by).load_only(DbUser.id, DbUser.full_name),
+        joinedload(SiteLog.verified_by).load_only(DbUser.id, DbUser.full_name),
+    )
     q = apply_scope_query_filters(q, db, user, project_column=SiteLog.project_code, discipline_column=None)
     q = apply_organization_query_filters(q, db, user, organization_column=SiteLog.organization_id)
     selected_contract = _check_optional_org_contract(db, organization_contract_id, organization_id)
@@ -2461,10 +3129,19 @@ def list_logs(
                 SiteLog.organization.has(Organization.name.ilike(pattern)),
             )
         )
-    total = q.count()
+    total = q.enable_eagerloads(False).order_by(None).count()
     rows = q.order_by(SiteLog.log_date.desc(), SiteLog.id.desc()).offset(skip).limit(limit).all()
+    counts_by_id = site_log_list_counts(db, [int(row.id or 0) for row in rows])
     labels = _site_log_choice_labels(db)
-    return {"ok": True, "total": total, "count": len(rows), "data": [_serialize(x, include_rows=False, catalog_labels=labels) for x in rows]}
+    return {
+        "ok": True,
+        "total": total,
+        "count": len(rows),
+        "data": [
+            serialize_site_log_list_row(x, counts_by_id.get(int(x.id or 0), {}), catalog_labels=labels)
+            for x in rows
+        ],
+    }
 
 
 @router.post("/create")
@@ -2499,7 +3176,9 @@ def create_log(payload: SiteLogCreateIn, db: Session = Depends(get_db), user: Us
     manpower = _sanitize_manpower(payload.manpower_rows)
     equipment = _sanitize_equipment(payload.equipment_rows)
     activity = _sanitize_activity(payload.activity_rows)
-    activity = _apply_activity_pms_snapshots(db, activity) or []
+    activity = _apply_activity_pms_snapshots(db, activity, project_code=pcode) or []
+    activity = _validate_unique_activity_codes(activity) or []
+    activity = _validate_activity_scope(db, pcode, activity) or []
     material = _sanitize_material(payload.material_rows)
     issue = _sanitize_issue(payload.issue_rows)
     issue = _validate_issue_rows(db, issue) or []
@@ -2557,28 +3236,15 @@ def report_volume(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("site_logs:report_read")),
 ):
-    q = db.query(SiteLog)
-    q = apply_scope_query_filters(q, db, user, project_column=SiteLog.project_code, discipline_column=None)
-    q = apply_organization_query_filters(q, db, user, organization_column=SiteLog.organization_id)
-    if project_code:
-        q = q.filter(SiteLog.project_code == _upper(project_code))
-    if discipline_code:
-        q = q.filter(SiteLog.discipline_code == _upper(discipline_code))
-    if log_type:
-        q = q.filter(SiteLog.log_type == _normalize_log_type(log_type))
-    if log_date_from:
-        q = q.filter(SiteLog.log_date >= _to_day_start(log_date_from))
-    if log_date_to:
-        d = _to_day_start(log_date_to)
-        if d:
-            q = q.filter(SiteLog.log_date <= d.replace(hour=23, minute=59, second=59))
-    rows = q.all()
-    by_type: dict[str, int] = {}
-    by_status: dict[str, int] = {}
-    for x in rows:
-        by_type[x.log_type] = by_type.get(x.log_type, 0) + 1
-        by_status[x.status_code] = by_status.get(x.status_code, 0) + 1
-    return {"ok": True, "count": len(rows), "summary": {"total": len(rows), "by_type": by_type, "by_status": by_status}}
+    return build_site_log_volume_report(
+        db,
+        user,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        log_type=log_type,
+        log_date_from=log_date_from,
+        log_date_to=log_date_to,
+    )
 
 
 @router.get("/reports/variance")
@@ -2592,62 +3258,16 @@ def report_variance(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("site_logs:report_read")),
 ):
-    q = db.query(SiteLog).options(joinedload(SiteLog.manpower_rows), joinedload(SiteLog.equipment_rows), joinedload(SiteLog.activity_rows))
-    q = apply_scope_query_filters(q, db, user, project_column=SiteLog.project_code, discipline_column=None)
-    q = apply_organization_query_filters(q, db, user, organization_column=SiteLog.organization_id)
-    if project_code:
-        q = q.filter(SiteLog.project_code == _upper(project_code))
-    if discipline_code:
-        q = q.filter(SiteLog.discipline_code == _upper(discipline_code))
-    if log_type:
-        q = q.filter(SiteLog.log_type == _normalize_log_type(log_type))
-    if log_date_from:
-        q = q.filter(SiteLog.log_date >= _to_day_start(log_date_from))
-    if log_date_to:
-        d = _to_day_start(log_date_to)
-        if d:
-            q = q.filter(SiteLog.log_date <= d.replace(hour=23, minute=59, second=59))
-    rows = q.order_by(SiteLog.log_date.desc(), SiteLog.id.desc()).limit(limit).all()
-    data: list[dict[str, Any]] = []
-    totals = {
-        "manpower_count_delta": 0.0,
-        "manpower_hours_delta": 0.0,
-        "equipment_count_delta": 0.0,
-        "equipment_hours_delta": 0.0,
-        "activity_progress_delta": 0.0,
-    }
-    for x in rows:
-        mc = sum(float(v.claimed_count or 0) for v in x.manpower_rows)
-        mv = sum(float(v.verified_count or 0) for v in x.manpower_rows)
-        mhc = sum(float(v.claimed_hours or 0) for v in x.manpower_rows)
-        mhv = sum(float(v.verified_hours or 0) for v in x.manpower_rows)
-        ec = sum(float(v.claimed_count or 0) for v in x.equipment_rows)
-        ev = sum(float(v.verified_count or 0) for v in x.equipment_rows)
-        ehc = sum(float(v.claimed_hours or 0) for v in x.equipment_rows)
-        ehv = sum(float(v.verified_hours or 0) for v in x.equipment_rows)
-        apc = sum(float(v.claimed_progress_pct or 0) for v in x.activity_rows)
-        apv = sum(float(v.verified_progress_pct or 0) for v in x.activity_rows)
-        row = {
-            "id": x.id,
-            "log_no": x.log_no,
-            "log_type": x.log_type,
-            "log_date": _to_iso(x.log_date),
-            "status_code": x.status_code,
-            "manpower_count_delta": round(mv - mc, 2),
-            "manpower_hours_delta": round(mhv - mhc, 2),
-            "equipment_count_delta": round(ev - ec, 2),
-            "equipment_hours_delta": round(ehv - ehc, 2),
-            "activity_progress_delta": round(apv - apc, 2),
-        }
-        data.append(row)
-        totals["manpower_count_delta"] += row["manpower_count_delta"]
-        totals["manpower_hours_delta"] += row["manpower_hours_delta"]
-        totals["equipment_count_delta"] += row["equipment_count_delta"]
-        totals["equipment_hours_delta"] += row["equipment_hours_delta"]
-        totals["activity_progress_delta"] += row["activity_progress_delta"]
-    for k in list(totals.keys()):
-        totals[k] = round(float(totals[k]), 2)
-    return {"ok": True, "count": len(data), "summary": totals, "data": data}
+    return build_site_log_variance_report(
+        db,
+        user,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        log_type=log_type,
+        log_date_from=log_date_from,
+        log_date_to=log_date_to,
+        limit=limit,
+    )
 
 
 @router.get("/reports/progress")
@@ -2661,45 +3281,16 @@ def report_progress(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("site_logs:report_read")),
 ):
-    q = db.query(SiteLog).options(joinedload(SiteLog.activity_rows))
-    q = apply_scope_query_filters(q, db, user, project_column=SiteLog.project_code, discipline_column=None)
-    q = apply_organization_query_filters(q, db, user, organization_column=SiteLog.organization_id)
-    if project_code:
-        q = q.filter(SiteLog.project_code == _upper(project_code))
-    if discipline_code:
-        q = q.filter(SiteLog.discipline_code == _upper(discipline_code))
-    if log_type:
-        q = q.filter(SiteLog.log_type == _normalize_log_type(log_type))
-    if log_date_from:
-        q = q.filter(SiteLog.log_date >= _to_day_start(log_date_from))
-    if log_date_to:
-        d = _to_day_start(log_date_to)
-        if d:
-            q = q.filter(SiteLog.log_date <= d.replace(hour=23, minute=59, second=59))
-    rows = q.order_by(SiteLog.log_date.desc(), SiteLog.id.desc()).limit(limit).all()
-    all_claimed: list[float] = []
-    all_verified: list[float] = []
-    data: list[dict[str, Any]] = []
-    for x in rows:
-        c = [float(v.claimed_progress_pct) for v in x.activity_rows if v.claimed_progress_pct is not None]
-        v = [float(v.verified_progress_pct) for v in x.activity_rows if v.verified_progress_pct is not None]
-        all_claimed.extend(c)
-        all_verified.extend(v)
-        data.append(
-            {
-                "id": x.id,
-                "log_no": x.log_no,
-                "log_type": x.log_type,
-                "log_date": _to_iso(x.log_date),
-                "status_code": x.status_code,
-                "claimed_avg_progress_pct": round(sum(c) / len(c), 2) if c else None,
-                "verified_avg_progress_pct": round(sum(v) / len(v), 2) if v else None,
-            }
-        )
-    claimed = round(sum(all_claimed) / len(all_claimed), 2) if all_claimed else None
-    verified = round(sum(all_verified) / len(all_verified), 2) if all_verified else None
-    variance = round((verified or 0.0) - (claimed or 0.0), 2) if claimed is not None or verified is not None else None
-    return {"ok": True, "count": len(data), "summary": {"claimed_avg_progress_pct": claimed, "verified_avg_progress_pct": verified, "variance_pct": variance}, "data": data}
+    return build_site_log_progress_report(
+        db,
+        user,
+        project_code=project_code,
+        discipline_code=discipline_code,
+        log_type=log_type,
+        log_date_from=log_date_from,
+        log_date_to=log_date_to,
+        limit=limit,
+    )
 
 
 @router.get("/reports/table")
@@ -2738,7 +3329,10 @@ def report_table(
         sort_by=sort_by,
         sort_dir=sort_dir,
         report_section=report_section,
-        catalog_labels=_site_log_choice_labels(db),
+        catalog_labels=_site_log_choice_labels(
+            db,
+            include_material_meta=_norm(report_section).lower() in {"material", "site_material"},
+        ),
     )
 
 
@@ -2756,9 +3350,14 @@ def report_table_csv(
     sort_by: str = Query(default="log_date"),
     sort_dir: str = Query(default="desc"),
     report_section: str = Query(default="general"),
+    csv_format: str = Query(default="standard", alias="format"),
     db: Session = Depends(get_db),
     principal: User | PowerBiReportAccess = Depends(_site_log_csv_report_reader),
 ):
+    try:
+        normalized_csv_format = normalize_site_log_report_csv_format(csv_format)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     user = principal if isinstance(principal, User) else None
     bi_access = principal if isinstance(principal, PowerBiReportAccess) else None
     payload = build_site_log_table_payload(
@@ -2780,11 +3379,14 @@ def report_table_csv(
         sort_dir=sort_dir,
         report_section=report_section,
         include_all_rows=True,
-        catalog_labels=_site_log_choice_labels(db),
+        catalog_labels=_site_log_choice_labels(
+            db,
+            include_material_meta=_norm(report_section).lower() in {"material", "site_material"},
+        ),
     )
     filename = site_log_report_csv_filename(payload.get("report_section"))
     return StreamingResponse(
-        BytesIO(site_log_report_csv_bytes(payload)),
+        BytesIO(site_log_report_csv_bytes(payload, csv_format=normalized_csv_format)),
         media_type="text/csv; charset=utf-8",
         headers=site_log_report_csv_headers(filename),
     )
@@ -2877,12 +3479,14 @@ def update_log(log_id: int, payload: SiteLogUpdateIn, db: Session = Depends(get_
     manpower = _sanitize_manpower(payload.manpower_rows) if payload.manpower_rows is not None else None
     equipment = _sanitize_equipment(payload.equipment_rows) if payload.equipment_rows is not None else None
     activity = _sanitize_activity(payload.activity_rows) if payload.activity_rows is not None else None
-    activity = _apply_activity_pms_snapshots(db, activity)
+    activity = _apply_activity_pms_snapshots(db, activity, project_code=row.project_code)
+    activity = _validate_unique_activity_codes(activity)
+    activity = _validate_activity_scope(db, row.project_code, activity)
     material = _sanitize_material(payload.material_rows) if payload.material_rows is not None else None
     issue = _sanitize_issue(payload.issue_rows) if payload.issue_rows is not None else None
     issue = _validate_issue_rows(db, issue, existing_rows=list(row.issue_rows or []))
     attachment_rows = _sanitize_attachment_rows(db, payload.attachment_rows) if payload.attachment_rows is not None else None
-    if not _is_admin(user) and _has_verified_payload(manpower or [], equipment or [], activity or [], issue or []):
+    if not _is_admin(user) and _has_forbidden_contractor_verified_payload(row, manpower or [], equipment or [], activity or [], issue or []):
         raise HTTPException(status_code=403, detail="Contractor users cannot write verified values.")
     organization_contract_id, contract_number, contract_subject, contract_block = _resolve_contract_snapshot(
         db,
@@ -2945,14 +3549,7 @@ def verify_log(log_id: int, payload: VerifyIn, db: Session = Depends(get_db), us
     _enforce_log_scope(db, user, row)
     if _upper(row.status_code) != "SUBMITTED":
         raise HTTPException(status_code=409, detail="Only SUBMITTED site logs can be verified.")
-    _verify_update_rows(
-        row,
-        _sanitize_manpower(payload.manpower_rows),
-        _sanitize_equipment(payload.equipment_rows),
-        _sanitize_activity(payload.activity_rows),
-        _sanitize_issue(payload.issue_rows),
-        user_id=getattr(user, "id", None),
-    )
+    _apply_consultant_review_payload(db, row, payload, user)
     if _normalize_work_status(row.work_status) == "ACTIVE" and not _has_verified_values(row):
         raise HTTPException(status_code=400, detail="At least one verified value is required.")
     prev = row.status_code
@@ -2960,7 +3557,23 @@ def verify_log(log_id: int, payload: VerifyIn, db: Session = Depends(get_db), us
     row.verified_by_id = getattr(user, "id", None)
     row.verified_at = datetime.utcnow()
     row.updated_at = datetime.utcnow()
-    _record_status(db, site_log_id=log_id, from_status=prev, to_status="VERIFIED", user_id=getattr(user, "id", None), note=payload.note)
+    user_id = getattr(user, "id", None)
+    verify_note = _finalize_review_note_comment(db, row, payload.note, "verify", user_id)
+    _record_status(db, site_log_id=log_id, from_status=prev, to_status="VERIFIED", user_id=user_id, note=verify_note)
+    db.commit()
+    return {"ok": True, "data": _serialize(_load_log_or_404(db, log_id), include_rows=True, catalog_labels=_site_log_choice_labels(db))}
+
+
+@router.post("/{log_id}/review-draft")
+def save_review_draft(log_id: int, payload: VerifyIn, db: Session = Depends(get_db), user: User = Depends(require_permission("site_logs:verify"))):
+    _require_consultant_flow(user)
+    row = _load_log_or_404(db, log_id)
+    _enforce_log_scope(db, user, row)
+    if _upper(row.status_code) != "SUBMITTED":
+        raise HTTPException(status_code=409, detail="Only SUBMITTED site logs can have a review draft.")
+    _apply_consultant_review_payload(db, row, payload, user)
+    _save_review_draft_note(db, row, payload.note, getattr(user, "id", None))
+    row.updated_at = datetime.utcnow()
     db.commit()
     return {"ok": True, "data": _serialize(_load_log_or_404(db, log_id), include_rows=True, catalog_labels=_site_log_choice_labels(db))}
 
@@ -2968,20 +3581,20 @@ def verify_log(log_id: int, payload: VerifyIn, db: Session = Depends(get_db), us
 @router.post("/{log_id}/return")
 def return_log(log_id: int, payload: ReturnIn, db: Session = Depends(get_db), user: User = Depends(require_permission("site_logs:verify"))):
     _require_consultant_flow(user)
-    note = _norm(payload.note)
-    if not note:
-        raise HTTPException(status_code=400, detail="یادداشت برگشت الزامی است.")
     row = _load_log_or_404(db, log_id)
     _enforce_log_scope(db, user, row)
     if _upper(row.status_code) != "SUBMITTED":
         raise HTTPException(status_code=409, detail="فقط گزارش ارسال‌شده قابل برگشت است.")
+    note = _norm(payload.note) or _latest_review_draft_note(row)
+    if not note:
+        raise HTTPException(status_code=400, detail="یادداشت برگشت الزامی است.")
     prev = row.status_code
     row.status_code = "RETURNED"
     row.verified_by_id = None
     row.verified_at = None
     row.updated_at = datetime.utcnow()
     user_id = getattr(user, "id", None)
-    db.add(SiteLogComment(site_log_id=log_id, comment_text=note, comment_type="return", created_by_id=user_id, created_at=datetime.utcnow()))
+    note = _finalize_review_note_comment(db, row, note, "return", user_id) or note
     _record_status(db, site_log_id=log_id, from_status=prev, to_status="RETURNED", user_id=user_id, note=note)
     db.commit()
     return {"ok": True, "data": _serialize(_load_log_or_404(db, log_id), include_rows=True, catalog_labels=_site_log_choice_labels(db))}

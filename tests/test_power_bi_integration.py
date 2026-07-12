@@ -174,6 +174,111 @@ def test_power_bi_token_expiry_and_report_section_scope() -> None:
             headers={"Authorization": f"Bearer {scoped_token}"},
         )
         assert denied_csv.status_code == 403, denied_csv.text
+
+        denied_payment_csv = client.get(
+            "/api/v1/project-control/payment-work-report.csv",
+            headers={"Authorization": f"Bearer {scoped_token}"},
+        )
+        assert denied_payment_csv.status_code == 403, denied_payment_csv.text
+    finally:
+        _cleanup_power_bi_tokens()
+
+
+def test_power_bi_token_can_read_correspondence_and_material_report_tables() -> None:
+    headers = _admin_headers()
+    _cleanup_power_bi_tokens()
+
+    try:
+        comm_res = client.post(
+            "/api/v1/settings/power-bi/tokens/mint",
+            json={
+                "name": "pytest-powerbi-comm-table",
+                "allowed_report_sections": ["comm_table"],
+            },
+            headers=headers,
+        )
+        assert comm_res.status_code == 200, comm_res.text
+        comm_item = comm_res.json().get("item", {})
+        assert "correspondence:read" in comm_item.get("scopes", [])
+        assert comm_item.get("allowed_report_sections") == ["comm_table"]
+        comm_token = str(comm_res.json().get("token") or "")
+
+        comm_csv = client.get(
+            "/api/v1/correspondence/reports/table.csv?limit=10",
+            headers={"Authorization": f"Bearer {comm_token}"},
+        )
+        assert comm_csv.status_code == 200, comm_csv.text
+        assert "text/csv" in comm_csv.headers.get("content-type", "")
+
+        denied_site_log = client.get(
+            "/api/v1/site-logs/reports/table.csv?report_section=general",
+            headers={"Authorization": f"Bearer {comm_token}"},
+        )
+        assert denied_site_log.status_code == 403, denied_site_log.text
+
+        material_res = client.post(
+            "/api/v1/settings/power-bi/tokens/mint",
+            json={
+                "name": "pytest-powerbi-material-requests",
+                "allowed_report_sections": ["material_requests"],
+            },
+            headers=headers,
+        )
+        assert material_res.status_code == 200, material_res.text
+        material_item = material_res.json().get("item", {})
+        assert "material_requests:read" in material_item.get("scopes", [])
+        assert material_item.get("allowed_report_sections") == ["material_requests"]
+        material_token = str(material_res.json().get("token") or "")
+
+        material_csv = client.get(
+            "/api/v1/material-requests/reports/items.csv?limit=10",
+            headers={"Authorization": f"Bearer {material_token}"},
+        )
+        assert material_csv.status_code == 200, material_csv.text
+        assert "text/csv" in material_csv.headers.get("content-type", "")
+
+        estimate_summary_res = client.post(
+            "/api/v1/settings/power-bi/tokens/mint",
+            json={
+                "name": "pytest-powerbi-material-estimates-summary",
+                "allowed_report_sections": ["material_estimates_summary"],
+            },
+            headers=headers,
+        )
+        assert estimate_summary_res.status_code == 200, estimate_summary_res.text
+        estimate_summary_item = estimate_summary_res.json().get("item", {})
+        assert "material_requests:read" in estimate_summary_item.get("scopes", [])
+        assert estimate_summary_item.get("allowed_report_sections") == ["material_estimates_summary"]
+        estimate_summary_token = str(estimate_summary_res.json().get("token") or "")
+
+        estimate_summary_csv = client.get(
+            "/api/v1/material-estimates/reports/summary.csv?limit=10",
+            headers={"Authorization": f"Bearer {estimate_summary_token}"},
+        )
+        assert estimate_summary_csv.status_code == 200, estimate_summary_csv.text
+        assert "text/csv" in estimate_summary_csv.headers.get("content-type", "")
+
+        payment_res = client.post(
+            "/api/v1/settings/power-bi/tokens/mint",
+            json={
+                "name": "pytest-powerbi-payment-work-report",
+                "allowed_report_sections": ["payment_work_report"],
+            },
+            headers=headers,
+        )
+        assert payment_res.status_code == 200, payment_res.text
+        payment_item = payment_res.json().get("item", {})
+        assert "project_control:report_read" in payment_item.get("scopes", [])
+        assert payment_item.get("allowed_report_sections") == ["payment_work_report"]
+        payment_token = str(payment_res.json().get("token") or "")
+
+        payment_csv = client.get(
+            "/api/v1/project-control/payment-work-report.csv",
+            headers={"Authorization": f"Bearer {payment_token}"},
+        )
+        assert payment_csv.status_code == 200, payment_csv.text
+        assert "text/csv" in payment_csv.headers.get("content-type", "")
+        assert "BOQ Code" in payment_csv.content.decode("utf-8-sig").splitlines()[0]
     finally:
         _cleanup_power_bi_tokens()
 

@@ -83,7 +83,6 @@ export function moduleCatalogScope(
 ): Record<string, unknown> {
   const key = keyOf(moduleKey);
   const projectId = source === "filter" ? `pqc-filter-project-${key}` : `pqc-form-project-${key}`;
-  const disciplineId = source === "filter" ? `pqc-filter-discipline-${key}` : `pqc-form-discipline-${key}`;
   const topicId = source === "filter" ? `pqc-filter-topic-${key}` : `pqc-form-topic-${key}`;
   const workPackageId = source === "filter" ? `pqc-filter-work-package-${key}` : `pqc-form-work-package-${key}`;
   const contractId = source === "form" ? Number(deps.inputValue(`pqc-form-contract-${key}`) || 0) : 0;
@@ -95,7 +94,6 @@ export function moduleCatalogScope(
   return buildCatalogScope({
     source,
     project_code: deps.inputValue(projectId),
-    discipline_code: deps.inputValue(disciplineId),
     topic_code: deps.inputValue(topicId),
     work_package: deps.inputValue(workPackageId),
     organization_contract_id: contractId || null,

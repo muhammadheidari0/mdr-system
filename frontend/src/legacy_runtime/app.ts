@@ -47,6 +47,7 @@ const TS_MATERIAL_REQUESTS_UI = requireBridge(APP_RUNTIME?.materialRequestsUi, '
 const TS_PERMIT_QC_UI = requireBridge(APP_RUNTIME?.permitQcUi, 'Permit QC UI');
 const TS_WORK_INSTRUCTIONS_UI = requireBridge(APP_RUNTIME?.workInstructionsUi, 'Work instructions UI');
 const TS_PROJECT_CONTROL_UI = requireBridge(APP_RUNTIME?.projectControlUi, 'Project control UI');
+const TS_CONTRACT_STATEMENTS_UI = requireBridge(APP_RUNTIME?.contractStatementsUi, 'Contract statements UI');
 
 const API_BASE = '/api/v1'; 
 window.CACHE = {}; // Ú©Ø´ Ø¨Ø±Ø§ÛŒ Ù†Ú¯Ù‡Ø¯Ø§Ø±ÛŒ Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù¾Ø§ÛŒÙ‡ (Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§ Ùˆ...)
@@ -70,6 +71,7 @@ let EDMS_STATS_LOADING = false;
 let EDMS_STATS_LAST_LOADED_AT = 0;
 let MODULE_SETTINGS_VISIBILITY = {
     edms: true,
+    contracts: true,
     contractor: true,
     consultant: true,
 };
@@ -78,6 +80,7 @@ let HUB_VISIBILITY = {
     dashboard: true,
     edms: true,
     reports: true,
+    contracts: true,
     contractor: true,
     consultant: true,
 };
@@ -88,6 +91,7 @@ let CONTRACTOR_TAB_VISIBILITY = {
     execution: true,
     requests: true,
     'material-requests': true,
+    instructions: true,
     'permit-qc': true,
 };
 
@@ -107,6 +111,7 @@ const HUB_TO_VIEW = {
     dashboard: 'view-dashboard',
     edms: 'view-edms',
     reports: 'view-reports',
+    contracts: 'view-contracts',
     contractor: 'view-contractor',
     consultant: 'view-consultant',
 };
@@ -131,6 +136,7 @@ const CONTRACTOR_TAB_TO_PANEL = {
     execution: 'contractor-panel-execution',
     requests: 'contractor-panel-requests',
     'material-requests': 'contractor-panel-material-requests',
+    instructions: 'contractor-panel-instructions',
     'permit-qc': 'contractor-panel-permit-qc',
 };
 
@@ -180,6 +186,27 @@ function buildCommItemsUiDeps() {
     return {
         fetch: async (url, init = undefined) => window.fetchWithAuth(url, init),
         canEdit: () => canUseCommItems(),
+        canAdmin: () => Boolean(window.authManager?.user?.is_system_admin === true),
+        showToast: (message, type = 'info') => showToast(message, type),
+        cache: window.CACHE || {},
+    };
+}
+
+function buildWorkInstructionsUiDeps() {
+    const canUseWorkInstructions = () => {
+        if (typeof window.hasCapability !== 'function') return moduleBoardCanEdit();
+        return [
+            'work_instructions:create',
+            'work_instructions:update',
+            'work_instructions:transition',
+            'work_instructions:comment_create',
+            'work_instructions:attachment_upload',
+            'work_instructions:relation_manage',
+        ].some((capability) => window.hasCapability(capability));
+    };
+    return {
+        fetch: async (url, init = undefined) => window.fetchWithAuth(url, init),
+        canEdit: () => canUseWorkInstructions(),
         showToast: (message, type = 'info') => showToast(message, type),
         cache: window.CACHE || {},
     };
@@ -194,11 +221,31 @@ function buildSiteLogsUiDeps() {
     };
 }
 
+function buildContractStatementsUiDeps() {
+    const canUsePaymentStatements = () => {
+        if (typeof window.hasCapability !== 'function') return moduleBoardCanEdit();
+        return [
+            'payment_statements:create',
+            'payment_statements:submit',
+            'payment_statements:approve',
+            'payment_statements:cancel',
+        ].some((capability) => window.hasCapability(capability));
+    };
+    return {
+        fetch: async (url, init = undefined) => window.fetchWithAuth(url, init),
+        canEdit: () => canUsePaymentStatements(),
+        showToast: (message, type = 'info') => showToast(message, type),
+        cache: window.CACHE || {},
+    };
+}
+
 const VIEW_IDS = [
     'view-dashboard',
     'view-edms',
     'view-document-detail',
     'view-reports',
+    'view-contracts',
+    'view-contracts-settings',
     'view-contractor',
     'view-consultant',
     'view-edms-settings',
@@ -219,6 +266,8 @@ const VIEW_PARTIALS = {
     'view-edms': 'edms',
     'view-document-detail': 'document-detail',
     'view-reports': 'reports',
+    'view-contracts': 'contracts',
+    'view-contracts-settings': 'contracts-settings',
     'view-contractor': 'contractor',
     'view-consultant': 'consultant',
     'view-edms-settings': 'edms-settings',
@@ -431,6 +480,9 @@ function mapToRoutedView(viewId) {
     if (requested === 'view-edms-settings' && MODULE_SETTINGS_VISIBILITY.edms === false) {
         return isHubVisible('edms') ? 'view-edms' : resolveInitialView();
     }
+    if (requested === 'view-contracts-settings' && MODULE_SETTINGS_VISIBILITY.contracts === false) {
+        return isHubVisible('contracts') ? 'view-contracts' : resolveInitialView();
+    }
     if (requested === 'view-contractor-settings' && MODULE_SETTINGS_VISIBILITY.contractor === false) {
         return isHubVisible('contractor') ? 'view-contractor' : resolveInitialView();
     }
@@ -458,7 +510,7 @@ async function ensureXlsxLoaded() {
     }
 
     if (window.XLSX) return window.XLSX;
-    const src = 'https://cdn.jsdelivr.net/npm/xlsx@0.19.3/dist/xlsx.full.min.js';
+    const src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
     const absoluteSrc = new URL(src, window.location.origin).href;
     if (LOADED_PARTIAL_SCRIPTS.has(absoluteSrc) && window.XLSX) return window.XLSX;
 
@@ -712,7 +764,7 @@ function fallbackHubByRole(roleValue) {
 }
 
 function getHubOrder() {
-    return ['dashboard', 'edms', 'reports', 'contractor', 'consultant'];
+    return ['dashboard', 'edms', 'reports', 'contracts', 'contractor', 'consultant'];
 }
 
 function isHubVisible(hubKey) {
@@ -737,6 +789,7 @@ function hubFromView(viewId) {
     if (view === 'view-dashboard') return 'dashboard';
     if (view === 'view-edms' || view === 'view-archive' || view === 'view-transmittal' || view === 'view-correspondence' || view === 'view-meeting-minutes' || view === 'view-edms-forms' || view === 'view-document-detail' || view === 'view-edms-settings') return 'edms';
     if (view === 'view-reports') return 'reports';
+    if (view === 'view-contracts' || view === 'view-contracts-settings') return 'contracts';
     if (view === 'view-contractor' || view === 'view-contractor-settings') return 'contractor';
     if (view === 'view-consultant' || view === 'view-consultant-settings') return 'consultant';
     return '';
@@ -815,7 +868,7 @@ function isContractorTabVisible(tabName) {
 }
 
 function getFirstVisibleContractorTab() {
-    const order = ['execution', 'requests', 'material-requests', 'permit-qc'];
+    const order = ['execution', 'requests', 'material-requests', 'instructions', 'permit-qc'];
     return order.find((tab) => isContractorTabVisible(tab)) || '';
 }
 
@@ -916,11 +969,13 @@ function applyNavigationPayload(payload) {
     Object.keys(capabilities).forEach((key) => {
         NAV_CAPABILITIES[key] = capabilities[key] === true;
     });
+    window.dispatchEvent(new CustomEvent('navigation:capabilities-updated'));
 
     HUB_VISIBILITY = {
         dashboard: hubs.dashboard !== false,
         edms: hubs.edms !== false,
         reports: hubs.reports !== false,
+        contracts: hubs.contracts !== false,
         contractor: hubs.contractor !== false,
         consultant: hubs.consultant !== false,
     };
@@ -933,6 +988,7 @@ function applyNavigationPayload(payload) {
 
     MODULE_SETTINGS_VISIBILITY = {
         edms: moduleSettingsVisibility.edms !== false && body.edms !== false,
+        contracts: moduleSettingsVisibility.contracts !== false && HUB_VISIBILITY.contracts !== false,
         contractor: moduleSettingsVisibility.contractor !== false && body.contractor !== false,
         consultant: moduleSettingsVisibility.consultant !== false && body.consultant !== false,
     };
@@ -953,6 +1009,7 @@ function applyNavigationPayload(payload) {
         execution: contractorModules.execution !== false,
         requests: contractorModules.requests !== false,
         'material-requests': contractorModules.material_requests !== false,
+        instructions: contractorModules.instructions !== false,
         'permit-qc': contractorModules.permit_qc !== false,
     };
 
@@ -1633,6 +1690,14 @@ function openContractorTab(tabName, btnEl = null) {
         onMaterialRequestsTabOpened('contractor', normalized);
         return;
     }
+    if (normalized === 'instructions' && TS_WORK_INSTRUCTIONS_UI?.onTabOpened && hasWorkInstructionsRoots('contractor', normalized)) {
+        Promise.resolve(
+            TS_WORK_INSTRUCTIONS_UI.onTabOpened('contractor', normalized, buildWorkInstructionsUiDeps())
+        ).catch((error) => {
+            console.warn('workInstructionsUi contractor tab open failed:', error);
+        });
+        return;
+    }
     let handledByCommBridge = false;
     if (TS_COMM_ITEMS_UI?.onTabOpened && hasCommItemsRoots('contractor', normalized)) {
         handledByCommBridge = true;
@@ -1703,7 +1768,7 @@ function openConsultantTab(tabName, btnEl = null) {
     }
     if (normalized === 'instructions' && TS_WORK_INSTRUCTIONS_UI?.onTabOpened && hasWorkInstructionsRoots('consultant', normalized)) {
         Promise.resolve(
-            TS_WORK_INSTRUCTIONS_UI.onTabOpened('consultant', normalized, buildCommItemsUiDeps())
+            TS_WORK_INSTRUCTIONS_UI.onTabOpened('consultant', normalized, buildWorkInstructionsUiDeps())
         ).catch((error) => {
             console.warn('workInstructionsUi consultant tab open failed:', error);
         });
@@ -2644,6 +2709,13 @@ function buildRouterDeps() {
         initReportsView: () => {
             if (typeof initReportsView === 'function') initReportsView();
         },
+        initContractsView: () => {
+            if (TS_CONTRACT_STATEMENTS_UI?.onViewOpened) {
+                TS_CONTRACT_STATEMENTS_UI.onViewOpened(buildContractStatementsUiDeps()).catch((error) => {
+                    console.warn('contractStatementsUi view open failed:', error);
+                });
+            }
+        },
         initContractorView: () => {
             if (typeof initContractorView === 'function') initContractorView();
         },
@@ -2762,6 +2834,8 @@ function updateSidebarState(activeViewId) {
         navTargetView = 'view-edms';
     } else if (activeViewId === 'view-edms-settings') {
         navTargetView = 'view-edms';
+    } else if (activeViewId === 'view-contracts-settings') {
+        navTargetView = 'view-contracts';
     } else if (activeViewId === 'view-contractor-settings') {
         navTargetView = 'view-contractor';
     } else if (activeViewId === 'view-consultant-settings') {

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -17,6 +19,7 @@ from app.api.dependencies import (
     apply_scope_query_filters,
     enforce_organization_access,
     enforce_scope_access,
+    get_user_scope_filters,
     get_user_accessible_organization_ids,
     get_db,
     require_permission,
@@ -33,6 +36,7 @@ from app.db.models import (
     ItemStatusLog,
     NcrDetail,
     Organization,
+    OrganizationProject,
     Project,
     ReviewResult,
     RfiDetail,
@@ -318,13 +322,29 @@ def _require_recipient(db: Session, user: User, item: CommItem) -> None:
         raise HTTPException(status_code=403, detail="Only the recipient organization can perform this action.")
 
 
+def _enforce_attachment_upload_party(db: Session, user: User, item: CommItem, scope_code: str) -> None:
+    if _has_full_access(user):
+        return
+    if _upper(scope_code) == "RESPONSE":
+        if not _response_editable_for_user(db, user, item):
+            raise HTTPException(
+                status_code=403,
+                detail="Response attachments can be uploaded only when the recipient/approver has the active turn.",
+            )
+        return
+    if not _request_form_editable_for_user(db, user, item):
+        raise HTTPException(
+            status_code=403,
+            detail="Reference attachments can be uploaded only when the requester has the active turn.",
+        )
+
+
 def _enforce_sender_editable(db: Session, user: User, item: CommItem) -> None:
     if _has_full_access(user):
         return
     _require_sender(db, user, item)
-    status_code = _upper(item.status_code)
-    if status_code not in {"DRAFT", "RETURNED"}:
-        raise HTTPException(status_code=409, detail="Only DRAFT or RETURNED items can be edited by sender.")
+    if not _request_form_editable_for_user(db, user, item):
+        raise HTTPException(status_code=409, detail="Request form is editable only when the requester has the active turn.")
 
 
 def _payload_field_names(payload: BaseModel | None) -> set[str]:
@@ -511,6 +531,95 @@ def _record_status_log(
             note=_norm(note) or None,
         )
     )
+
+
+def _latest_status_log(db: Session, item_id: int) -> ItemStatusLog | None:
+    return (
+        db.query(ItemStatusLog)
+        .filter(ItemStatusLog.item_id == int(item_id))
+        .order_by(ItemStatusLog.changed_at.desc(), ItemStatusLog.id.desc())
+        .first()
+    )
+
+
+def _active_party_for_item(db: Session, item: CommItem) -> str:
+    status_code = _normalize_item_status(item.item_type, item.status_code)
+    if status_code == "DRAFT":
+        return "requester"
+    if status_code == "SUBMITTED":
+        return "responder"
+    if status_code == "RESPONDED":
+        return "requester"
+    if status_code == "RETURNED":
+        latest = _latest_status_log(db, int(item.id or 0))
+        latest_from = _upper(getattr(latest, "from_status_code", None))
+        latest_to = _upper(getattr(latest, "to_status_code", None))
+        if latest_to == "RETURNED" and latest_from == "RESPONDED":
+            return "responder"
+        return "requester"
+    return "none"
+
+
+def _workflow_context_for_user(db: Session, user: User, item: CommItem) -> dict[str, Any]:
+    status_code = _normalize_item_status(item.item_type, item.status_code)
+    active_party = _active_party_for_item(db, item)
+    full_access = _has_full_access(user)
+    terminal = status_code in {"CLOSED", "SUPERSEDED"}
+    is_sender = _is_sender(db, user, item)
+    is_recipient = _is_recipient(db, user, item)
+
+    request_form_editable = bool(
+        not terminal
+        and (
+            full_access
+            or (
+                active_party == "requester"
+                and status_code in {"DRAFT", "RETURNED"}
+                and is_sender
+            )
+        )
+    )
+    response_editable = bool(
+        not terminal
+        and (
+            full_access
+            or (
+                active_party == "responder"
+                and status_code in {"SUBMITTED", "RETURNED"}
+                and is_recipient
+            )
+        )
+    )
+
+    allowed_actions: list[str] = []
+    if not terminal:
+        if status_code in {"DRAFT", "RETURNED"} and active_party == "requester" and (full_access or is_sender):
+            allowed_actions.append("SUBMITTED")
+        if status_code == "SUBMITTED" and (full_access or is_recipient):
+            allowed_actions.extend(["RETURNED", "RESPONDED"])
+        if status_code == "RESPONDED" and (full_access or is_sender):
+            allowed_actions.extend(["RETURNED", "CLOSED"])
+        if status_code == "RETURNED" and active_party == "responder" and (full_access or is_recipient):
+            allowed_actions.append("RESPONDED")
+
+    return {
+        "active_party": active_party,
+        "request_form_editable": request_form_editable,
+        "response_editable": response_editable,
+        "reference_attachment_uploadable": bool(not terminal and (full_access or request_form_editable)),
+        "response_attachment_uploadable": bool(not terminal and (full_access or response_editable)),
+        "allowed_actions": allowed_actions,
+    }
+
+
+def _request_form_editable_for_user(db: Session, user: User, item: CommItem) -> bool:
+    return bool(_workflow_context_for_user(db, user, item).get("request_form_editable"))
+
+
+def _response_editable_for_user(db: Session, user: User, item: CommItem) -> bool:
+    return bool(_workflow_context_for_user(db, user, item).get("response_editable"))
+
+
 def _record_field_audit(
     db: Session,
     *,
@@ -664,8 +773,23 @@ def _download_webdav_attachment(
     return StreamingResponse(
         adapter.download_file_stream(remote_path),
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": _content_disposition_header("attachment", filename)},
     )
+
+
+def _content_disposition_header(disposition: str, filename: str) -> str:
+    clean_disposition = "inline" if _norm(disposition).lower() == "inline" else "attachment"
+    clean_filename = safe_name(filename) or "file"
+    ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii")
+    ascii_fallback = re.sub(r'[\r\n"\\;]+', "_", ascii_fallback).strip(" ._")
+    suffix = Path(clean_filename).suffix
+    ascii_suffix = suffix if suffix and suffix.isascii() else ""
+    if not ascii_fallback or ascii_fallback.startswith(".") or ascii_fallback == ascii_suffix.lstrip("."):
+        ascii_fallback = f"file{ascii_suffix}"
+    encoded_filename = quote(clean_filename, safe="")
+    if encoded_filename == ascii_fallback:
+        return f'{clean_disposition}; filename="{ascii_fallback}"'
+    return f'{clean_disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_filename}'
 
 
 def _delete_stored_attachment_file(db: Session, stored_path: str) -> None:
@@ -756,6 +880,8 @@ class CommItemCreateIn(BaseModel):
     zone: Optional[str] = Field(default=None, max_length=128)
     title: str = Field(..., min_length=5, max_length=255)
     short_description: Optional[str] = None
+    requester_name: Optional[str] = Field(default=None, max_length=128)
+    requester_phone: Optional[str] = Field(default=None, max_length=64)
     status_code: Optional[str] = Field(default=None, max_length=64)
     priority: Optional[str] = Field(default="NORMAL", max_length=32)
     response_due_date: Optional[datetime] = None
@@ -791,6 +917,8 @@ class CommItemUpdateIn(BaseModel):
     zone: Optional[str] = Field(default=None, max_length=128)
     title: Optional[str] = Field(default=None, min_length=5, max_length=255)
     short_description: Optional[str] = None
+    requester_name: Optional[str] = Field(default=None, max_length=128)
+    requester_phone: Optional[str] = Field(default=None, max_length=64)
     priority: Optional[str] = Field(default=None, max_length=32)
     response_due_date: Optional[datetime] = None
     assignee_user_id: Optional[int] = Field(default=None, ge=1)
@@ -922,7 +1050,42 @@ def _serialize_tech_detail(detail: TechDetail | None) -> dict[str, Any] | None:
     }
 
 
-def _serialize_item(row: CommItem, *, include_details: bool = True) -> dict[str, Any]:
+def _project_employer_org(db: Session | None, project_code: str | None) -> Organization | None:
+    if db is None:
+        return None
+    pcode = _upper(project_code)
+    if not pcode:
+        return None
+    return (
+        db.query(Organization)
+        .join(OrganizationProject, OrganizationProject.organization_id == Organization.id)
+        .filter(Organization.org_type == OrganizationType.EMPLOYER.value)
+        .filter(OrganizationProject.project_code == pcode)
+        .order_by(OrganizationProject.sort_order.asc(), Organization.name.asc(), Organization.id.asc())
+        .first()
+    )
+
+
+def _active_attachment_count(db: Session | None, item_id: int | None) -> int:
+    if db is None or not item_id:
+        return 0
+    return int(
+        db.query(func.count(ItemAttachment.id))
+        .filter(ItemAttachment.item_id == int(item_id))
+        .filter(func.lower(func.coalesce(ItemAttachment.validation_status, "")) != "deleted")
+        .scalar()
+        or 0
+    )
+
+
+def _serialize_item(
+    row: CommItem,
+    *,
+    include_details: bool = True,
+    db: Session | None = None,
+    user: User | None = None,
+) -> dict[str, Any]:
+    employer_org = _project_employer_org(db, row.project_code)
     payload = {
         "id": row.id,
         "item_no": row.item_no,
@@ -934,6 +1097,8 @@ def _serialize_item(row: CommItem, *, include_details: bool = True) -> dict[str,
         "zone": row.zone,
         "title": row.title,
         "short_description": row.short_description,
+        "requester_name": row.requester_name,
+        "requester_phone": row.requester_phone,
         "status_code": row.status_code,
         "priority": row.priority,
         "response_due_date": _to_iso(row.response_due_date),
@@ -943,6 +1108,9 @@ def _serialize_item(row: CommItem, *, include_details: bool = True) -> dict[str,
         "recipient_org_name": getattr(getattr(row, "recipient_org", None), "name", None),
         "audience_org_id": row.audience_org_id,
         "audience_org_name": getattr(getattr(row, "audience_org", None), "name", None),
+        "employer_org_id": getattr(employer_org, "id", None),
+        "employer_org_code": getattr(employer_org, "code", None),
+        "employer_org_name": getattr(employer_org, "name", None),
         "contractor_org_id": row.contractor_org_id,
         "consultant_org_id": row.consultant_org_id,
         "contract_clause_ref": row.contract_clause_ref,
@@ -962,6 +1130,7 @@ def _serialize_item(row: CommItem, *, include_details: bool = True) -> dict[str,
         "superseded_by_item_id": row.superseded_by_item_id,
         "created_by_id": row.created_by_id,
         "created_by_name": getattr(getattr(row, "created_by", None), "full_name", None),
+        "attachment_count": _active_attachment_count(db, row.id),
         "created_at": _to_iso(row.created_at),
         "updated_at": _to_iso(row.updated_at),
         "aging_days": _calc_aging_days(row),
@@ -971,6 +1140,8 @@ def _serialize_item(row: CommItem, *, include_details: bool = True) -> dict[str,
         payload["rfi"] = _serialize_rfi_detail(row.rfi_detail)
         payload["ncr"] = _serialize_ncr_detail(row.ncr_detail)
         payload["tech"] = _serialize_tech_detail(row.tech_detail)
+    if db is not None and user is not None:
+        payload["workflow_context"] = _workflow_context_for_user(db, user, row)
     return payload
 
 
@@ -1356,6 +1527,26 @@ def get_comm_items_catalog(
             raise HTTPException(status_code=403, detail="Access denied for organization scope")
     contractor_org_id = requested_org_id or int(getattr(user, "organization_id", 0) or 0) or None
     project_filter = _upper(project_code) or None
+    if project_filter:
+        enforce_scope_access(db, user, project_code=project_filter)
+    scope_filters = get_user_scope_filters(db, user)
+    projects_query = db.query(Project)
+    disciplines_query = db.query(Discipline)
+    if scope_filters.get("projects_restricted"):
+        projects_query = projects_query.filter(Project.code.in_(scope_filters.get("projects") or []))
+    if scope_filters.get("disciplines_restricted"):
+        disciplines_query = disciplines_query.filter(Discipline.code.in_(scope_filters.get("disciplines") or []))
+    projects = (
+        projects_query
+        .filter(Project.is_active.is_(True))
+        .order_by(Project.code.asc())
+        .all()
+    )
+    disciplines = (
+        disciplines_query
+        .order_by(Discipline.code.asc())
+        .all()
+    )
     approver_routes = _comm_item_approval_routes(
         db,
         contractor_org_id=contractor_org_id,
@@ -1405,6 +1596,26 @@ def get_comm_items_catalog(
         "attachment_slot_rules": ATTACHMENT_SLOT_RULES,
         "file_accept_matrix": FILE_ACCEPT_MATRIX,
         "default_status_by_type": DEFAULT_STATUS_BY_TYPE,
+        "projects": [
+            {
+                "code": row.code,
+                "project_code": row.code,
+                "name": row.name_e or row.name_p or row.code,
+                "name_e": row.name_e,
+                "name_p": row.name_p,
+            }
+            for row in projects
+        ],
+        "disciplines": [
+            {
+                "code": row.code,
+                "discipline_code": row.code,
+                "name": row.name_e or row.name_p or row.code,
+                "name_e": row.name_e,
+                "name_p": row.name_p,
+            }
+            for row in disciplines
+        ],
         "workflow_statuses": statuses_by_type,
         "workflow_transitions": [
             {
@@ -1569,7 +1780,7 @@ def list_comm_items(
         "total": total,
         "skip": skip,
         "limit": limit,
-        "data": [_serialize_item(row, include_details=True) for row in rows],
+        "data": [_serialize_item(row, include_details=True, db=db, user=user) for row in rows],
     }
 
 
@@ -1627,6 +1838,8 @@ def create_comm_item(
         zone=_norm(payload.zone) or None,
         title=_norm(payload.title),
         short_description=_norm(payload.short_description) or None,
+        requester_name=_norm(payload.requester_name) or None,
+        requester_phone=_norm(payload.requester_phone) or None,
         status_code=status_code,
         priority=priority,
         response_due_date=payload.response_due_date,
@@ -1691,7 +1904,7 @@ def create_comm_item(
 
     db.commit()
     saved = _load_item_or_404(db, item.id)
-    return {"ok": True, "data": _serialize_item(saved, include_details=True)}
+    return {"ok": True, "data": _serialize_item(saved, include_details=True, db=db, user=user)}
 
 
 @router.get("/{item_id}")
@@ -1702,7 +1915,7 @@ def get_comm_item(
 ):
     row = _load_item_or_404(db, item_id)
     _enforce_item_scope(db, user, row)
-    return {"ok": True, "data": _serialize_item(row, include_details=True)}
+    return {"ok": True, "data": _serialize_item(row, include_details=True, db=db, user=user)}
 
 
 @router.put("/{item_id}")
@@ -1759,6 +1972,22 @@ def update_comm_item(
             item=item,
             field_name="short_description",
             new_value=_norm(payload.short_description) or None,
+            changed_by_id=changed_by_id,
+        )
+    if "requester_name" in fields_set:
+        _set_item_field(
+            db,
+            item=item,
+            field_name="requester_name",
+            new_value=_norm(payload.requester_name) or None,
+            changed_by_id=changed_by_id,
+        )
+    if "requester_phone" in fields_set:
+        _set_item_field(
+            db,
+            item=item,
+            field_name="requester_phone",
+            new_value=_norm(payload.requester_phone) or None,
             changed_by_id=changed_by_id,
         )
     if "priority" in fields_set and payload.priority is not None:
@@ -1957,7 +2186,7 @@ def update_comm_item(
     _validate_business_rules(item)
     db.commit()
     saved = _load_item_or_404(db, item.id)
-    return {"ok": True, "data": _serialize_item(saved, include_details=True)}
+    return {"ok": True, "data": _serialize_item(saved, include_details=True, db=db, user=user)}
 
 
 def _enforce_transition_actor(
@@ -1971,10 +2200,13 @@ def _enforce_transition_actor(
 ) -> None:
     if _has_full_access(user):
         return
+    active_party = _active_party_for_item(db, item)
     if to_status == "SUBMITTED":
         _require_sender(db, user, item)
         if from_status not in {"DRAFT", "RETURNED"}:
             raise HTTPException(status_code=409, detail="Submit is allowed only from DRAFT or RETURNED.")
+        if active_party != "requester":
+            raise HTTPException(status_code=409, detail="Submit is allowed only when the requester has the active turn.")
         return
     if to_status == "RETURNED":
         if not _norm(note):
@@ -1988,9 +2220,11 @@ def _enforce_transition_actor(
         raise HTTPException(status_code=409, detail="Return is allowed only from SUBMITTED or RESPONDED.")
     if to_status == "RESPONDED":
         _require_recipient(db, user, item)
-        if from_status != "SUBMITTED":
-            raise HTTPException(status_code=409, detail="Respond is allowed only from SUBMITTED.")
-        return
+        if from_status == "SUBMITTED":
+            return
+        if from_status == "RETURNED" and active_party == "responder":
+            return
+        raise HTTPException(status_code=409, detail="Respond is allowed only when the responder has the active turn.")
     if to_status == "CLOSED":
         _require_sender(db, user, item)
         if from_status != "RESPONDED":
@@ -2015,7 +2249,13 @@ def _apply_item_transition(
         raise HTTPException(status_code=400, detail="Supersede action is disabled for RFI/NCR workflow.")
 
     _validate_status_exists(db, item.item_type, to_status)
-    transition = _validate_transition_exists(db, item.item_type, from_status, to_status)
+    try:
+        transition = _validate_transition_exists(db, item.item_type, from_status, to_status)
+    except HTTPException:
+        if from_status == "RETURNED" and to_status == "RESPONDED" and _active_party_for_item(db, item) == "responder":
+            transition = _validate_transition_exists(db, item.item_type, "SUBMITTED", "RESPONDED")
+        else:
+            raise
     _ensure_positive_note_if_required(note, transition)
     _enforce_transition_actor(db, user, item, from_status=from_status, to_status=to_status, note=note)
 
@@ -2069,7 +2309,7 @@ def transition_comm_item(
     )
     db.commit()
     saved = _load_item_or_404(db, item.id)
-    return {"ok": True, "data": _serialize_item(saved, include_details=True)}
+    return {"ok": True, "data": _serialize_item(saved, include_details=True, db=db, user=user)}
 
 
 @router.post("/{item_id}/respond")
@@ -2083,8 +2323,8 @@ def respond_comm_item(
     _enforce_item_scope(db, user, item)
     _enforce_mutable_item(item)
     _require_recipient(db, user, item)
-    if _upper(item.status_code) != "SUBMITTED":
-        raise HTTPException(status_code=409, detail="Only SUBMITTED items can be responded.")
+    if not _response_editable_for_user(db, user, item):
+        raise HTTPException(status_code=409, detail="Response can be edited only when the responder has the active turn.")
 
     item_type = _upper(item.item_type)
     if item_type == "RFI":
@@ -2116,7 +2356,7 @@ def respond_comm_item(
     _apply_item_transition(db, item=item, user=user, to_status_code="RESPONDED", note=payload.note)
     db.commit()
     saved = _load_item_or_404(db, item.id)
-    return {"ok": True, "data": _serialize_item(saved, include_details=True)}
+    return {"ok": True, "data": _serialize_item(saved, include_details=True, db=db, user=user)}
 
 
 @router.get("/{item_id}/timeline")
@@ -2259,6 +2499,7 @@ def upload_comm_item_attachment(
     normalized_kind = _normalize_attachment_file_kind(file_kind)
     normalized_scope_code = _normalize_attachment_scope_code(scope_code)
     normalized_slot_code = _resolve_attachment_slot_code(item.item_type, normalized_scope_code, slot_code)
+    _enforce_attachment_upload_party(db, user, item, normalized_scope_code)
     now = datetime.utcnow()
     original_name = safe_name(file.filename)
     unique_name = safe_name(f"{now.strftime('%Y%m%d%H%M%S%f')}_{original_name}")

@@ -12,7 +12,9 @@ from app.api.dependencies import (
     has_permission_for_user,
 )
 from app.db.models import (
+    Block,
     Discipline,
+    Level,
     Organization,
     OrganizationContract,
     PermitQcControlItem,
@@ -111,6 +113,36 @@ def serialize_discipline_option(row: Discipline) -> dict[str, Any]:
     return {"code": row.code, "name": label}
 
 
+def serialize_block_option(row: Block) -> dict[str, Any]:
+    label = _norm(getattr(row, "name_p", None)) or _norm(getattr(row, "name_e", None)) or _norm(getattr(row, "code", None))
+    return {
+        "id": row.id,
+        "project_code": row.project_code,
+        "code": row.code,
+        "value": label,
+        "name": label,
+        "label": label,
+        "name_e": row.name_e,
+        "name_p": row.name_p,
+        "sort_order": row.sort_order,
+    }
+
+
+def serialize_floor_option(row: Level) -> dict[str, Any]:
+    code = _upper(getattr(row, "code", None))
+    label_name = _norm(getattr(row, "name_p", None)) or _norm(getattr(row, "name_e", None))
+    label = " - ".join(part for part in [code, label_name] if part) or code
+    return {
+        "code": code,
+        "value": code,
+        "name": label,
+        "label": label,
+        "name_e": row.name_e,
+        "name_p": row.name_p,
+        "sort_order": row.sort_order,
+    }
+
+
 def work_package_options(
     db: Session,
     *,
@@ -195,7 +227,7 @@ def permit_catalog(
         db,
         user,
         project_column=PermitQcPermit.project_code,
-        discipline_column=PermitQcPermit.discipline_code,
+        discipline_column=None,
     )
     if module == "contractor":
         query = apply_organization_query_filters(
@@ -219,8 +251,6 @@ def permit_catalog(
     discipline_value = _upper(discipline_code)
     if project_value:
         query = query.filter(PermitQcPermit.project_code == project_value)
-    if discipline_value:
-        query = query.filter(PermitQcPermit.discipline_code == discipline_value)
     topic_value = topic_code(topic_code_value)
     work_value = _upper(work_package) or None
     if topic_value:
@@ -246,11 +276,11 @@ def permit_catalog(
             raise HTTPException(status_code=403, detail="Selected contract is not available for this contractor.")
 
     template_scope_assignments: list[PermitQcTemplateAssignment] = []
-    if module == "contractor" and project_value and discipline_value:
+    if module == "contractor" and project_value:
         templates, template_scope_assignments = eligible_templates_for_permit_scope(
             db,
             project_code=project_value,
-            discipline_code=discipline_value,
+            discipline_code=None,
             topic_code=topic_value,
             work_package=work_value,
             contractor_org_id=requested_contractor_org_id,
@@ -261,10 +291,6 @@ def permit_catalog(
         if project_value:
             template_query = template_query.filter(
                 or_(PermitQcTemplate.project_code == project_value, PermitQcTemplate.project_code.is_(None))
-            )
-        if discipline_value:
-            template_query = template_query.filter(
-                or_(PermitQcTemplate.discipline_code == discipline_value, PermitQcTemplate.discipline_code.is_(None))
             )
         if topic_value:
             template_query = template_query.filter(
@@ -306,10 +332,29 @@ def permit_catalog(
     )
     disciplines = discipline_query.order_by(Discipline.code.asc()).limit(500).all()
 
+    block_query = db.query(Block).filter(Block.is_active.is_(True))
+    if work_project_value:
+        block_query = block_query.filter(Block.project_code == work_project_value)
+    else:
+        block_query = apply_scope_query_filters(
+            block_query,
+            db,
+            user,
+            project_column=Block.project_code,
+            discipline_column=None,
+        )
+    blocks = (
+        block_query
+        .order_by(Block.project_code.asc(), Block.sort_order.asc(), Block.code.asc())
+        .limit(500)
+        .all()
+    )
+    floors = db.query(Level).order_by(Level.sort_order.asc(), Level.code.asc()).limit(500).all()
+
     work_packages = work_package_options(
         db,
         project_code=work_project_value,
-        discipline_code=discipline_value,
+        discipline_code=None,
         organization_id=requested_contractor_org_id,
         organization_contract_id=organization_contract_id,
     )
@@ -399,6 +444,9 @@ def permit_catalog(
         "approval_routes_required": approval_routes_required,
         "approval_routes_missing": bool(approval_routes_required and not approver_organizations),
         "work_packages": work_packages,
+        "blocks": [serialize_block_option(row) for row in blocks],
+        "floors": [serialize_floor_option(row) for row in floors],
+        "floor_catalog": [serialize_floor_option(row) for row in floors],
         "topics": [serialize_topic(row) for row in topics],
         "control_items": [serialize_control_item(row) for row in control_items] if module == "contractor" else [],
         "template_assignments": [serialize_template_assignment(row) for row in assignments],

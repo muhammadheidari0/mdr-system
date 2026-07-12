@@ -516,7 +516,7 @@
           <div class="storage-openproject-head">
             <div class="storage-openproject-title-wrap">
               <h4 class="storage-openproject-title">Power BI</h4>
-              <div class="form-help">کلید فقط‌خواندنی برای refresh داشبوردها. این کلید فقط روی خروجی CSV گزارش کارگاهی کار می‌کند.</div>
+              <div class="form-help">کلید فقط‌خواندنی برای refresh داشبوردها. این کلید روی خروجی‌های CSV آماده Power Query کار می‌کند.</div>
             </div>
             <div class="general-form-actions settings-inline-actions">
               <button class="btn btn-secondary" type="button" data-integrations-action="refresh-power-bi-tokens">Refresh</button>
@@ -565,13 +565,17 @@
                     <div class="powerbi-section-limit">
                       <label class="form-label-sm">محدود به جدول‌های گزارش</label>
                       <div class="powerbi-check-grid">
-                        <label><input type="checkbox" data-powerbi-section-limit value="general"> خلاصه عمومی</label>
-                        <label><input type="checkbox" data-powerbi-section-limit value="manpower"> نفرات</label>
-                        <label><input type="checkbox" data-powerbi-section-limit value="equipment"> تجهیزات</label>
-                        <label><input type="checkbox" data-powerbi-section-limit value="material"> مصالح</label>
-                        <label><input type="checkbox" data-powerbi-section-limit value="activity"> فعالیت</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="site_general"> گزارش کارگاهی / خلاصه عمومی</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="site_manpower"> گزارش کارگاهی / نفرات</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="site_equipment"> گزارش کارگاهی / تجهیزات</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="site_material"> گزارش کارگاهی / مصالح</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="site_activity"> گزارش کارگاهی / فعالیت</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="site_issue"> گزارش کارگاهی / مسائل</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="material_requests"> گزارش مدیریت مصالح</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="payment_work_report"> گزارش کارکرد / BOQ</label>
+                        <label><input type="checkbox" data-powerbi-section-limit value="comm_table"> گزارش مکاتبات</label>
                       </div>
-                      <div class="form-help">اگر چیزی انتخاب نشود، این کلید همه جدول‌های گزارش کارگاهی را می‌خواند.</div>
+                      <div class="form-help">اگر چیزی انتخاب نشود، این کلید همه جدول‌های آماده Power Query را می‌خواند.</div>
                     </div>
                   </div>
                 </details>
@@ -597,11 +601,15 @@
                   <div>
                     <label class="form-label-sm">جدول خروجی</label>
                     <select id="powerBiQuerySectionSelect" class="form-input">
-                      <option value="general">خلاصه عمومی</option>
-                      <option value="manpower">نفرات / نقش‌ها</option>
-                      <option value="equipment">تجهیزات</option>
-                      <option value="material">مصالح</option>
-                      <option value="activity">فعالیت</option>
+                      <option value="site_general">گزارش کارگاهی / خلاصه عمومی</option>
+                      <option value="site_manpower">گزارش کارگاهی / نفرات</option>
+                      <option value="site_equipment">گزارش کارگاهی / تجهیزات</option>
+                      <option value="site_material">گزارش کارگاهی / مصالح</option>
+                      <option value="site_activity">گزارش کارگاهی / فعالیت</option>
+                      <option value="site_issue">گزارش کارگاهی / مسائل</option>
+                      <option value="material_requests">گزارش مدیریت مصالح</option>
+                      <option value="payment_work_report">گزارش کارکرد / BOQ</option>
+                      <option value="comm_table">گزارش مکاتبات</option>
                     </select>
                     <div class="form-help">این انتخاب فقط Power Query را عوض می‌کند، نه مجوز کلید را.</div>
                   </div>

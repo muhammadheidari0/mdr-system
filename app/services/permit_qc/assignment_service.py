@@ -63,11 +63,11 @@ def assignment_scope_values(
     payload_discipline_code: str | None,
     assignment: Any | None,
 ) -> tuple[str | None, str | None]:
-    """Resolve the effective project/discipline for a permit assignment.
+    """Resolve the effective project for a permit assignment.
 
-    Assignment values are locks. If an assignment has a project or discipline,
-    it wins over the payload. If a project is intentionally generic on the
-    assignment, the payload project from the permit work/location step is used.
+    Assignment project values remain locks. Discipline is legacy metadata for
+    templates/assignments and is copied when present, but it is no longer a
+    Permit/QC scope restriction.
     """
 
     return (
@@ -161,7 +161,7 @@ def serialize_permit_scope_option(row: PermitQcTemplateAssignment) -> dict[str, 
         "station_count": len(stations),
         "check_count": sum(len(station.checks or []) for station in stations),
         "project_locked": bool(_upper(row.project_code)),
-        "can_create": bool(_upper(row.discipline_code)),
+        "can_create": True,
     }
 
 
@@ -188,7 +188,6 @@ def permit_scope_options(
         .filter(
             PermitQcTemplateAssignment.is_active.is_(True),
             PermitQcTemplate.is_active.is_(True),
-            PermitQcTemplateAssignment.discipline_code.isnot(None),
         )
     )
     if contractor_value:
@@ -278,7 +277,7 @@ def prepare_assignment_preview_scope(
         raise HTTPException(status_code=400, detail="Selected work package does not match the selected template assignment.")
 
     scope_project, scope_discipline = assignment_scope_values(project_code, discipline_code, requested_assignment)
-    scope_incomplete = not bool(scope_project and scope_discipline)
+    scope_incomplete = not bool(scope_project)
     preview_template = None
     if scope_incomplete:
         preview_template_id = template_id or getattr(requested_assignment, "template_id", None)
@@ -327,22 +326,20 @@ def assignment_matches_permit_scope(
     row: PermitQcTemplateAssignment,
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
     work_package: str | None = None,
     contractor_org_id: int | None = None,
     organization_contract_id: int | None = None,
 ) -> bool:
     project_value = _upper(project_code)
-    discipline_value = _upper(discipline_code)
+    del discipline_code
     topic_value = _topic_code(topic_code)
     work_value = _upper(work_package) or None
     contractor_value = int(contractor_org_id or 0) or None
     contract_value = int(organization_contract_id or 0) or None
 
     if _upper(row.project_code) and _upper(row.project_code) != project_value:
-        return False
-    if _upper(row.discipline_code) and _upper(row.discipline_code) != discipline_value:
         return False
     effective_topic = template_assignment_effective_topic(row)
     if topic_value and effective_topic and effective_topic != topic_value:
@@ -360,14 +357,14 @@ def template_assignment_rank(
     row: PermitQcTemplateAssignment,
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None,
     work_package: str | None,
     contractor_org_id: int | None,
     organization_contract_id: int | None,
 ) -> tuple[int, int, int, int]:
     project_value = _upper(project_code)
-    discipline_value = _upper(discipline_code)
+    del discipline_code
     topic_value = _topic_code(topic_code)
     work_value = _upper(work_package) or None
     contractor_value = int(contractor_org_id or 0) or None
@@ -389,13 +386,12 @@ def template_assignment_rank(
         category = 3
     elif topic_value and effective_topic == topic_value:
         category = 2
-    elif _upper(row.project_code) == project_value or _upper(row.discipline_code) == discipline_value:
+    elif _upper(row.project_code) == project_value:
         category = 1
     specificity = sum(
         1
         for value in (
             row.project_code,
-            row.discipline_code,
             effective_topic,
             row.work_package,
             row.contractor_org_id,
@@ -410,14 +406,14 @@ def matching_template_assignments_for_scope(
     db: Session,
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
     work_package: str | None = None,
     contractor_org_id: int | None = None,
     organization_contract_id: int | None = None,
 ) -> list[PermitQcTemplateAssignment]:
     project_value = _upper(project_code)
-    discipline_value = _upper(discipline_code)
+    del discipline_code
     topic_value = _topic_code(topic_code)
     work_value = _upper(work_package) or None
     contractor_value = int(contractor_org_id or 0) or None
@@ -432,10 +428,6 @@ def matching_template_assignments_for_scope(
             or_(
                 PermitQcTemplateAssignment.project_code == project_value,
                 PermitQcTemplateAssignment.project_code.is_(None),
-            ),
-            or_(
-                PermitQcTemplateAssignment.discipline_code == discipline_value,
-                PermitQcTemplateAssignment.discipline_code.is_(None),
             ),
         )
     )
@@ -479,7 +471,7 @@ def matching_template_assignments_for_scope(
         key=lambda row: template_assignment_rank(
             row,
             project_code=project_value,
-            discipline_code=discipline_value,
+            discipline_code=None,
             topic_code=topic_value,
             work_package=work_value,
             contractor_org_id=contractor_value,
@@ -494,11 +486,11 @@ def _legacy_template_candidates_for_scope(
     db: Session,
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
 ) -> list[PermitQcTemplate]:
     project_value = _upper(project_code)
-    discipline_value = _upper(discipline_code)
+    del discipline_code
     topic_value = _topic_code(topic_code)
 
     rows_query = (
@@ -506,10 +498,6 @@ def _legacy_template_candidates_for_scope(
         .filter(
             PermitQcTemplate.is_active.is_(True),
             or_(PermitQcTemplate.project_code == project_value, PermitQcTemplate.project_code.is_(None)),
-            or_(
-                PermitQcTemplate.discipline_code == discipline_value,
-                PermitQcTemplate.discipline_code.is_(None),
-            ),
         )
     )
     if topic_value:
@@ -520,8 +508,6 @@ def _legacy_template_candidates_for_scope(
         score = 0
         if _upper(row.project_code) == project_value:
             score += 4
-        if _upper(row.discipline_code) == discipline_value:
-            score += 2
         if topic_value and _upper(row.topic_code) == topic_value:
             score += 3
         if bool(row.is_default):
@@ -536,18 +522,15 @@ def legacy_template_allows_scope(
     template: PermitQcTemplate,
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
 ) -> bool:
     project_value = _upper(project_code)
-    discipline_value = _upper(discipline_code)
+    del discipline_code
     topic_value = _topic_code(topic_code)
     template_project = _upper(template.project_code)
-    template_discipline = _upper(template.discipline_code)
     template_topic = _topic_code(template.topic_code)
     if template_project and template_project != project_value:
-        return False
-    if template_discipline and template_discipline != discipline_value:
         return False
     if topic_value:
         return not template_topic or template_topic == topic_value
@@ -558,7 +541,7 @@ def eligible_templates_for_permit_scope(
     db: Session,
     *,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
     work_package: str | None = None,
     contractor_org_id: int | None = None,
@@ -601,7 +584,7 @@ def resolve_template_for_permit(
     template_id: int | None,
     template_assignment_id: int | None = None,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
     work_package: str | None = None,
     contractor_org_id: int | None = None,
@@ -627,7 +610,7 @@ def resolve_template_and_assignment_for_permit(
     template_id: int | None,
     template_assignment_id: int | None = None,
     project_code: str,
-    discipline_code: str,
+    discipline_code: str | None,
     topic_code: str | None = None,
     work_package: str | None = None,
     contractor_org_id: int | None = None,
@@ -695,7 +678,7 @@ def resolve_template_and_assignment_for_permit(
             return requested_template, None
         raise HTTPException(
             status_code=400,
-            detail="Selected template is not compatible with this project/discipline/topic.",
+            detail="Selected template is not compatible with this project/topic.",
         )
 
     if assignments:

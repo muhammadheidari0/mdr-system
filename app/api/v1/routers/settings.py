@@ -1,7 +1,6 @@
 # app/api/v1/routers/settings.py
 from __future__ import annotations
 
-import csv
 import io
 import json
 import re
@@ -12,7 +11,7 @@ import traceback  # ✅ برای لاگ خطاهای دقیق
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, inspect
+from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 from sqlalchemy.exc import IntegrityError
 
@@ -25,15 +24,6 @@ from app.core.organizations import (
     PERMISSION_CATEGORIES,
     normalize_permission_category,
 )
-from app.core.access_matrix import (
-    CANONICAL_MATRIX_ROLES,
-    CANONICAL_PERMISSION_CATEGORIES,
-    build_navigation_diagnostics,
-    build_navigation_state,
-    default_permission_matrix_for_category,
-)
-from app.core.roles import MATRIX_ROLES
-from app.core.permission_catalog import feature_catalog, permission_keys, permission_meta_list
 from app.db.models import (
     Project, Phase, Discipline, Package, Level,
     SettingsKV, Block, MdrCategory, DocStatus, User as DbUser, Organization, WorkboardItem,
@@ -43,37 +33,32 @@ from app.db.models import (
     UserProjectScope, UserDisciplineScope,
     SettingsAuditLog,
     PowerBiApiToken,
-    ArchiveFile, Correspondence, CorrespondenceAction, CorrespondenceAttachment,
+    Correspondence, CorrespondenceAction, CorrespondenceAttachment,
     CorrespondenceCategory, CorrespondenceDepartment, DocumentTag, IssuingEntity,
     WorkflowStatus, WorkflowTransition, TechSubtype, ReviewResult,
-    SiteLogActivityCatalog, SiteLogRoleCatalog, SiteLogWorkSectionCatalog, SiteLogEquipmentCatalog, SiteLogMaterialCatalog, SiteLogEquipmentStatusCatalog,
+    SiteLogActivityCatalog, SiteLogRoleCatalog, SiteLogWorkSectionCatalog, SiteLogLocationCatalog, SiteLogEquipmentCatalog, SiteLogMaterialCatalog, SiteLogUnitCatalog, SiteLogEquipmentStatusCatalog,
     SiteLogAttachmentTypeCatalog, SiteLogIssueTypeCatalog, SiteLogShiftCatalog, SiteLogWeatherCatalog,
-    SiteLogActivityPmsMapping, SiteLogActivityPmsStep, SiteLogPmsTemplate, SiteLogPmsTemplateStep,
+    SiteLogActivityPaymentItem, SiteLogActivityPmsMapping, SiteLogActivityPmsStep, SiteLogPmsTemplate, SiteLogPmsTemplateStep,
+    PaymentContractItem,
 )
 
 # ✅ استفاده از سرویس Seed
 from app.services import seed_service
+from app.services import site_log_activity_catalog as activity_catalog_service
+from app.services import organizations_settings as organizations_settings_service
+from app.services import permissions_settings as permissions_settings_service
+from app.services import settings_storage as settings_storage_service
 from app.services.storage_policy import (
     DEFAULT_BIM_REVIT_INTEGRATION,
-    DEFAULT_STORAGE_INTEGRATIONS,
-    DEFAULT_STORAGE_POLICY,
     get_bim_revit_integration,
-    get_storage_integrations,
-    get_storage_policy,
-    resolve_primary_storage_provider,
     set_bim_revit_integration,
-    set_storage_integrations,
-    set_storage_policy,
 )
 from app.services.bim_revit_security import encrypt_plugin_secret, generate_plugin_secret
 from app.services.power_bi_tokens import (
-    POWER_BI_SITE_LOG_SCOPE,
+    POWER_BI_DEFAULT_SCOPES,
     create_power_bi_token,
     serialize_power_bi_token,
 )
-from app.services.storage_sync import resolve_nextcloud_runtime, resolve_openproject_runtime
-from app.services.storage import StorageManager
-from app.services.access_control import resolve_effective_access
 from app.services import tag_service
 from app.services.transmittal_options import (
     get_transmittal_parties,
@@ -93,13 +78,6 @@ KV_RESERVED_KEYS = {
     "rbac.user_scope.v1",
 }
 KV_ALLOWED_WRITE_PREFIXES = ("ui.", "feature.", "custom.")
-STORAGE_PATH_MDR_KEY = "mdr_storage_path"
-STORAGE_PATH_CORRESPONDENCE_KEY = "correspondence_storage_path"
-STORAGE_PATH_SITE_LOG_KEY = "site_log_storage_path"
-DEFAULT_MDR_STORAGE_PATH = "./files/technical"
-DEFAULT_CORRESPONDENCE_STORAGE_PATH = "./files/correspondence"
-
-
 # -----------------------------
 # Helpers
 # -----------------------------
@@ -351,7 +329,9 @@ class OrganizationContractIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     contract_number: Optional[str] = Field(default=None, max_length=128)
     subject: Optional[str] = Field(default=None, max_length=500)
+    project_code: Optional[str] = Field(default=None, max_length=50)
     block_id: Optional[int] = Field(default=None, ge=1)
+    block_ids: Optional[List[int]] = None
 
 
 class OrganizationApprovalRouteIn(BaseModel):
@@ -374,6 +354,7 @@ class OrganizationIn(BaseModel):
     org_type: str = Field(default="contractor", min_length=1, max_length=32)
     parent_id: Optional[int] = Field(default=None, ge=1)
     is_active: bool = True
+    project_codes: Optional[List[str]] = None
     contracts: Optional[List[OrganizationContractIn]] = None
     approval_routes: Optional[List[OrganizationApprovalRouteIn]] = None
 
@@ -401,8 +382,10 @@ class UserPermissionScopeIn(BaseModel):
 class SiteLogCatalogUpsertIn(BaseModel):
     catalog_type: str = Field(..., min_length=1, max_length=32)
     id: Optional[int] = Field(default=None, ge=1)
-    code: str = Field(..., min_length=1, max_length=32)
+    project_code: Optional[str] = Field(default=None, max_length=50)
+    code: Optional[str] = Field(default=None, max_length=32)
     label: str = Field(..., min_length=1, max_length=255)
+    floor_code: Optional[str] = Field(default=None, max_length=20)
     category: Optional[str] = Field(default=None, max_length=128)
     main_group: Optional[str] = Field(default=None, max_length=255)
     subgroup: Optional[str] = Field(default=None, max_length=255)
@@ -412,8 +395,10 @@ class SiteLogCatalogUpsertIn(BaseModel):
 
 
 class SiteLogCatalogBulkItemIn(BaseModel):
+    project_code: Optional[str] = Field(default=None, max_length=50)
     code: Optional[str] = Field(default=None, max_length=128)
     label: str = Field(..., min_length=1, max_length=255)
+    floor_code: Optional[str] = Field(default=None, max_length=20)
     category: Optional[str] = Field(default=None, max_length=128)
     main_group: Optional[str] = Field(default=None, max_length=255)
     subgroup: Optional[str] = Field(default=None, max_length=255)
@@ -438,6 +423,7 @@ class SiteLogActivityCatalogUpsertIn(BaseModel):
     project_code: str = Field(..., min_length=1, max_length=50)
     organization_id: Optional[int] = Field(default=None, ge=1)
     organization_contract_id: Optional[int] = Field(default=None, ge=1)
+    payment_contract_item_id: Optional[int] = Field(default=None, ge=1)
     activity_code: str = Field(..., min_length=1, max_length=64)
     activity_title: str = Field(..., min_length=1, max_length=255)
     activity_type: Optional[str] = Field(default=None, max_length=128)
@@ -447,6 +433,7 @@ class SiteLogActivityCatalogUpsertIn(BaseModel):
     work_package: Optional[str] = Field(default=None, max_length=64)
     default_quantity: Optional[float] = Field(default=None, ge=0)
     default_location: Optional[str] = Field(default=None, max_length=255)
+    direction_location: Optional[str] = Field(default=None, max_length=255)
     default_unit: Optional[str] = Field(default=None, max_length=64)
     sort_order: int = 0
     is_active: bool = True
@@ -454,6 +441,39 @@ class SiteLogActivityCatalogUpsertIn(BaseModel):
 
 class SiteLogActivityCatalogDeleteIn(BaseModel):
     id: int = Field(..., ge=1)
+
+
+class PaymentContractItemUpsertIn(BaseModel):
+    id: Optional[int] = Field(default=None, ge=1)
+    project_code: str = Field(..., min_length=1, max_length=50)
+    organization_id: Optional[int] = Field(default=None, ge=1)
+    organization_contract_id: Optional[int] = Field(default=None, ge=1)
+    item_code: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(..., min_length=1)
+    description: Optional[str] = None
+    unit: Optional[str] = Field(default=None, max_length=64)
+    contract_quantity: Optional[float] = Field(default=None, ge=0)
+    unit_rate: Optional[float] = Field(default=None, ge=0)
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class PaymentContractItemDeleteIn(BaseModel):
+    id: int = Field(..., ge=1)
+
+
+class SiteLogActivityCatalogBulkUpdateIn(BaseModel):
+    activity_ids: List[int] = Field(..., min_length=1)
+    organization_id: Optional[int] = Field(default=None, ge=1)
+    organization_contract_id: Optional[int] = Field(default=None, ge=1)
+    payment_contract_item_id: Optional[int] = Field(default=None, ge=1)
+    payment_contract_item_ids: Optional[List[int]] = None
+    work_package: Optional[str] = Field(default=None, max_length=64)
+
+
+class SiteLogActivityBoqDeleteIn(BaseModel):
+    activity_id: int = Field(..., ge=1)
+    payment_contract_item_id: int = Field(..., ge=1)
 
 
 class SiteLogPmsStepIn(BaseModel):
@@ -487,7 +507,8 @@ class SiteLogPmsMappingApplyIn(BaseModel):
 
 
 class SiteLogPmsMappingDeleteIn(BaseModel):
-    activity_id: int = Field(..., ge=1)
+    activity_id: Optional[int] = Field(default=None, ge=1)
+    activity_ids: List[int] = Field(default_factory=list)
 
 
 class SiteLogPmsMappingReapplyIn(BaseModel):
@@ -515,8 +536,10 @@ def _db_has_table(db: Session, table_name: str) -> bool:
 SITE_LOG_CATALOG_MODELS: Dict[str, Any] = {
     "role": SiteLogRoleCatalog,
     "work_section": SiteLogWorkSectionCatalog,
+    "location": SiteLogLocationCatalog,
     "equipment": SiteLogEquipmentCatalog,
     "material": SiteLogMaterialCatalog,
+    "unit": SiteLogUnitCatalog,
     "equipment_status": SiteLogEquipmentStatusCatalog,
     "attachment_type": SiteLogAttachmentTypeCatalog,
     "issue_type": SiteLogIssueTypeCatalog,
@@ -528,6 +551,7 @@ SITE_LOG_CATALOG_TITLES: Dict[str, str] = {
     "role": "فهرست نقش‌ها",
     "equipment": "فهرست تجهیزات",
     "material": "فهرست مصالح",
+    "unit": "فهرست واحدها",
     "equipment_status": "فهرست وضعیت تجهیزات",
     "attachment_type": "فهرست نوع پیوست گزارش",
     "issue_type": "فهرست نوع موانع",
@@ -541,6 +565,7 @@ SITE_LOG_CATALOG_TITLES.update(
 
 
 SITE_LOG_CATALOG_TITLES["work_section"] = "فهرست واحد / بخش کاری نفرات"
+SITE_LOG_CATALOG_TITLES["location"] = "فهرست محل‌های پروژه"
 
 
 SITE_LOG_BULK_CATALOG_PREFIXES: Dict[str, str] = {
@@ -561,6 +586,7 @@ def _site_log_catalog_model(catalog_type: str):
 
 
 SITE_LOG_MATERIAL_EXTRA_COLUMNS = ("category", "main_group", "subgroup", "unit")
+SITE_LOG_LOCATION_EXTRA_COLUMNS = ("floor_code",)
 
 
 def _site_log_catalog_column_names(db: Session, catalog_type: str) -> set[str]:
@@ -578,11 +604,22 @@ def _site_log_catalog_supports_material_meta(db: Session, catalog_type: str) -> 
     return all(name in column_names for name in SITE_LOG_MATERIAL_EXTRA_COLUMNS)
 
 
+def _site_log_catalog_supports_location_floor(db: Session, catalog_type: str) -> bool:
+    if _normalize_site_log_catalog_type_or_400(catalog_type) != "location":
+        return False
+    column_names = _site_log_catalog_column_names(db, "location")
+    return all(name in column_names for name in SITE_LOG_LOCATION_EXTRA_COLUMNS)
+
+
 def _site_log_catalog_query(db: Session, catalog_type: str):
     model = _site_log_catalog_model(catalog_type)
     if catalog_type == "material" and not _site_log_catalog_supports_material_meta(db, catalog_type):
         return db.query(model).options(
             load_only(model.id, model.code, model.label, model.sort_order, model.is_active)
+        )
+    if catalog_type == "location" and not _site_log_catalog_supports_location_floor(db, catalog_type):
+        return db.query(model).options(
+            load_only(model.id, model.project_code, model.code, model.label, model.sort_order, model.is_active)
         )
     return db.query(model)
 
@@ -590,14 +627,44 @@ def _site_log_catalog_query(db: Session, catalog_type: str):
 def _apply_material_catalog_meta(row: Any, payload: Any, *, enabled: bool) -> None:
     if not enabled:
         return
-    provided_fields = set(getattr(payload, "__fields_set__", set()) or getattr(payload, "model_fields_set", set()) or set())
+    raw_fields = payload.model_fields_set if hasattr(payload, "model_fields_set") else getattr(payload, "__fields_set__", set())
+    provided_fields = set(raw_fields or set())
     for field_name in SITE_LOG_MATERIAL_EXTRA_COLUMNS:
         if field_name not in provided_fields:
             continue
         setattr(row, field_name, _norm(getattr(payload, field_name, None)) or None)
 
 
-def _new_site_log_catalog_row(db: Session, catalog_type: str, code: str):
+def _level_label(row: Any) -> str:
+    if not row:
+        return ""
+    code = _upper(getattr(row, "code", None))
+    label = _norm(getattr(row, "name_p", None)) or _norm(getattr(row, "name_e", None))
+    return " - ".join(part for part in (code, label) if part)
+
+
+def _serialize_level_option(row: Level) -> Dict[str, Any]:
+    return {
+        "code": _upper(row.code),
+        "value": _upper(row.code),
+        "label": _level_label(row) or _upper(row.code),
+        "name_e": _norm(row.name_e) or None,
+        "name_p": _norm(row.name_p) or None,
+        "sort_order": int(row.sort_order or 0),
+    }
+
+
+def _normalize_location_floor_or_400(db: Session, floor_code: str | None) -> str | None:
+    code = _upper(floor_code)
+    if not code:
+        return None
+    level = db.query(Level).filter(func.upper(Level.code) == code).first()
+    if not level:
+        raise HTTPException(status_code=400, detail=f"طبقه {code} در فهرست طبقات سیستم ثبت نشده است.")
+    return _upper(level.code)
+
+
+def _new_site_log_catalog_row(db: Session, catalog_type: str, code: str, *, project_code: str | None = None):
     model = _site_log_catalog_model(catalog_type)
     if catalog_type == "material" and not _site_log_catalog_supports_material_meta(db, catalog_type):
         db.execute(
@@ -610,7 +677,7 @@ def _new_site_log_catalog_row(db: Session, catalog_type: str, code: str):
         )
         db.flush()
         return _site_log_catalog_query(db, catalog_type).filter(func.upper(model.code) == code).order_by(model.id.desc()).first()
-    row = model(code=code)
+    row = model(code=code, **({"project_code": project_code} if catalog_type == "location" else {}))
     db.add(row)
     return row
 
@@ -635,10 +702,15 @@ def _next_site_log_bulk_code(db: Session, model: Any, prefix: str, used_codes: s
 
 def _serialize_site_log_catalog_row(row: Any) -> Dict[str, Any]:
     loaded = getattr(row, "__dict__", {}) or {}
+    floor_code = _upper(loaded.get("floor_code")) if "floor_code" in loaded else None
+    floor_row = loaded.get("floor")
     return {
         "id": int(getattr(row, "id", 0) or 0),
+        "project_code": _upper(getattr(row, "project_code", None)) or None,
         "code": _upper(getattr(row, "code", None)),
         "label": _norm(getattr(row, "label", None)),
+        "floor_code": floor_code,
+        "floor_label": _level_label(floor_row) if floor_row else floor_code,
         "category": _norm(loaded.get("category")) or None,
         "main_group": _norm(loaded.get("main_group")) or None,
         "subgroup": _norm(loaded.get("subgroup")) or None,
@@ -650,11 +722,15 @@ def _serialize_site_log_catalog_row(row: Any) -> Dict[str, Any]:
 
 def _load_site_log_catalog_items(db: Session, catalog_type: str) -> List[Dict[str, Any]]:
     model = _site_log_catalog_model(catalog_type)
-    rows = (
-        _site_log_catalog_query(db, catalog_type)
-        .order_by(model.sort_order.asc(), model.code.asc(), model.id.asc())
-        .all()
-    )
+    if not _db_has_table(db, model.__tablename__):
+        return []
+    order_columns = [model.sort_order.asc(), model.code.asc(), model.id.asc()]
+    if catalog_type == "location":
+        order_columns.insert(0, model.project_code.asc())
+    query = _site_log_catalog_query(db, catalog_type)
+    if catalog_type == "location" and _site_log_catalog_supports_location_floor(db, catalog_type):
+        query = query.options(joinedload(model.floor))
+    rows = query.order_by(*order_columns).all()
     return [_serialize_site_log_catalog_row(row) for row in rows]
 
 
@@ -673,8 +749,55 @@ def _activity_scope_code(organization_id: int | None, organization_contract_id: 
     return "project"
 
 
+def _serialize_activity_payment_item(item: PaymentContractItem | None) -> Dict[str, Any] | None:
+    if not item:
+        return None
+    contract = getattr(item, "organization_contract", None)
+    organization = getattr(item, "organization", None)
+    return {
+        "id": int(item.id or 0),
+        "payment_contract_item_id": int(item.id or 0),
+        "payment_item_code": _norm(getattr(item, "item_code", None)) or None,
+        "payment_item_title": _norm(getattr(item, "title", None)) or None,
+        "payment_unit": _norm(getattr(item, "unit", None)) or None,
+        "payment_unit_rate": float(getattr(item, "unit_rate", 0)) if getattr(item, "unit_rate", None) is not None else None,
+        "payment_contract_quantity": (
+            float(getattr(item, "contract_quantity", 0))
+            if getattr(item, "contract_quantity", None) is not None
+            else None
+        ),
+        "payment_item_is_active": bool(getattr(item, "is_active", False)),
+        "project_code": _upper(getattr(item, "project_code", None)),
+        "organization_id": int(getattr(item, "organization_id", 0) or 0) or None,
+        "organization_name": _norm(getattr(organization, "name", None)) or None,
+        "organization_contract_id": int(getattr(item, "organization_contract_id", 0) or 0) or None,
+        "contract_number": _norm(getattr(contract, "contract_number", None)) or None,
+        "contract_subject": _norm(getattr(contract, "subject", None)) or None,
+    }
+
+
+def _activity_payment_items(row: SiteLogActivityCatalog) -> List[Dict[str, Any]]:
+    links = sorted(
+        list(getattr(row, "payment_item_links", []) or []),
+        key=lambda link: int(getattr(link, "id", 0) or 0),
+    )
+    items = [
+        item
+        for item in (_serialize_activity_payment_item(getattr(link, "payment_contract_item", None)) for link in links)
+        if item
+    ]
+    if not items:
+        legacy = _serialize_activity_payment_item(getattr(row, "payment_contract_item", None))
+        if legacy:
+            items.append(legacy)
+    return items
+
+
 def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dict[str, Any]:
     contract = row.organization_contract
+    payment_item = getattr(row, "payment_contract_item", None)
+    payment_items = _activity_payment_items(row)
+    primary_payment = payment_items[0] if payment_items else None
     scope_code = _activity_scope_code(row.organization_id, row.organization_contract_id)
     pms_payload = _serialize_activity_pms_summary(getattr(row, "pms_mapping", None))
     return {
@@ -688,6 +811,13 @@ def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dic
         "organization_contract_id": int(row.organization_contract_id or 0) or None,
         "contract_number": _norm(getattr(contract, "contract_number", None)) or None,
         "contract_subject": _norm(getattr(contract, "subject", None)) or None,
+        "payment_contract_item_id": int((primary_payment or {}).get("payment_contract_item_id") or row.payment_contract_item_id or 0) or None,
+        "payment_item_code": (primary_payment or {}).get("payment_item_code") or _norm(getattr(payment_item, "item_code", None)) or None,
+        "payment_item_title": (primary_payment or {}).get("payment_item_title") or _norm(getattr(payment_item, "title", None)) or None,
+        "payment_unit": (primary_payment or {}).get("payment_unit") or _norm(getattr(payment_item, "unit", None)) or None,
+        "payment_unit_rate": (primary_payment or {}).get("payment_unit_rate"),
+        "payment_contract_items": payment_items,
+        "payment_contract_item_count": len(payment_items),
         "activity_code": _upper(row.activity_code),
         "activity_title": _norm(row.activity_title),
         "activity_type": _norm(row.activity_type) or None,
@@ -697,6 +827,7 @@ def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dic
         "work_package": _norm(row.work_package) or None,
         "default_quantity": float(row.default_quantity) if row.default_quantity is not None else None,
         "default_location": _norm(row.default_location) or None,
+        "direction_location": _norm(row.direction_location) or None,
         "default_unit": _norm(row.default_unit) or None,
         "sort_order": int(row.sort_order or 0),
         "is_active": bool(row.is_active),
@@ -708,6 +839,201 @@ def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dic
         ),
         **pms_payload,
     }
+
+
+def _serialize_payment_contract_item(row: PaymentContractItem) -> Dict[str, Any]:
+    contract = getattr(row, "organization_contract", None)
+    organization = getattr(row, "organization", None)
+    return {
+        "id": int(row.id or 0),
+        "project_code": _upper(row.project_code),
+        "organization_id": int(row.organization_id or 0) or None,
+        "organization_name": _norm(getattr(organization, "name", None)) or None,
+        "organization_contract_id": int(row.organization_contract_id or 0) or None,
+        "contract_number": _norm(getattr(contract, "contract_number", None)) or None,
+        "contract_subject": _norm(getattr(contract, "subject", None)) or None,
+        "item_code": _upper(row.item_code),
+        "title": _norm(row.title),
+        "description": _norm(row.description) or None,
+        "unit": _norm(row.unit) or None,
+        "contract_quantity": float(row.contract_quantity) if row.contract_quantity is not None else None,
+        "unit_rate": float(row.unit_rate) if row.unit_rate is not None else None,
+        "sort_order": int(row.sort_order or 0),
+        "is_active": bool(row.is_active),
+        "activity_count": len(
+            {
+                int(getattr(item, "id", 0) or 0)
+                for item in (getattr(row, "activity_catalog_rows", []) or [])
+                if int(getattr(item, "id", 0) or 0) > 0
+            }
+            | {
+                int(getattr(link, "activity_catalog_id", 0) or 0)
+                for link in (getattr(row, "activity_catalog_links", []) or [])
+                if int(getattr(link, "activity_catalog_id", 0) or 0) > 0
+            }
+        ),
+    }
+
+
+def _resolve_payment_contract_item_scope(
+    db: Session,
+    *,
+    project_code: str | None,
+    organization_id: int | None,
+    organization_contract_id: int | None,
+) -> tuple[str, int | None, OrganizationContract | None]:
+    project_value = _check_optional_project_or_404(db, project_code)
+    if not project_value:
+        raise HTTPException(status_code=400, detail="project_code is required")
+    organization_value = _check_optional_organization_or_404(db, organization_id)
+    contract = None
+    if organization_contract_id:
+        contract = (
+            db.query(OrganizationContract)
+            .options(joinedload(OrganizationContract.block))
+            .filter(OrganizationContract.id == int(organization_contract_id))
+            .first()
+        )
+        if not contract:
+            raise HTTPException(status_code=404, detail="Organization contract not found")
+        if organization_value and int(contract.organization_id or 0) != int(organization_value):
+            raise HTTPException(status_code=400, detail="Selected contract does not belong to the selected organization.")
+        if organization_value is None:
+            organization_value = int(contract.organization_id or 0) or None
+    return project_value, organization_value, contract
+
+
+def _resolve_activity_payment_contract_item(
+    db: Session,
+    *,
+    payment_contract_item_id: int | None,
+    project_code: str,
+    organization_id: int | None,
+    contract: OrganizationContract | None,
+) -> tuple[PaymentContractItem | None, int | None, OrganizationContract | None]:
+    if not payment_contract_item_id:
+        return None, organization_id, contract
+    item = (
+        db.query(PaymentContractItem)
+        .options(joinedload(PaymentContractItem.organization_contract))
+        .filter(PaymentContractItem.id == int(payment_contract_item_id))
+        .first()
+    )
+    if not item:
+        raise HTTPException(status_code=404, detail="Payment contract item not found")
+    if _upper(item.project_code) != _upper(project_code):
+        raise HTTPException(status_code=400, detail="Selected payment contract item belongs to another project.")
+
+    item_org_id = int(item.organization_id or 0) or None
+    item_contract = getattr(item, "organization_contract", None)
+    item_contract_id = int(item.organization_contract_id or 0) or None
+    contract_id = int(getattr(contract, "id", 0) or 0) or None
+
+    if item_org_id and organization_id and item_org_id != organization_id:
+        raise HTTPException(status_code=400, detail="Selected payment contract item belongs to another organization.")
+    if item_contract_id and contract_id and item_contract_id != contract_id:
+        raise HTTPException(status_code=400, detail="Selected payment contract item belongs to another contract.")
+    if item_contract_id and not contract:
+        contract = item_contract
+        organization_id = int(getattr(item_contract, "organization_id", 0) or 0) or item_org_id
+    elif item_org_id and not organization_id:
+        organization_id = item_org_id
+    return item, organization_id, contract
+
+
+def _ensure_activity_payment_item_link(
+    db: Session,
+    activity: SiteLogActivityCatalog,
+    payment_item: PaymentContractItem,
+) -> None:
+    activity_id = int(activity.id or 0)
+    payment_item_id = int(payment_item.id or 0)
+    if activity_id <= 0 or payment_item_id <= 0:
+        return
+    exists = (
+        db.query(SiteLogActivityPaymentItem.id)
+        .filter(
+            SiteLogActivityPaymentItem.activity_catalog_id == activity_id,
+            SiteLogActivityPaymentItem.payment_contract_item_id == payment_item_id,
+        )
+        .first()
+    )
+    if not exists:
+        db.add(
+            SiteLogActivityPaymentItem(
+                activity_catalog_id=activity_id,
+                payment_contract_item_id=payment_item_id,
+            )
+        )
+    if not activity.payment_contract_item_id:
+        activity.payment_contract_item_id = payment_item_id
+
+
+def _clear_activity_payment_item_links(db: Session, activity: SiteLogActivityCatalog) -> None:
+    activity_id = int(activity.id or 0)
+    if activity_id <= 0:
+        return
+    db.query(SiteLogActivityPaymentItem).filter(
+        SiteLogActivityPaymentItem.activity_catalog_id == activity_id
+    ).delete(synchronize_session=False)
+    activity.payment_contract_item_id = None
+
+
+def _reset_activity_payment_item_links(
+    db: Session,
+    activity: SiteLogActivityCatalog,
+    payment_item: PaymentContractItem | None,
+) -> None:
+    _clear_activity_payment_item_links(db, activity)
+    if payment_item:
+        _ensure_activity_payment_item_link(db, activity, payment_item)
+        activity.payment_contract_item_id = int(payment_item.id)
+
+
+def _activity_payment_item_link_ids(db: Session, activity: SiteLogActivityCatalog) -> set[int]:
+    activity_id = int(activity.id or 0)
+    if activity_id <= 0:
+        return set()
+    return {
+        int(item_id or 0)
+        for (item_id,) in db.query(SiteLogActivityPaymentItem.payment_contract_item_id)
+        .filter(SiteLogActivityPaymentItem.activity_catalog_id == activity_id)
+        .all()
+        if int(item_id or 0) > 0
+    }
+
+
+def _apply_activity_payment_item_form_value(
+    db: Session,
+    activity: SiteLogActivityCatalog,
+    payment_item: PaymentContractItem | None,
+) -> None:
+    selected_id = int(getattr(payment_item, "id", 0) or 0)
+    existing_ids = _activity_payment_item_link_ids(db, activity)
+    if selected_id <= 0:
+        _clear_activity_payment_item_links(db, activity)
+        return
+    if existing_ids and selected_id in existing_ids:
+        activity.payment_contract_item_id = selected_id
+        return
+    _reset_activity_payment_item_links(db, activity, payment_item)
+
+
+def _load_payment_contract_item_or_404(db: Session, item_id: int) -> PaymentContractItem:
+    row = (
+        db.query(PaymentContractItem)
+        .options(
+            joinedload(PaymentContractItem.organization),
+            joinedload(PaymentContractItem.organization_contract),
+            selectinload(PaymentContractItem.activity_catalog_rows),
+            selectinload(PaymentContractItem.activity_catalog_links),
+        )
+        .filter(PaymentContractItem.id == int(item_id))
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Payment contract item not found")
+    return row
 
 
 def _serialize_pms_step(row: SiteLogPmsTemplateStep | SiteLogActivityPmsStep) -> Dict[str, Any]:
@@ -882,21 +1208,7 @@ def _check_optional_organization_or_404(db: Session, organization_id: int | None
 
 
 def _load_site_log_activity_catalog_row_or_404(db: Session, item_id: int) -> SiteLogActivityCatalog:
-    row = (
-        db.query(SiteLogActivityCatalog)
-        .options(
-            joinedload(SiteLogActivityCatalog.project),
-            joinedload(SiteLogActivityCatalog.organization),
-            joinedload(SiteLogActivityCatalog.organization_contract).joinedload(OrganizationContract.block),
-            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
-            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
-        )
-        .filter(SiteLogActivityCatalog.id == int(item_id))
-        .first()
-    )
-    if not row:
-        raise HTTPException(status_code=404, detail="Activity catalog item not found")
-    return row
+    return activity_catalog_service.activity_catalog_row_or_404(db, item_id)
 
 
 def _activity_catalog_scope_query(
@@ -910,6 +1222,10 @@ def _activity_catalog_scope_query(
         joinedload(SiteLogActivityCatalog.project),
         joinedload(SiteLogActivityCatalog.organization),
         joinedload(SiteLogActivityCatalog.organization_contract).joinedload(OrganizationContract.block),
+        joinedload(SiteLogActivityCatalog.payment_contract_item),
+        selectinload(SiteLogActivityCatalog.payment_item_links).joinedload(
+            SiteLogActivityPaymentItem.payment_contract_item
+        ),
         joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
         joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
     )
@@ -1007,103 +1323,68 @@ def _load_site_log_activity_catalog_payload(
     organization_contract_id: int | None = None,
     pms_status: str | None = None,
     pms_template_id: int | None = None,
+    boq_status: str | None = None,
     default_unit: str | None = None,
     default_location: str | None = None,
+    direction_location: str | None = None,
+    floor: str | None = None,
     reference_search: str | None = None,
+    work_package: str | None = None,
+    search: str | None = None,
+    status: str | None = None,
+    page: int | None = None,
+    page_size: int | None = None,
+    sort_by: str | None = None,
+    sort_dir: str | None = None,
 ) -> Dict[str, Any]:
-    rows = (
-        _activity_catalog_scope_query(
-            db,
+    return activity_catalog_service.load_activity_catalog_payload(
+        db,
+        activity_catalog_service.ActivityCatalogFilters(
             project_code=project_code,
             organization_id=organization_id,
             organization_contract_id=organization_contract_id,
-        )
-        .order_by(
-            SiteLogActivityCatalog.project_code.asc(),
-            SiteLogActivityCatalog.sort_order.asc(),
-            SiteLogActivityCatalog.activity_code.asc(),
-            SiteLogActivityCatalog.id.asc(),
-        )
-        .all()
+            pms_status=pms_status,
+            pms_template_id=pms_template_id,
+            boq_status=boq_status,
+            default_unit=default_unit,
+            default_location=default_location,
+            direction_location=direction_location,
+            floor=floor,
+            reference_search=reference_search,
+            work_package=work_package,
+            search=search,
+            status=status,
+            page=page,
+            page_size=page_size,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        ),
     )
-    status_filter = _norm(pms_status).lower()
-    template_filter = int(pms_template_id or 0) or None
-    unit_filter = _norm(default_unit).lower()
-    location_filter = _norm(default_location).lower()
-    reference_filter = _norm(reference_search).lower()
-    if any([status_filter, template_filter, unit_filter, location_filter, reference_filter]):
-        filtered_rows: List[SiteLogActivityCatalog] = []
-        for item in rows:
-            pms = _serialize_activity_pms_summary(getattr(item, "pms_mapping", None))
-            item_status = str(pms.get("pms_status") or "none").lower()
-            if status_filter in {"none", "without", "without_pms"} and item_status != "none":
-                continue
-            if status_filter in {"mapped", "with", "with_pms"} and item_status == "none":
-                continue
-            if status_filter == "stale" and item_status != "stale":
-                continue
-            if template_filter and int(pms.get("pms_template_id") or 0) != template_filter:
-                continue
-            if unit_filter and unit_filter not in _norm(item.default_unit).lower():
-                continue
-            if location_filter and location_filter not in _norm(item.default_location).lower():
-                continue
-            reference_text = " ".join(
-                [
-                    _norm(getattr(getattr(item, "organization", None), "name", None)),
-                    _norm(getattr(getattr(item, "organization_contract", None), "contract_number", None)),
-                    _norm(getattr(getattr(item, "organization_contract", None), "subject", None)),
-                    _norm(item.activity_type),
-                    _norm(item.activity_type_code),
-                    _norm(item.floor),
-                    _norm(item.wbs_code),
-                    _norm(item.work_package),
-                    _upper(item.project_code),
-                ]
-            ).lower()
-            if reference_filter and reference_filter not in reference_text:
-                continue
-            filtered_rows.append(item)
-        rows = filtered_rows
-    pms_summary = {"total": len(rows), "mapped": 0, "none": 0, "stale": 0}
-    for item in rows:
-        status = str(_serialize_activity_pms_summary(getattr(item, "pms_mapping", None)).get("pms_status") or "none")
-        if status == "stale":
-            pms_summary["stale"] += 1
-        elif status == "mapped":
-            pms_summary["mapped"] += 1
-        else:
-            pms_summary["none"] += 1
-    projects = db.query(Project).filter(Project.is_active == True).order_by(Project.code.asc()).all()
-    organizations = (
-        db.query(Organization)
-        .options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-        .filter(Organization.is_active == True)
-        .order_by(Organization.name.asc())
-        .all()
-    )
-    return {
-        "items": [_serialize_site_log_activity_catalog_row(row) for row in rows],
-        "duplicate_activity_codes": _load_activity_catalog_duplicate_codes(db, project_code=project_code),
-        "pms_summary": pms_summary,
-        "pms_templates": [_serialize_pms_template(row) for row in _load_pms_templates(db)],
-        "projects": [{"code": row.code, "name": row.name_e or row.name_p or row.code} for row in projects],
-        "organizations": [
-            {
-                "id": row.id,
-                "name": row.name,
-                "org_type": row.org_type,
-                "contracts": [
-                    _serialize_organization_contract(contract)
-                    for contract in sorted(
-                        list(row.contracts or []),
-                        key=lambda item: (int(item.sort_order or 0), int(item.id or 0)),
-                    )
-                ],
-            }
-            for row in organizations
-        ],
-    }
+
+
+def _resolve_activity_catalog_filter_scope(
+    db: Session,
+    project_code: str | None,
+    organization_id: int | None,
+    organization_contract_id: int | None,
+) -> tuple[str | None, int | None, OrganizationContract | None]:
+    project_value = _check_optional_project_or_404(db, project_code)
+    organization_value = _check_optional_organization_or_404(db, organization_id)
+    contract = None
+    if organization_contract_id:
+        contract = (
+            db.query(OrganizationContract)
+            .options(joinedload(OrganizationContract.block))
+            .filter(OrganizationContract.id == int(organization_contract_id))
+            .first()
+        )
+        if not contract:
+            raise HTTPException(status_code=404, detail="Organization contract not found")
+        if organization_value and int(contract.organization_id or 0) != int(organization_value):
+            raise HTTPException(status_code=400, detail="Selected contract does not belong to the selected organization.")
+        if organization_value is None:
+            organization_value = int(contract.organization_id or 0) or None
+    return project_value, organization_value, contract
 
 
 _ACTIVITY_IMPORT_HEADER_ALIASES: Dict[str, str] = {
@@ -1148,9 +1429,17 @@ _ACTIVITY_IMPORT_HEADER_ALIASES: Dict[str, str] = {
     "حجم": "default_quantity",
     "defaultlocation": "default_location",
     "location": "default_location",
+    "block": "default_location",
+    "بلوک": "default_location",
     "محل": "default_location",
     "محلپیشفرض": "default_location",
     "جبههکاری": "default_location",
+    "directionlocation": "direction_location",
+    "activitylocation": "direction_location",
+    "sitelocation": "direction_location",
+    "جهتمحل": "direction_location",
+    "جهتومحل": "direction_location",
+    "جهت": "direction_location",
     "defaultunit": "default_unit",
     "unit": "default_unit",
     "واحد": "default_unit",
@@ -1325,16 +1614,17 @@ def _site_log_activity_catalog_template_bytes() -> bytes:
         "WBS",
         "پکیج کاری",
         "مقدار",
-        "محل پیش‌فرض",
+        "بلوک",
+        "جهت / محل",
         "واحد",
         "ترتیب",
         "وضعیت",
     ]
     sheet.append(headers)
-    sheet.append(["CV-101", "آرماتوربندی فونداسیون", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 120, "بلوک B", "تن", 10, "فعال"])
-    sheet.append(["CV-118", "قالب بندی دیوار حائل", "Formwork", "FORM", "GF", "1.2.4", "T202-PKG0001", 85, "ضلع شمالی", "مترمربع", 20, "فعال"])
+    sheet.append(["CV-101", "آرماتوربندی فونداسیون", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 120, "بلوک B", "محور 1", "تن", 10, "فعال"])
+    sheet.append(["CV-118", "قالب بندی دیوار حائل", "Formwork", "FORM", "GF", "1.2.4", "T202-PKG0001", 85, "بلوک B", "ضلع شمالی", "مترمربع", 20, "فعال"])
     sheet.freeze_panes = "A2"
-    widths = [18, 34, 18, 16, 14, 18, 18, 14, 24, 14, 12, 14]
+    widths = [18, 34, 18, 16, 14, 18, 18, 14, 18, 24, 14, 12, 14]
     header_fill = PatternFill("solid", fgColor="EAF2FF")
     header_font = Font(bold=True, color="0B3A7A")
     for col_index, width in enumerate(widths, start=1):
@@ -1456,6 +1746,109 @@ def _site_log_material_catalog_template_bytes() -> bytes:
     return buffer.getvalue()
 
 
+_LOCATION_IMPORT_HEADER_ALIASES: Dict[str, str] = {
+    _activity_import_header_key(raw): key
+    for key, aliases in {
+        "sort_order": ["sort_order", "row", "no", "#", "ردیف", "ترتیب"],
+        "project_code": ["project_code", "project", "project code", "کد پروژه", "پروژه"],
+        "code": ["code", "location_code", "location code", "کد", "کد محل"],
+        "floor_code": ["floor_code", "floor", "level", "level_code", "کد طبقه", "طبقه"],
+        "label": ["label", "title", "name", "location", "location title", "عنوان", "عنوان محل", "محل"],
+        "is_active": ["is_active", "active", "status", "وضعیت", "فعال"],
+    }.items()
+    for raw in aliases
+}
+
+
+def _parse_site_log_location_catalog_import(content: bytes, filename: str) -> List[Dict[str, Any]]:
+    if not content:
+        raise HTTPException(status_code=400, detail="Import file is empty")
+    name = _norm(filename).lower()
+    if not name.endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Only .xlsx files are supported for location catalog import")
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel parser dependency is not installed") from exc
+
+    try:
+        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid Excel file: {exc}") from exc
+    try:
+        sheet = workbook.active
+        buffered_rows = list(sheet.iter_rows(values_only=True))
+        header_map: Dict[int, str] = {}
+        header_row_no = 0
+        for row_no, row in enumerate(buffered_rows, start=1):
+            candidate: Dict[int, str] = {}
+            for index, cell in enumerate(row):
+                alias = _LOCATION_IMPORT_HEADER_ALIASES.get(_activity_import_header_key(cell))
+                if alias:
+                    candidate[index] = alias
+            if "project_code" in candidate.values() and "code" in candidate.values() and "label" in candidate.values():
+                header_map = candidate
+                header_row_no = row_no
+                break
+        if not header_map:
+            raise HTTPException(
+                status_code=400,
+                detail="Excel header must include project_code, location code and location title columns.",
+            )
+
+        parsed: List[Dict[str, Any]] = []
+        for row_no, row in enumerate(buffered_rows[header_row_no:], start=header_row_no + 1):
+            if not any(_activity_import_cell_text(cell) for cell in row):
+                continue
+            item: Dict[str, Any] = {"row_no": row_no}
+            for index, key in header_map.items():
+                item[key] = _activity_import_cell_text(row[index] if index < len(row) else None)
+            parsed.append(item)
+        return parsed
+    finally:
+        workbook.close()
+
+
+def _site_log_location_catalog_template_bytes() -> bytes:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel writer dependency is not installed") from exc
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Location Catalog"
+    sheet.sheet_view.rightToLeft = True
+    headers = ["ردیف", "کد پروژه", "کد محل", "طبقه", "عنوان محل", "وضعیت"]
+    sample_rows = [
+        [1, "T202", "DECK-A-EAST", "L01", "Deck A - East side", "فعال"],
+        [2, "T202", "BLOCK-B-SOUTH", "L02", "Block B - South side", "فعال"],
+    ]
+    sheet.append(headers)
+    for row in sample_rows:
+        sheet.append(row)
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = f"A1:F{len(sample_rows) + 1}"
+    widths = [10, 18, 20, 16, 34, 14]
+    header_fill = PatternFill("solid", fgColor="2563EB")
+    header_font = Font(bold=True, color="FFFFFF")
+    for col_index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[sheet.cell(row=1, column=col_index).column_letter].width = width
+        cell = sheet.cell(row=1, column=col_index)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    return buffer.getvalue()
+
+
 _PMS_MAPPING_IMPORT_HEADER_ALIASES: Dict[str, str] = {
     "activitycode": "activity_code",
     "code": "activity_code",
@@ -1535,7 +1928,8 @@ def _site_log_pms_mapping_workbook_bytes(rows: List[Dict[str, Any]] | None = Non
         "wbs_code",
         "work_package",
         "default_quantity",
-        "default_location",
+        "block",
+        "direction_location",
         "default_unit",
         "reference",
         "pms_template_code",
@@ -1557,6 +1951,7 @@ def _site_log_pms_mapping_workbook_bytes(rows: List[Dict[str, Any]] | None = Non
                     row.get("work_package") or "",
                     row.get("default_quantity") if row.get("default_quantity") is not None else "",
                     row.get("default_location") or "",
+                    row.get("direction_location") or "",
                     row.get("default_unit") or "",
                     row.get("organization_name") or row.get("contract_subject") or row.get("project_code") or "",
                     row.get("pms_template_code") or "",
@@ -1566,11 +1961,11 @@ def _site_log_pms_mapping_workbook_bytes(rows: List[Dict[str, Any]] | None = Non
                 ]
             )
     else:
-        sheet.append(["CV-101", "Concrete work", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 120, "Block A", "m3", "Contract A", "CONC", "Concrete PMS", "", ""])
+        sheet.append(["CV-101", "Concrete work", "Concrete", "CONC", "B1", "1.2.3", "T202-PKG0001", 120, "Block A", "Axis 1", "m3", "Contract A", "CONC", "Concrete PMS", "", ""])
     sheet.freeze_panes = "A2"
     header_fill = PatternFill("solid", fgColor="EAF2FF")
     header_font = Font(bold=True, color="0B3A7A")
-    widths = [18, 34, 18, 16, 14, 18, 18, 14, 24, 14, 24, 22, 32, 16, 14]
+    widths = [18, 34, 18, 16, 14, 18, 18, 14, 18, 24, 14, 24, 22, 32, 16, 14]
     for col_index, width in enumerate(widths, start=1):
         sheet.column_dimensions[sheet.cell(row=1, column=col_index).column_letter].width = width
         cell = sheet.cell(row=1, column=col_index)
@@ -1677,186 +2072,6 @@ def _safe_json_dump(payload: Any) -> str:
     return json.dumps(redact_secrets(payload), ensure_ascii=False, default=str)
 
 
-def _storage_integrations_openproject_token_source(integrations: Dict[str, Any]) -> str:
-    openproject = dict((integrations or {}).get("openproject") or {})
-    env_token = str(settings.OPENPROJECT_API_TOKEN or "").strip()
-    settings_token = str(openproject.get("api_token") or "").strip()
-    if env_token:
-        return "env"
-    if settings_token:
-        return "settings"
-    return "none"
-
-
-def _storage_integrations_nextcloud_credential_source(integrations: Dict[str, Any]) -> str:
-    nextcloud = dict((integrations or {}).get("nextcloud") or {})
-    env_username = str(settings.NEXTCLOUD_USERNAME or "").strip()
-    env_password = str(settings.NEXTCLOUD_APP_PASSWORD or "").strip()
-    settings_username = str(nextcloud.get("username") or "").strip()
-    settings_password = str(nextcloud.get("app_password") or "").strip()
-    if env_username and env_password:
-        return "env"
-    if settings_username and settings_password:
-        return "settings"
-    return "none"
-
-
-def _path_under_storage_root(path_value: str, root_value: str) -> bool:
-    raw_path = _norm(path_value)
-    raw_root = _norm(root_value)
-    if not raw_path or not raw_root:
-        return False
-    return StorageManager._path_is_under_root_value(raw_path, raw_root)
-
-
-def _path_under_nextcloud_root(path_value: str, root_value: str) -> bool:
-    raw_path = _norm(path_value)
-    raw_root = _norm(root_value)
-    if not raw_path or not raw_root:
-        return False
-    return StorageManager._is_under_remote_root(raw_path, raw_root)
-
-
-def _storage_primary_runtime_payload(
-    db: Session | None,
-    integrations: Dict[str, Any],
-) -> Dict[str, Any]:
-    selected_provider = resolve_primary_storage_provider(integrations)
-    nextcloud_runtime = resolve_nextcloud_runtime(integrations)
-    mode = _norm(nextcloud_runtime.get("mode")).lower() or "mount"
-    mount_root = _norm(nextcloud_runtime.get("local_mount_root_effective"))
-    root_path = _norm(nextcloud_runtime.get("root_path")) or "/"
-    nextcloud_ready = bool(
-        nextcloud_runtime.get("enabled")
-        and _norm(nextcloud_runtime.get("base_url"))
-        and _norm(nextcloud_runtime.get("username"))
-        and _norm(nextcloud_runtime.get("app_password"))
-        and (root_path if mode == "webdav" else mount_root)
-    )
-    mdr_path = _kv_get_value(db, STORAGE_PATH_MDR_KEY, DEFAULT_MDR_STORAGE_PATH) if db else ""
-    corr_path = _kv_get_value(
-        db,
-        STORAGE_PATH_CORRESPONDENCE_KEY,
-        DEFAULT_CORRESPONDENCE_STORAGE_PATH,
-    ) if db else ""
-    if mode == "webdav":
-        mdr_on_target = bool(db and root_path and _path_under_nextcloud_root(mdr_path, root_path))
-        corr_on_target = bool(db and root_path and _path_under_nextcloud_root(corr_path, root_path))
-    else:
-        mdr_on_target = bool(db and mount_root and _path_under_storage_root(mdr_path, mount_root))
-        corr_on_target = bool(db and mount_root and _path_under_storage_root(corr_path, mount_root))
-
-    effective_provider = "local"
-    status = "local_active"
-    status_message = "Primary storage is local filesystem / UNC path."
-    if selected_provider == "nextcloud":
-        if nextcloud_ready and mdr_on_target and corr_on_target:
-            effective_provider = "nextcloud"
-            status = "ready"
-            status_message = (
-                "Primary storage is Nextcloud via direct WebDAV API."
-                if mode == "webdav"
-                else "Primary storage is Nextcloud via mounted local/UNC path."
-            )
-        elif not nextcloud_ready:
-            status = "misconfigured"
-            status_message = (
-                "Nextcloud primary storage needs enabled integration, credentials, and Root Path in WebDAV mode."
-                if mode == "webdav"
-                else "Nextcloud primary storage needs enabled integration, credentials, and Local Mount Root."
-            )
-        else:
-            status = "paths_pending"
-            status_message = (
-                "Move MDR and Correspondence paths under the Nextcloud Root Path to activate WebDAV primary storage."
-                if mode == "webdav"
-                else "Move MDR and Correspondence paths under the Nextcloud Local Mount Root to activate primary storage."
-            )
-
-    return {
-        "provider": selected_provider,
-        "effective_provider": effective_provider,
-        "status": status,
-        "status_message": status_message,
-        "nextcloud_mode": mode,
-        "nextcloud_ready": nextcloud_ready,
-        "nextcloud_root_path": root_path,
-        "local_mount_root_effective": mount_root,
-        "local_mount_root_source": str(nextcloud_runtime.get("local_mount_root_source") or "none"),
-        "mdr_path_under_mount": mdr_on_target if mode != "webdav" else False,
-        "correspondence_path_under_mount": corr_on_target if mode != "webdav" else False,
-        "mdr_path_under_root": mdr_on_target if mode == "webdav" else False,
-        "correspondence_path_under_root": corr_on_target if mode == "webdav" else False,
-    }
-
-
-def _masked_storage_integrations_payload(
-    integrations: Dict[str, Any],
-    db: Session | None = None,
-) -> Dict[str, Any]:
-    masked = dict(integrations or {})
-    masked["primary"] = _storage_primary_runtime_payload(db, integrations)
-
-    openproject = dict(masked.get("openproject", {}))
-    if not str(openproject.get("default_work_package_id") or "").strip():
-        openproject["default_work_package_id"] = str(openproject.get("default_project_id") or "").strip()
-    openproject.pop("default_project_id", None)
-    runtime = resolve_openproject_runtime(integrations)
-    token_source = _storage_integrations_openproject_token_source(integrations)
-    openproject["token_source"] = token_source
-    openproject["api_token_configured"] = token_source in {"env", "settings"}
-    openproject["skip_ssl_verify"] = bool(runtime.get("skip_ssl_verify_effective"))
-    openproject["ssl_source"] = str(runtime.get("ssl_source") or "env_default")
-    openproject["ssl_force_active"] = bool(runtime.get("ssl_force_active"))
-    openproject.pop("api_token", None)
-    masked["openproject"] = openproject
-
-    gdrive = dict(masked.get("google_drive", {}))
-    oauth_client_id = str(gdrive.get("oauth_client_id") or "").strip()
-    oauth_client_secret = str(gdrive.get("oauth_client_secret") or "").strip()
-    oauth_refresh_token = str(gdrive.get("oauth_refresh_token") or "").strip()
-    gdrive["oauth_configured"] = bool(oauth_client_id and oauth_client_secret and oauth_refresh_token)
-    if str(settings.GDRIVE_SERVICE_ACCOUNT_JSON or "").strip():
-        gdrive["service_account_configured"] = True
-    gdrive.pop("oauth_client_secret", None)
-    gdrive.pop("oauth_refresh_token", None)
-    masked["google_drive"] = gdrive
-
-    mirror = dict(masked.get("mirror") or {})
-    provider = str(mirror.get("provider") or "").strip().lower()
-    if provider not in {"none", "google_drive", "nextcloud"}:
-        provider = "none"
-    mirror["provider"] = provider
-    masked["mirror"] = mirror
-
-    nextcloud = dict(masked.get("nextcloud") or {})
-    nextcloud_runtime = resolve_nextcloud_runtime(integrations)
-    credential_source = _storage_integrations_nextcloud_credential_source(integrations)
-    nextcloud["credential_source"] = credential_source
-    nextcloud["credentials_configured"] = credential_source in {"env", "settings"}
-    nextcloud["skip_ssl_verify"] = bool(nextcloud_runtime.get("skip_ssl_verify_effective"))
-    nextcloud["ssl_source"] = str(nextcloud_runtime.get("ssl_source") or "env_default")
-    nextcloud["ssl_force_active"] = bool(nextcloud_runtime.get("ssl_force_active"))
-    nextcloud["local_mount_root"] = str(nextcloud_runtime.get("local_mount_root_effective") or "")
-    nextcloud["local_mount_root_source"] = str(
-        nextcloud_runtime.get("local_mount_root_source") or "none"
-    )
-    nextcloud["local_mount_root_configured"] = bool(
-        nextcloud_runtime.get("local_mount_root_configured")
-    )
-    nextcloud["public_share_password_configured"] = bool(
-        str((integrations.get("nextcloud") or {}).get("public_share_password") or "").strip()
-    )
-    nextcloud["public_share_password_required"] = bool(
-        (integrations.get("nextcloud") or {}).get("public_share_password_required", True)
-    )
-    nextcloud.pop("app_password", None)
-    nextcloud.pop("public_share_password", None)
-    masked["nextcloud"] = nextcloud
-
-    return redact_secrets(masked)
-
-
 def _is_valid_http_url(value: str) -> bool:
     raw = _norm(value)
     if not raw:
@@ -1904,11 +2119,14 @@ def _audit_log(
     before: Any,
     after: Any,
 ) -> None:
+    normalized_target_key = _norm(target_key)
+    if len(normalized_target_key) > 128:
+        normalized_target_key = f"{normalized_target_key[:96]}... len={len(normalized_target_key)}"
     db.add(
         SettingsAuditLog(
             action=action,
             target_type=target_type,
-            target_key=_norm(target_key) or None,
+            target_key=normalized_target_key or None,
             actor_user_id=actor.id,
             actor_email=actor.email,
             actor_name=actor.full_name,
@@ -1919,92 +2137,11 @@ def _audit_log(
     )
 
 
-def _effective_scope_values(role_values: List[str], user_values: List[str]) -> tuple[List[str], bool]:
-    role_set = set(role_values)
-    user_set = set(user_values)
-    if role_set and user_set:
-        return sorted(role_set & user_set), True
-    if role_set:
-        return sorted(role_set), True
-    if user_set:
-        return sorted(user_set), True
-    return [], False
-
-
-def _build_access_report_items(
-    db: Session,
-    *,
-    project_code: Optional[str],
-    discipline_code: Optional[str],
-    include_inactive: bool,
-    include_denied: bool,
-) -> List[Dict[str, Any]]:
-    project = _upper(project_code)
-    discipline = _upper(discipline_code)
-    user_scope = _load_user_scope_rules(db)
-    role_scope_cache: Dict[str, Dict[str, Dict[str, List[str]]]] = {}
-
-    def _scope_for_category(category_key: str) -> Dict[str, Dict[str, List[str]]]:
-        cache_key = _normalize_permission_category_or_400(category_key)
-        if cache_key not in role_scope_cache:
-            role_scope_cache[cache_key] = _load_scope_rules(db, category=cache_key)
-        return role_scope_cache[cache_key]
-
-    q = db.query(DbUser).options(joinedload(DbUser.organization)).order_by(DbUser.id)
-    if not include_inactive:
-        q = q.filter(DbUser.is_active == True)
-    users = q.all()
-
-    items: List[Dict[str, Any]] = []
-    for user in users:
-        access = resolve_effective_access(user)
-        role = access.effective_role
-        category = access.permission_category
-        project_allowed = True
-        discipline_allowed = True
-        has_access = True
-        effective_projects: List[str] = []
-        effective_disciplines: List[str] = []
-        project_restricted = False
-        discipline_restricted = False
-
-        if not access.full_access:
-            role_scope = _scope_for_category(category)
-            role_projects = role_scope.get(role, {}).get("projects", [])
-            role_disciplines = role_scope.get(role, {}).get("disciplines", [])
-            user_projects = user_scope.get(str(user.id), {}).get("projects", [])
-            user_disciplines = user_scope.get(str(user.id), {}).get("disciplines", [])
-
-            effective_projects, project_restricted = _effective_scope_values(role_projects, user_projects)
-            effective_disciplines, discipline_restricted = _effective_scope_values(role_disciplines, user_disciplines)
-
-            if project and project_restricted:
-                project_allowed = project in effective_projects
-            if discipline and discipline_restricted:
-                discipline_allowed = discipline in effective_disciplines
-            has_access = bool(project_allowed and discipline_allowed)
-
-        if has_access or include_denied:
-            items.append(
-                {
-                    "user_id": user.id,
-                    "email": user.email,
-                    "full_name": user.full_name,
-                    "role": role,
-                    "organization_role": getattr(user, "organization_role", None),
-                    "category": category,
-                    "is_system_admin": access.is_system_admin,
-                    "is_active": user.is_active,
-                    "has_access": has_access,
-                    "project_allowed": project_allowed,
-                    "discipline_allowed": discipline_allowed,
-                    "projects_restricted": project_restricted,
-                    "disciplines_restricted": discipline_restricted,
-                    "effective_projects": effective_projects,
-                    "effective_disciplines": effective_disciplines,
-                }
-            )
-    return items
+def _audit_key_for_ids(ids: List[int]) -> str:
+    normalized_ids = [int(item) for item in ids if int(item or 0) > 0]
+    if len(normalized_ids) <= 12:
+        return ",".join(str(item) for item in normalized_ids)
+    return f"count={len(normalized_ids)};first={normalized_ids[0]};last={normalized_ids[-1]}"
 
 
 # -----------------------------
@@ -2044,223 +2181,6 @@ def _is_allowed_kv_write_key(key: str) -> bool:
         return False
     return any(key.startswith(prefix) for prefix in KV_ALLOWED_WRITE_PREFIXES)
 
-
-def _permission_keys() -> List[str]:
-    return permission_keys()
-
-
-def _permission_meta() -> List[Dict[str, Any]]:
-    return permission_meta_list()
-
-
-def _feature_catalog() -> List[Dict[str, Any]]:
-    return feature_catalog()
-
-
-def _default_permission_matrix(category: Optional[str] = None) -> Dict[str, Dict[str, bool]]:
-    return default_permission_matrix_for_category(category)
-
-
-def _matrix_role_labels() -> Dict[str, str]:
-    return {
-        "manager": "سرپرست",
-        "dcc": "کنترل مدارک (DCC)",
-        "project_control": "کنترل پروژه",
-        "user": "کاربر عادی",
-        "viewer": "مشاهده‌گر",
-    }
-
-
-def _permission_category_labels() -> Dict[str, str]:
-    return {
-        "consultant": "مشاور",
-        "contractor": "پیمانکار",
-        "employer": "کارفرما",
-        "dcc": "DCC",
-    }
-
-
-def _normalize_permission_matrix(raw: Any, category: Optional[str] = None) -> Dict[str, Dict[str, bool]]:
-    normalized = _default_permission_matrix(category)
-    perms = _permission_keys()
-
-    if not isinstance(raw, dict):
-        return normalized
-
-    for role in MATRIX_ROLES:
-        role_data = raw.get(role)
-        if not isinstance(role_data, dict):
-            continue
-
-        for perm in perms:
-            if perm in role_data:
-                normalized[role][perm] = bool(role_data.get(perm))
-
-    return normalized
-
-
-def _load_permission_matrix(
-    db: Session,
-    *,
-    category: Optional[str] = None,
-) -> Dict[str, Dict[str, bool]]:
-    rows = []
-
-    if category is not None:
-        category_key = _normalize_permission_category_or_400(category)
-        matrix = _default_permission_matrix(category_key)
-        perms = _permission_keys()
-        rows = (
-            db.query(RoleCategoryPermission)
-            .filter(RoleCategoryPermission.category == category_key)
-            .all()
-        )
-    else:
-        matrix = _default_permission_matrix()
-        perms = _permission_keys()
-        rows = db.query(RolePermission).all()
-
-    for row in rows:
-        role = _norm(getattr(row, "role", None)).lower()
-        perm = _norm(getattr(row, "permission", None))
-        if role not in MATRIX_ROLES or perm not in perms:
-            continue
-        matrix[role][perm] = bool(getattr(row, "allowed", False))
-    return matrix
-
-
-def _default_scope_rules() -> Dict[str, Dict[str, List[str]]]:
-    # لیست خالی یعنی محدودیت اعمال نشود (دسترسی به همه)
-    return {
-        role: {
-            "projects": [],
-            "disciplines": [],
-        }
-        for role in MATRIX_ROLES
-    }
-
-
-def _normalize_scope_values(values: Any, *, upper: bool = True) -> List[str]:
-    if not isinstance(values, list):
-        return []
-    normalized: List[str] = []
-    for raw in values:
-        value = _norm(raw)
-        if not value:
-            continue
-        normalized.append(value.upper() if upper else value)
-    return sorted(set(normalized))
-
-
-def _normalize_scope_rules(raw: Any) -> Dict[str, Dict[str, List[str]]]:
-    normalized = _default_scope_rules()
-    if not isinstance(raw, dict):
-        return normalized
-
-    for role in MATRIX_ROLES:
-        role_data = raw.get(role)
-        if not isinstance(role_data, dict):
-            continue
-
-        normalized[role]["projects"] = _normalize_scope_values(role_data.get("projects"))
-        normalized[role]["disciplines"] = _normalize_scope_values(role_data.get("disciplines"))
-
-    return normalized
-
-
-def _load_scope_rules(
-    db: Session,
-    *,
-    category: Optional[str] = None,
-) -> Dict[str, Dict[str, List[str]]]:
-    normalized = _default_scope_rules()
-
-    role_projects: List[tuple[str, str]] = []
-    role_disciplines: List[tuple[str, str]] = []
-
-    if category is not None:
-        category_key = _normalize_permission_category_or_400(category)
-        has_category_context = (
-            db.query(RoleCategoryPermission.id)
-            .filter(RoleCategoryPermission.category == category_key)
-            .first()
-            is not None
-        )
-        if has_category_context:
-            role_projects = (
-                db.query(RoleCategoryProjectScope.role, RoleCategoryProjectScope.project_code)
-                .filter(RoleCategoryProjectScope.category == category_key)
-                .all()
-            )
-            role_disciplines = (
-                db.query(RoleCategoryDisciplineScope.role, RoleCategoryDisciplineScope.discipline_code)
-                .filter(RoleCategoryDisciplineScope.category == category_key)
-                .all()
-            )
-
-    if not role_projects and not role_disciplines:
-        role_projects = db.query(RoleProjectScope.role, RoleProjectScope.project_code).all()
-        role_disciplines = db.query(RoleDisciplineScope.role, RoleDisciplineScope.discipline_code).all()
-
-    for role, project_code in role_projects:
-        role_key = _norm(role).lower()
-        if role_key in normalized and project_code:
-            normalized[role_key]["projects"].append(_upper(project_code))
-
-    for role, discipline_code in role_disciplines:
-        role_key = _norm(role).lower()
-        if role_key in normalized and discipline_code:
-            normalized[role_key]["disciplines"].append(_upper(discipline_code))
-
-    for role in MATRIX_ROLES:
-        normalized[role]["projects"] = sorted(set(normalized[role]["projects"]))
-        normalized[role]["disciplines"] = sorted(set(normalized[role]["disciplines"]))
-    return normalized
-
-
-def _default_user_scope_rules() -> Dict[str, Dict[str, List[str]]]:
-    return {}
-
-
-def _normalize_user_scope_rules(raw: Any) -> Dict[str, Dict[str, List[str]]]:
-    if not isinstance(raw, dict):
-        return _default_user_scope_rules()
-
-    normalized: Dict[str, Dict[str, List[str]]] = {}
-    for user_id, values in raw.items():
-        key = _norm(user_id)
-        if not key:
-            continue
-        if not isinstance(values, dict):
-            continue
-        normalized[key] = {
-            "projects": _normalize_scope_values(values.get("projects")),
-            "disciplines": _normalize_scope_values(values.get("disciplines")),
-        }
-    return normalized
-
-
-def _load_user_scope_rules(db: Session) -> Dict[str, Dict[str, List[str]]]:
-    normalized: Dict[str, Dict[str, List[str]]] = {}
-
-    project_rows = db.query(UserProjectScope.user_id, UserProjectScope.project_code).all()
-    for user_id, project_code in project_rows:
-        key = str(user_id)
-        normalized.setdefault(key, {"projects": [], "disciplines": []})
-        if project_code:
-            normalized[key]["projects"].append(_upper(project_code))
-
-    discipline_rows = db.query(UserDisciplineScope.user_id, UserDisciplineScope.discipline_code).all()
-    for user_id, discipline_code in discipline_rows:
-        key = str(user_id)
-        normalized.setdefault(key, {"projects": [], "disciplines": []})
-        if discipline_code:
-            normalized[key]["disciplines"].append(_upper(discipline_code))
-
-    for key, values in normalized.items():
-        values["projects"] = sorted(set(values["projects"]))
-        values["disciplines"] = sorted(set(values["disciplines"]))
-    return normalized
 
 
 def _organization_sort_key(row: Organization) -> tuple[str, str, int]:
@@ -2726,60 +2646,24 @@ def seed_all(
 def list_organizations_settings(
     include_inactive: bool = Query(default=False),
     tree: bool = Query(default=False),
+    page: Optional[int] = Query(default=None, ge=1),
+    page_size: Optional[int] = Query(default=None, ge=1, le=200),
+    search: Optional[str] = Query(default=None),
+    org_type: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("organizations:read")),
 ):
-    org_query = db.query(Organization).options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-    if _db_has_table(db, "organization_approval_routes"):
-        org_query = org_query.options(
-            selectinload(Organization.approval_routes_as_contractor).joinedload(OrganizationApprovalRoute.approver_org),
-            selectinload(Organization.approval_routes_as_contractor).joinedload(OrganizationApprovalRoute.organization_contract),
-        )
-    all_rows = org_query.order_by(Organization.id.asc()).all()
-    parent_lookup = {int(row.id): row for row in all_rows}
-    rows = [row for row in all_rows if include_inactive or bool(row.is_active)]
-
-    users_count = {
-        int(org_id): int(count)
-        for org_id, count in (
-            db.query(DbUser.organization_id, func.count(DbUser.id))
-            .group_by(DbUser.organization_id)
-            .all()
-        )
-        if org_id is not None
-    }
-    children_count = {
-        int(parent_id): int(count)
-        for parent_id, count in (
-            db.query(Organization.parent_id, func.count(Organization.id))
-            .group_by(Organization.parent_id)
-            .all()
-        )
-        if parent_id is not None
-    }
-
-    flat_rows = _flatten_organizations(rows)
-    items: List[Dict[str, Any]] = []
-    for row, depth in flat_rows:
-        parent = parent_lookup.get(int(row.parent_id)) if row.parent_id is not None else None
-        items.append(
-            _serialize_organization_list_item(
-                row,
-                parent=parent,
-                depth=depth,
-                users_count=users_count,
-                children_count=children_count,
-            )
-        )
-
-    payload: Dict[str, Any] = {
-        "ok": True,
-        "count": len(items),
-        "items": items,
-    }
-    if tree:
-        payload["tree"] = _build_organization_tree(items)
-    return payload
+    return organizations_settings_service.list_organizations(
+        db,
+        include_inactive=include_inactive,
+        tree=tree,
+        page=page,
+        page_size=page_size,
+        search=search,
+        org_type=org_type,
+        status=status,
+    )
 
 
 @router.post("/organizations/upsert")
@@ -2788,125 +2672,7 @@ def upsert_organization_settings(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("organizations:manage")),
 ):
-    code = _upper(payload.code)
-    name = _norm(payload.name)
-    org_type = _normalize_org_type_or_400(payload.org_type)
-    parent_id = int(payload.parent_id) if payload.parent_id is not None else None
-    payload_fields = payload.model_fields_set if hasattr(payload, "model_fields_set") else getattr(payload, "__fields_set__", set())
-    contracts_provided = "contracts" in payload_fields
-    approval_routes_provided = "approval_routes" in payload_fields
-    contracts_payload: Optional[List[Dict[str, Any]]] = None
-    approval_routes_payload: Optional[List[Dict[str, Any]]] = None
-    block_lookup: Dict[int, Block] = {}
-
-    if not code:
-        raise HTTPException(status_code=400, detail="code is required")
-    if not name:
-        raise HTTPException(status_code=400, detail="name is required")
-    if contracts_provided:
-        contracts_payload, block_lookup = _normalize_organization_contracts_or_400(payload.contracts, db)
-    if approval_routes_provided:
-        if not _db_has_table(db, "organization_approval_routes"):
-            if payload.approval_routes:
-                raise HTTPException(status_code=503, detail="Approval routes table is not migrated yet.")
-            approval_routes_provided = False
-        else:
-            approval_routes_payload = _normalize_organization_approval_routes_or_400(payload.approval_routes, db)
-
-    row = None
-    if payload.id is not None:
-        row = (
-            db.query(Organization)
-            .options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-            .filter(Organization.id == int(payload.id))
-            .first()
-        )
-        if not row:
-            raise HTTPException(status_code=404, detail=f"Organization not found: {payload.id}")
-    if row is None:
-        row = (
-            db.query(Organization)
-            .options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-            .filter(Organization.code == code)
-            .first()
-        )
-
-    parent = None
-    if parent_id is not None:
-        parent = db.query(Organization).filter(Organization.id == parent_id).first()
-        if not parent:
-            raise HTTPException(status_code=400, detail=f"Parent organization not found: {parent_id}")
-
-    if row is not None and parent is not None:
-        if int(row.id) == int(parent.id):
-            raise HTTPException(status_code=400, detail="Organization cannot be its own parent")
-        probe_id: Optional[int] = int(parent.id)
-        visited: set[int] = set()
-        while probe_id is not None and probe_id not in visited:
-            if probe_id == int(row.id):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Invalid parent_id: cycle detected in organization hierarchy",
-                )
-            visited.add(probe_id)
-            probe_id = (
-                db.query(Organization.parent_id)
-                .filter(Organization.id == probe_id)
-                .scalar()
-            )
-
-    duplicate = db.query(Organization).filter(Organization.code == code)
-    if row is not None:
-        duplicate = duplicate.filter(Organization.id != int(row.id))
-    if duplicate.first():
-        raise HTTPException(status_code=409, detail=f"Organization code already exists: {code}")
-
-    before = _serialize_organization_snapshot(row)
-    if row:
-        row.code = code
-        row.name = name
-        row.org_type = org_type
-        row.parent_id = parent_id
-        row.is_active = bool(payload.is_active)
-    else:
-        row = Organization(
-            code=code,
-            name=name,
-            org_type=org_type,
-            parent_id=parent_id,
-            is_active=bool(payload.is_active),
-        )
-        db.add(row)
-
-    if contracts_payload is not None:
-        _sync_organization_contracts(
-            row,
-            contracts_payload=contracts_payload,
-            block_lookup=block_lookup,
-        )
-
-    db.flush()
-    if approval_routes_payload is not None:
-        _sync_organization_approval_routes(row, routes_payload=approval_routes_payload)
-        db.flush()
-    after = _serialize_organization_snapshot(row)
-    _audit_log(
-        db,
-        actor=current_user,
-        action="organization.upsert",
-        target_type="organization",
-        target_key=code,
-        before=before,
-        after=after,
-    )
-    db.commit()
-    return {
-        "ok": True,
-        "message": "Organization upserted",
-        "id": after["id"] if after else None,
-        "code": after["code"] if after else code,
-        "item": after,
-    }
+    return organizations_settings_service.upsert_organization(db, payload, actor=current_user)
 
 
 @router.post("/organizations/delete")
@@ -2915,82 +2681,7 @@ def delete_organization_settings(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("organizations:manage")),
 ):
-    if payload.id is None and not _norm(payload.code):
-        raise HTTPException(status_code=400, detail="id or code is required")
-
-    row = None
-    if payload.id is not None:
-        row = (
-            db.query(Organization)
-            .options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-            .filter(Organization.id == int(payload.id))
-            .first()
-        )
-    if row is None and _norm(payload.code):
-        row = (
-            db.query(Organization)
-            .options(joinedload(Organization.contracts).joinedload(OrganizationContract.block))
-            .filter(Organization.code == _upper(payload.code))
-            .first()
-        )
-    if row is None:
-        return {"ok": True, "message": "Organization not found (noop)"}
-
-    code = _upper(row.code)
-    if code == "SYSTEM_ROOT":
-        raise HTTPException(status_code=409, detail="SYSTEM_ROOT is protected and cannot be deleted")
-
-    children_count = db.query(Organization).filter(Organization.parent_id == int(row.id)).count()
-    users_count = db.query(DbUser).filter(DbUser.organization_id == int(row.id)).count()
-    workboard_count = db.query(WorkboardItem).filter(WorkboardItem.organization_id == int(row.id)).count()
-    dependencies = {
-        "children": int(children_count),
-        "users": int(users_count),
-        "workboard_items": int(workboard_count),
-    }
-
-    before = _serialize_organization_snapshot(row)
-    if payload.hard_delete:
-        if children_count > 0 or users_count > 0 or workboard_count > 0:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Cannot hard delete organization with dependencies. "
-                    f"children={children_count}, users={users_count}, workboard_items={workboard_count}"
-                ),
-            )
-        _audit_log(
-            db,
-            actor=current_user,
-            action="organization.delete.hard",
-            target_type="organization",
-            target_key=code,
-            before=before,
-            after=None,
-        )
-        db.delete(row)
-        db.commit()
-        return {"ok": True, "message": "Organization deleted", "id": row.id, "code": code}
-
-    row.is_active = False
-    after = _serialize_organization_snapshot(row)
-    _audit_log(
-        db,
-        actor=current_user,
-        action="organization.delete.soft",
-        target_type="organization",
-        target_key=code,
-        before=before,
-        after=after,
-    )
-    db.commit()
-    return {
-        "ok": True,
-        "message": "Organization disabled",
-        "id": row.id,
-        "code": code,
-        "dependencies": dependencies,
-    }
+    return organizations_settings_service.delete_organization(db, payload, actor=current_user)
 
 
 # --- Projects ---
@@ -4154,19 +3845,7 @@ def kv_set(
 
 @router.get("/storage-paths")
 def get_storage_paths(db: Session = Depends(get_db)):
-    correspondence_path = _kv_get_value(
-        db,
-        STORAGE_PATH_CORRESPONDENCE_KEY,
-        DEFAULT_CORRESPONDENCE_STORAGE_PATH,
-    )
-    site_log_path = _kv_get_value(db, STORAGE_PATH_SITE_LOG_KEY, "")
-    return {
-        "ok": True,
-        "mdr_storage_path": _kv_get_value(db, STORAGE_PATH_MDR_KEY, DEFAULT_MDR_STORAGE_PATH),
-        "correspondence_storage_path": correspondence_path,
-        "site_log_storage_path": site_log_path,
-        "site_log_storage_path_effective": site_log_path or correspondence_path,
-    }
+    return settings_storage_service.get_storage_paths_settings(db)
 
 
 @router.post("/storage-paths")
@@ -4175,92 +3854,15 @@ def save_storage_paths(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
-    mdr_storage_path = _norm(payload.mdr_storage_path)
-    correspondence_storage_path = _norm(payload.correspondence_storage_path)
-    site_log_storage_path = _norm(payload.site_log_storage_path)
-    before_site_log = _kv_get_value(db, STORAGE_PATH_SITE_LOG_KEY, "")
-    integrations = get_storage_integrations(db)
-    primary_provider = resolve_primary_storage_provider(integrations)
-    nextcloud_runtime = resolve_nextcloud_runtime(integrations)
-    use_nextcloud_webdav = (
-        primary_provider == "nextcloud"
-        and bool(nextcloud_runtime.get("mode_is_webdav"))
-    )
-    remote_root = _norm(nextcloud_runtime.get("root_path")) or "/"
-    errors: list[dict[str, str]] = []
-    normalized_mdr, mdr_errors = StorageManager.validate_storage_path(
-        mdr_storage_path,
-        field="mdr_storage_path",
-        network_username=payload.network_username,
-        network_password=payload.network_password,
-        allow_remote_webdav_path=use_nextcloud_webdav,
-        remote_root_value=remote_root if use_nextcloud_webdav else None,
-    )
-    normalized_corr, corr_errors = StorageManager.validate_storage_path(
-        correspondence_storage_path,
-        field="correspondence_storage_path",
-        network_username=payload.network_username,
-        network_password=payload.network_password,
-        allow_remote_webdav_path=use_nextcloud_webdav,
-        remote_root_value=remote_root if use_nextcloud_webdav else None,
-    )
-    errors.extend(mdr_errors)
-    errors.extend(corr_errors)
-    normalized_site_log = before_site_log if payload.site_log_storage_path is None else ""
-    if payload.site_log_storage_path is not None and site_log_storage_path:
-        normalized_site_log, site_log_errors = StorageManager.validate_storage_path(
-            site_log_storage_path,
-            field="site_log_storage_path",
-            network_username=payload.network_username,
-            network_password=payload.network_password,
-            allow_remote_webdav_path=use_nextcloud_webdav,
-            remote_root_value=remote_root if use_nextcloud_webdav else None,
-        )
-        errors.extend(site_log_errors)
-    if errors:
-        raise HTTPException(status_code=422, detail=errors)
-
-    before = {
-        "mdr_storage_path": _kv_get_value(db, STORAGE_PATH_MDR_KEY, DEFAULT_MDR_STORAGE_PATH),
-        "correspondence_storage_path": _kv_get_value(
-            db,
-            STORAGE_PATH_CORRESPONDENCE_KEY,
-            DEFAULT_CORRESPONDENCE_STORAGE_PATH,
-        ),
-        "site_log_storage_path": before_site_log,
-    }
-    after = {
-        "mdr_storage_path": normalized_mdr,
-        "correspondence_storage_path": normalized_corr,
-        "site_log_storage_path": normalized_site_log,
-        "site_log_storage_path_effective": normalized_site_log or normalized_corr,
-    }
-
-    _kv_set(db, STORAGE_PATH_MDR_KEY, normalized_mdr)
-    _kv_set(db, STORAGE_PATH_CORRESPONDENCE_KEY, normalized_corr)
-    if payload.site_log_storage_path is not None:
-        _kv_set(db, STORAGE_PATH_SITE_LOG_KEY, normalized_site_log)
-    _audit_log(
-        db,
-        actor=current_user,
-        action="storage_paths.update",
-        target_type="storage_paths",
-        target_key=None,
-        before=before,
-        after=after,
-    )
-    db.commit()
-    return {"ok": True, "message": "Storage paths updated", **after}
+    data = payload.model_dump()
+    if payload.site_log_storage_path is None:
+        data.pop("site_log_storage_path", None)
+    return settings_storage_service.save_storage_paths_settings(db, data, actor=current_user)
 
 
 @router.get("/storage-policy")
 def get_storage_policy_settings(db: Session = Depends(get_db)):
-    policy = get_storage_policy(db)
-    return {
-        "ok": True,
-        "policy": policy,
-        "defaults": DEFAULT_STORAGE_POLICY,
-    }
+    return settings_storage_service.get_storage_policy_settings(db)
 
 
 @router.post("/storage-policy")
@@ -4269,33 +3871,16 @@ def save_storage_policy_settings(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
-    before = get_storage_policy(db)
-    incoming = payload.model_dump(exclude_unset=True)
-    merged = dict(before)
-    merged.update(incoming)
-    policy = set_storage_policy(db, merged)
-    _audit_log(
+    return settings_storage_service.save_storage_policy_settings(
         db,
+        payload.model_dump(exclude_unset=True),
         actor=current_user,
-        action="storage_policy.update",
-        target_type="storage_policy",
-        target_key=None,
-        before=before,
-        after=policy,
     )
-    db.commit()
-    return {"ok": True, "policy": policy}
 
 
 @router.get("/storage-integrations")
 def get_storage_integrations_settings(db: Session = Depends(get_db)):
-    integrations = get_storage_integrations(db)
-    masked = _masked_storage_integrations_payload(integrations, db)
-    return {
-        "ok": True,
-        "integrations": masked,
-        "defaults": DEFAULT_STORAGE_INTEGRATIONS,
-    }
+    return settings_storage_service.get_storage_integrations_settings(db)
 
 
 @router.post("/storage-integrations")
@@ -4304,98 +3889,11 @@ def save_storage_integrations_settings(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
-    before = get_storage_integrations(db)
-    incoming = payload.model_dump(exclude_unset=True)
-    gdrive_incoming = incoming.get("google_drive")
-    if isinstance(gdrive_incoming, dict):
-        before_google = dict(before.get("google_drive") or {})
-        if "oauth_client_secret" in gdrive_incoming and not str(
-            gdrive_incoming.get("oauth_client_secret") or ""
-        ).strip():
-            gdrive_incoming["oauth_client_secret"] = str(before_google.get("oauth_client_secret") or "")
-        if "oauth_refresh_token" in gdrive_incoming and not str(
-            gdrive_incoming.get("oauth_refresh_token") or ""
-        ).strip():
-            gdrive_incoming["oauth_refresh_token"] = str(before_google.get("oauth_refresh_token") or "")
-
-    openproject_incoming = incoming.get("openproject")
-    if isinstance(openproject_incoming, dict):
-        raw_default_wp = str(
-            openproject_incoming.get("default_work_package_id") or openproject_incoming.get("default_project_id") or ""
-        ).strip()
-        openproject_incoming["default_work_package_id"] = raw_default_wp
-        openproject_incoming.pop("default_project_id", None)
-        if "api_token" in openproject_incoming and not str(openproject_incoming.get("api_token") or "").strip():
-            openproject_incoming["api_token"] = str((before.get("openproject") or {}).get("api_token") or "")
-
-    nextcloud_incoming = incoming.get("nextcloud")
-    if isinstance(nextcloud_incoming, dict):
-        if "app_password" in nextcloud_incoming and not str(nextcloud_incoming.get("app_password") or "").strip():
-            nextcloud_incoming["app_password"] = str((before.get("nextcloud") or {}).get("app_password") or "")
-        if "public_share_password" in nextcloud_incoming and not str(
-            nextcloud_incoming.get("public_share_password") or ""
-        ).strip():
-            nextcloud_incoming["public_share_password"] = str(
-                (before.get("nextcloud") or {}).get("public_share_password") or ""
-            )
-
-        # CRITICAL: Warn if root_path is changing and WebDAV files exist
-        if "root_path" in nextcloud_incoming:
-            old_root = str((before.get("nextcloud") or {}).get("root_path") or "").strip()
-            new_root = str(nextcloud_incoming.get("root_path") or "").strip()
-
-            if old_root and new_root and old_root != new_root:
-                # Check if any WebDAV files exist
-                webdav_count = (
-                    db.query(ArchiveFile)
-                    .filter(ArchiveFile.stored_path.like("webdav://%"))
-                    .count()
-                )
-
-                if webdav_count > 0:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            f"Cannot change Nextcloud Root Path from '{old_root}' to '{new_root}' "
-                            f"because {webdav_count} WebDAV file(s) exist in the database. "
-                            "Changing the root path will break access to existing files. "
-                            "If you must change it, you need to: "
-                            "1) Backup your database, "
-                            "2) Run a migration script to update stored_path for all WebDAV files, "
-                            "3) Move files on Nextcloud to match the new structure."
-                        ),
-                    )
-
-    merged = dict(before)
-    for key in ("primary", "mirror", "google_drive", "openproject", "nextcloud", "local_cache"):
-        if isinstance(incoming.get(key), dict):
-            current = dict(merged.get(key) or {})
-            current.update(incoming.get(key) or {})
-            merged[key] = current
-
-    primary_status = _storage_primary_runtime_payload(db, merged)
-    if (
-        str(primary_status.get("effective_provider") or "") == "nextcloud"
-        and str(((merged.get("mirror") or {}).get("provider")) or "").strip().lower() == "nextcloud"
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Nextcloud mirror cannot be enabled when Nextcloud is already the effective primary storage.",
-        )
-
-    integrations = set_storage_integrations(db, merged)
-    masked = _masked_storage_integrations_payload(integrations, db)
-    _audit_log(
+    return settings_storage_service.save_storage_integrations_settings(
         db,
+        payload.model_dump(exclude_unset=True),
         actor=current_user,
-        action="storage_integrations.update",
-        target_type="storage_integrations",
-        target_key=None,
-        before=before,
-        after=masked,
     )
-    db.commit()
-    return {"ok": True, "integrations": masked}
 
 
 @router.post("/storage-integrations/openproject/clear-token")
@@ -4403,24 +3901,7 @@ def clear_storage_openproject_token(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
-    before = get_storage_integrations(db)
-    merged = dict(before)
-    openproject = dict(merged.get("openproject") or {})
-    openproject["api_token"] = ""
-    merged["openproject"] = openproject
-    integrations = set_storage_integrations(db, merged)
-    masked = _masked_storage_integrations_payload(integrations, db)
-    _audit_log(
-        db,
-        actor=current_user,
-        action="storage_integrations.openproject.clear_token",
-        target_type="storage_integrations",
-        target_key="openproject",
-        before=before,
-        after=masked,
-    )
-    db.commit()
-    return {"ok": True, "integrations": masked}
+    return settings_storage_service.clear_storage_openproject_token_settings(db, actor=current_user)
 
 
 @router.get("/power-bi/tokens")
@@ -4436,7 +3917,7 @@ def list_power_bi_tokens(
     return {
         "ok": True,
         "items": [serialize_power_bi_token(row) for row in rows],
-        "defaults": {"scopes": [POWER_BI_SITE_LOG_SCOPE]},
+        "defaults": {"scopes": POWER_BI_DEFAULT_SCOPES},
     }
 
 
@@ -4629,6 +4110,14 @@ def get_site_log_catalogs(
         "ok": True,
         "catalogs": _load_site_log_catalogs_payload(db),
         "catalog_titles": dict(SITE_LOG_CATALOG_TITLES),
+        "projects": [
+            {"code": row.code, "name": row.name_e or row.name_p or row.code}
+            for row in db.query(Project).filter(Project.is_active == True).order_by(Project.code.asc()).all()
+        ],
+        "levels": [
+            _serialize_level_option(row)
+            for row in db.query(Level).order_by(Level.sort_order.asc(), Level.code.asc()).all()
+        ],
     }
 
 
@@ -4642,10 +4131,27 @@ def upsert_site_log_catalog(
     model = _site_log_catalog_model(catalog_type)
     code = _upper(payload.code)
     label = _norm(payload.label)
+    project_code = _upper(payload.project_code)
+    floor_code = None
     if not code:
-        raise HTTPException(status_code=400, detail="code is required")
+        if catalog_type == "material":
+            used_codes = {
+                _upper(row.code)
+                for row in _site_log_catalog_query(db, catalog_type).all()
+                if _upper(row.code)
+            }
+            code = _next_site_log_bulk_code(db, model, SITE_LOG_BULK_CATALOG_PREFIXES["material"], used_codes)
+        else:
+            raise HTTPException(status_code=400, detail="code is required")
     if not label:
         raise HTTPException(status_code=400, detail="label is required")
+    if catalog_type == "location":
+        if not project_code:
+            raise HTTPException(status_code=400, detail="project_code is required for location catalog")
+        if not db.query(Project).filter(Project.code == project_code, Project.is_active == True).first():
+            raise HTTPException(status_code=400, detail="Selected project is not active or does not exist")
+        if _site_log_catalog_supports_location_floor(db, catalog_type):
+            floor_code = _normalize_location_floor_or_400(db, payload.floor_code)
 
     material_meta_enabled = _site_log_catalog_supports_material_meta(db, catalog_type)
     row = None
@@ -4654,22 +4160,29 @@ def upsert_site_log_catalog(
         if not row:
             raise HTTPException(status_code=404, detail="Catalog item not found")
 
-    duplicate = (
-        _site_log_catalog_query(db, catalog_type)
-        .filter(func.upper(model.code) == code)
-        .first()
-    )
+    duplicate_query = _site_log_catalog_query(db, catalog_type).filter(func.upper(model.code) == code)
+    if catalog_type == "location":
+        duplicate_query = duplicate_query.filter(model.project_code == project_code)
+    duplicate = duplicate_query.first()
     if duplicate and (not row or int(duplicate.id) != int(row.id)):
+        if catalog_type == "material":
+            raise HTTPException(status_code=409, detail=f"کد مصالح {code} قبلاً در فهرست مصالح ثبت شده است.")
+        if catalog_type == "location":
+            raise HTTPException(status_code=409, detail=f"کد محل {code} برای پروژه {project_code} قبلاً ثبت شده است.")
         raise HTTPException(status_code=409, detail="Catalog code already exists")
 
     before = _serialize_site_log_catalog_row(row) if row else None
     if not row:
-        row = _new_site_log_catalog_row(db, catalog_type, code)
+        row = _new_site_log_catalog_row(db, catalog_type, code, project_code=project_code)
         if row is None:
             raise HTTPException(status_code=500, detail="Failed to create catalog item")
 
     row.code = code
     row.label = label
+    if catalog_type == "location":
+        row.project_code = project_code
+        if _site_log_catalog_supports_location_floor(db, catalog_type):
+            row.floor_code = floor_code
     _apply_material_catalog_meta(row, payload, enabled=material_meta_enabled)
     row.sort_order = int(payload.sort_order or 0)
     row.is_active = bool(payload.is_active)
@@ -4701,23 +4214,26 @@ def bulk_upsert_site_log_catalog(
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
     catalog_type = _normalize_site_log_catalog_type_or_400(payload.catalog_type)
-    if catalog_type not in SITE_LOG_BULK_CATALOG_PREFIXES:
-        raise HTTPException(status_code=400, detail="Bulk add is only supported for material and equipment catalogs")
+    if catalog_type not in SITE_LOG_BULK_CATALOG_PREFIXES and catalog_type != "location":
+        raise HTTPException(status_code=400, detail="Bulk add is only supported for material, equipment and location catalogs")
 
     model = _site_log_catalog_model(catalog_type)
     material_meta_enabled = _site_log_catalog_supports_material_meta(db, catalog_type)
+    location_floor_enabled = _site_log_catalog_supports_location_floor(db, catalog_type)
     overwrite_existing = bool(payload.overwrite_existing)
-    existing_by_code = {
-        _upper(row.code): row
-        for row in _site_log_catalog_query(db, catalog_type).all()
-        if _upper(row.code)
-    }
-    used_codes = set(existing_by_code.keys())
+    existing_by_key: dict[Any, Any] = {}
+    for row in _site_log_catalog_query(db, catalog_type).all():
+        code = _upper(row.code)
+        if not code:
+            continue
+        key = (_upper(getattr(row, "project_code", None)), code) if catalog_type == "location" else code
+        existing_by_key[key] = row
+    used_codes = {key[1] if isinstance(key, tuple) else key for key in existing_by_key.keys()}
     created: List[Dict[str, Any]] = []
     updated: List[Dict[str, Any]] = []
     skipped: List[Dict[str, Any]] = []
     touched_rows: List[Any] = []
-    seen_payload_codes: set[str] = set()
+    seen_payload_keys: set[Any] = set()
 
     for index, item in enumerate(payload.items, start=1):
         label = _norm(item.label)
@@ -4725,10 +4241,23 @@ def bulk_upsert_site_log_catalog(
             skipped.append({"row": index, "reason": "label_required"})
             continue
 
+        project_code = _upper(item.project_code)
+        if catalog_type == "location":
+            if not project_code:
+                skipped.append({"row": index, "reason": "project_required", "message": "کد پروژه برای محل الزامی است."})
+                continue
+            if not db.query(Project).filter(Project.code == project_code, Project.is_active == True).first():
+                skipped.append({"row": index, "project_code": project_code, "reason": "invalid_project", "message": "پروژه فعال پیدا نشد."})
+                continue
+
         code = _upper(item.code)
+        if not code and catalog_type == "location":
+            skipped.append({"row": index, "project_code": project_code, "label": label, "reason": "code_required", "message": "کد محل الزامی است."})
+            continue
         if not code:
             code = _next_site_log_bulk_code(db, model, SITE_LOG_BULK_CATALOG_PREFIXES[catalog_type], used_codes)
-        elif code in seen_payload_codes:
+        item_key = (project_code, code) if catalog_type == "location" else code
+        if item_key in seen_payload_keys:
             skipped.append({"row": index, "code": code, "label": label, "reason": "duplicate_in_payload"})
             continue
         elif len(code) > 32:
@@ -4737,21 +4266,33 @@ def bulk_upsert_site_log_catalog(
         else:
             used_codes.add(code)
 
-        seen_payload_codes.add(code)
-        row = existing_by_code.get(code)
+        seen_payload_keys.add(item_key)
+        row = existing_by_key.get(item_key)
         if row and not overwrite_existing:
             skipped.append({"row": index, "code": code, "label": label, "reason": "duplicate_code"})
             continue
 
+        floor_code = None
+        if catalog_type == "location" and location_floor_enabled:
+            try:
+                floor_code = _normalize_location_floor_or_400(db, item.floor_code)
+            except HTTPException as exc:
+                skipped.append({"row": index, "code": code, "label": label, "reason": "invalid_floor", "message": exc.detail})
+                continue
+
         before = _serialize_site_log_catalog_row(row) if row else None
         if row is None:
-            row = _new_site_log_catalog_row(db, catalog_type, code)
+            row = _new_site_log_catalog_row(db, catalog_type, code, project_code=project_code if catalog_type == "location" else None)
             if row is None:
                 skipped.append({"row": index, "code": code, "label": label, "reason": "create_failed"})
                 continue
 
         row.code = code
         row.label = label
+        if catalog_type == "location":
+            row.project_code = project_code
+            if location_floor_enabled:
+                row.floor_code = floor_code
         _apply_material_catalog_meta(row, item, enabled=material_meta_enabled)
         row.sort_order = int(item.sort_order if item.sort_order is not None else index * 10)
         row.is_active = bool(item.is_active)
@@ -4899,6 +4440,152 @@ async def import_site_log_material_catalog(
     }
 
 
+@router.get("/site-log-catalogs/location/template")
+def download_site_log_location_catalog_template(
+    _: DbUser = Depends(require_permission("settings:read")),
+):
+    return Response(
+        content=_site_log_location_catalog_template_bytes(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="site_log_location_catalog_template.xlsx"'},
+    )
+
+
+@router.post("/site-log-catalogs/location/import")
+async def import_site_log_location_catalog(
+    file: UploadFile = File(...),
+    overwrite_existing: bool = Form(default=False),
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    catalog_type = "location"
+    location_floor_enabled = _site_log_catalog_supports_location_floor(db, catalog_type)
+    rows = _parse_site_log_location_catalog_import(await file.read(), str(file.filename or "locations.xlsx"))
+    if not rows:
+        raise HTTPException(status_code=400, detail="No location rows found in the Excel file")
+
+    existing_by_key: dict[tuple[str, str], Any] = {}
+    for row in _site_log_catalog_query(db, catalog_type).all():
+        project_code = _upper(getattr(row, "project_code", None))
+        code = _upper(getattr(row, "code", None))
+        if project_code and code:
+            existing_by_key[(project_code, code)] = row
+
+    errors: List[Dict[str, Any]] = []
+    seen_payload_keys: set[tuple[str, str]] = set()
+    prepared: List[Dict[str, Any]] = []
+    overwrite = bool(overwrite_existing)
+
+    for index, raw_row in enumerate(rows, start=1):
+        row_no = int(raw_row.get("row_no") or index)
+        project_code = _upper(raw_row.get("project_code"))
+        code = _upper(raw_row.get("code"))
+        label = _norm(raw_row.get("label"))
+        floor_raw = _upper(raw_row.get("floor_code"))
+
+        if not project_code:
+            errors.append({"row_no": row_no, "message": "کد پروژه برای محل الزامی است."})
+            continue
+        if not db.query(Project).filter(Project.code == project_code, Project.is_active == True).first():
+            errors.append({"row_no": row_no, "project_code": project_code, "message": "پروژه فعال پیدا نشد."})
+            continue
+        if not code:
+            errors.append({"row_no": row_no, "project_code": project_code, "message": "کد محل الزامی است."})
+            continue
+        if len(code) > 32:
+            errors.append({"row_no": row_no, "project_code": project_code, "code": code, "message": "کد محل نباید بیشتر از 32 کاراکتر باشد."})
+            continue
+        if not label:
+            errors.append({"row_no": row_no, "project_code": project_code, "code": code, "message": "عنوان محل الزامی است."})
+            continue
+
+        key = (project_code, code)
+        if key in seen_payload_keys:
+            errors.append({"row_no": row_no, "project_code": project_code, "code": code, "message": f"کد محل {code} در همین فایل برای پروژه {project_code} تکراری است."})
+            continue
+        seen_payload_keys.add(key)
+
+        existing = existing_by_key.get(key)
+        if existing and not overwrite:
+            errors.append({"row_no": row_no, "project_code": project_code, "code": code, "message": f"کد محل {code} برای پروژه {project_code} قبلاً ثبت شده است."})
+            continue
+
+        floor_code = None
+        if location_floor_enabled:
+            try:
+                floor_code = _normalize_location_floor_or_400(db, floor_raw)
+            except HTTPException as exc:
+                errors.append({"row_no": row_no, "project_code": project_code, "code": code, "message": exc.detail})
+                continue
+
+        prepared.append(
+            {
+                "row_no": row_no,
+                "project_code": project_code,
+                "code": code,
+                "label": label,
+                "floor_code": floor_code,
+                "sort_order": _activity_import_int(raw_row.get("sort_order"), index * 10),
+                "is_active": _activity_import_bool(raw_row.get("is_active"), True),
+            }
+        )
+
+    if errors:
+        has_duplicate = any("تکراری" in str(error.get("message") or "") or "قبلاً ثبت" in str(error.get("message") or "") for error in errors)
+        raise HTTPException(
+            status_code=409 if has_duplicate else 400,
+            detail={"message": str(errors[0].get("message") or "Import محل‌ها خطا دارد."), "errors": errors[:50]},
+        )
+
+    created: List[Dict[str, Any]] = []
+    updated: List[Dict[str, Any]] = []
+    touched_rows: List[Any] = []
+    for item in prepared:
+        key = (str(item["project_code"]), str(item["code"]))
+        row = existing_by_key.get(key)
+        before = _serialize_site_log_catalog_row(row) if row else None
+        if row is None:
+            row = _new_site_log_catalog_row(db, catalog_type, str(item["code"]), project_code=str(item["project_code"]))
+            if row is None:
+                raise HTTPException(status_code=500, detail="Failed to create location row.")
+        row.project_code = str(item["project_code"])
+        row.code = str(item["code"])
+        row.label = str(item["label"])
+        if location_floor_enabled:
+            row.floor_code = item["floor_code"]
+        row.sort_order = int(item["sort_order"] or 0)
+        row.is_active = bool(item["is_active"])
+        db.flush()
+
+        after = _serialize_site_log_catalog_row(row)
+        touched_rows.append(row)
+        if before:
+            updated.append(after)
+        else:
+            created.append(after)
+
+    _audit_log(
+        db,
+        actor=current_user,
+        action="site_log_catalog.location_import",
+        target_type="site_log_catalog.location",
+        target_key=None,
+        before=None,
+        after={"created": created, "updated": updated},
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "catalog_type": catalog_type,
+        "created": len(created),
+        "updated": len(updated),
+        "skipped": 0,
+        "items": [_serialize_site_log_catalog_row(row) for row in touched_rows],
+        "errors": [],
+        "catalogs": _load_site_log_catalogs_payload(db),
+    }
+
+
 @router.post("/site-log-catalogs/delete")
 def delete_site_log_catalog(
     payload: SiteLogCatalogDeleteIn,
@@ -4933,17 +4620,401 @@ def delete_site_log_catalog(
     }
 
 
-@router.get("/site-log-activity-catalog")
-def get_site_log_activity_catalog(
+_PAYMENT_ITEM_IMPORT_HEADER_ALIASES: Dict[str, str] = {
+    "itemcode": "item_code",
+    "code": "item_code",
+    "boqcode": "item_code",
+    "boqitemcode": "item_code",
+    "کد": "item_code",
+    "کدآیتم": "item_code",
+    "کدboq": "item_code",
+    "title": "title",
+    "itemtitle": "title",
+    "descriptiontitle": "title",
+    "شرح": "title",
+    "عنوان": "title",
+    "شرحآیتم": "title",
+    "description": "description",
+    "note": "description",
+    "توضیح": "description",
+    "توضیحات": "description",
+    "unit": "unit",
+    "واحد": "unit",
+    "contractquantity": "contract_quantity",
+    "quantity": "contract_quantity",
+    "qty": "contract_quantity",
+    "مقدارپیمان": "contract_quantity",
+    "مقدار": "contract_quantity",
+    "unitrate": "unit_rate",
+    "rate": "unit_rate",
+    "price": "unit_rate",
+    "نرخ": "unit_rate",
+    "بهایواحد": "unit_rate",
+    "sortorder": "sort_order",
+    "order": "sort_order",
+    "sort": "sort_order",
+    "ترتیب": "sort_order",
+    "ردیف": "sort_order",
+    "isactive": "is_active",
+    "active": "is_active",
+    "status": "is_active",
+    "وضعیت": "is_active",
+    "فعال": "is_active",
+}
+
+
+def _payment_item_header_key(value: Any) -> str:
+    raw = _norm(value).lower().replace("ي", "ی").replace("ك", "ک")
+    raw = raw.replace("\u200c", "").replace("\u200f", "").replace("\u200e", "")
+    return re.sub(r"[\s_\-‐‑‒–—./()]+", "", raw)
+
+
+def _payment_item_cell_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return _norm(value)
+
+
+def _payment_item_float(value: Any) -> float | None:
+    text = _payment_item_cell_text(value)
+    if not text:
+        return None
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _payment_item_int(value: Any, default: int) -> int:
+    text = _payment_item_cell_text(value)
+    if not text:
+        return default
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        return default
+
+
+def _payment_item_bool(value: Any, default: bool = True) -> bool:
+    text = _payment_item_cell_text(value).lower().replace("ي", "ی").replace("ك", "ک")
+    compact = re.sub(r"\s+", "", text)
+    if not compact:
+        return default
+    if compact in {"0", "false", "no", "n", "inactive", "disabled", "غیرفعال", "غيرفعال", "نه", "خیر"}:
+        return False
+    if compact in {"1", "true", "yes", "y", "active", "enabled", "فعال", "بله"}:
+        return True
+    return default
+
+
+def _payment_contract_items_query(
+    db: Session,
+    *,
+    project_code: str | None = None,
+    organization_id: int | None = None,
+    organization_contract_id: int | None = None,
+    status: str | None = None,
+    search: str | None = None,
+):
+    query = db.query(PaymentContractItem).options(
+        joinedload(PaymentContractItem.organization),
+        joinedload(PaymentContractItem.organization_contract),
+        selectinload(PaymentContractItem.activity_catalog_rows),
+        selectinload(PaymentContractItem.activity_catalog_links),
+    )
+    project_value = _upper(project_code)
+    if project_value:
+        query = query.filter(PaymentContractItem.project_code == project_value)
+    if organization_id:
+        query = query.filter(PaymentContractItem.organization_id == int(organization_id))
+    if organization_contract_id:
+        query = query.filter(PaymentContractItem.organization_contract_id == int(organization_contract_id))
+    status_filter = _norm(status).lower()
+    if status_filter == "active":
+        query = query.filter(PaymentContractItem.is_active == True)
+    elif status_filter == "inactive":
+        query = query.filter(PaymentContractItem.is_active == False)
+    text = _norm(search)
+    if text:
+        like = f"%{text}%"
+        query = query.outerjoin(Organization, PaymentContractItem.organization_id == Organization.id).outerjoin(
+            OrganizationContract,
+            PaymentContractItem.organization_contract_id == OrganizationContract.id,
+        ).filter(
+            or_(
+                PaymentContractItem.project_code.ilike(like),
+                PaymentContractItem.item_code.ilike(like),
+                PaymentContractItem.title.ilike(like),
+                PaymentContractItem.description.ilike(like),
+                PaymentContractItem.unit.ilike(like),
+                Organization.name.ilike(like),
+                OrganizationContract.contract_number.ilike(like),
+                OrganizationContract.subject.ilike(like),
+            )
+        )
+    return query.order_by(
+        PaymentContractItem.project_code.asc(),
+        PaymentContractItem.sort_order.asc(),
+        PaymentContractItem.item_code.asc(),
+        PaymentContractItem.id.asc(),
+    )
+
+
+def _payment_item_duplicate(
+    db: Session,
+    *,
+    project_code: str,
+    organization_contract_id: int | None,
+    item_code: str,
+    exclude_id: int | None = None,
+) -> PaymentContractItem | None:
+    query = db.query(PaymentContractItem).filter(
+        PaymentContractItem.project_code == _upper(project_code),
+        func.upper(PaymentContractItem.item_code) == _upper(item_code),
+    )
+    if organization_contract_id:
+        query = query.filter(PaymentContractItem.organization_contract_id == int(organization_contract_id))
+    else:
+        query = query.filter(PaymentContractItem.organization_contract_id.is_(None))
+    if exclude_id:
+        query = query.filter(PaymentContractItem.id != int(exclude_id))
+    return query.first()
+
+
+def _payment_contract_items_payload(
+    db: Session,
+    *,
+    project_code: str | None = None,
+    organization_id: int | None = None,
+    organization_contract_id: int | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> Dict[str, Any]:
+    query = _payment_contract_items_query(
+        db,
+        project_code=project_code,
+        organization_id=organization_id,
+        organization_contract_id=organization_contract_id,
+        status=status,
+        search=search,
+    )
+    total = int(query.order_by(None).with_entities(func.count(PaymentContractItem.id)).scalar() or 0)
+    safe_page_size = max(1, min(1000, int(page_size or 100)))
+    safe_page = max(1, int(page or 1))
+    pages = max(1, (total + safe_page_size - 1) // safe_page_size)
+    safe_page = min(safe_page, pages)
+    rows = query.offset((safe_page - 1) * safe_page_size).limit(safe_page_size).all()
+    active = int(
+        query
+        .filter(PaymentContractItem.is_active == True)
+        .order_by(None)
+        .with_entities(func.count(PaymentContractItem.id))
+        .scalar()
+        or 0
+    )
+    total_contract_amount: float | None = None
+    if _upper(project_code):
+        total_contract_amount = float(
+            query.order_by(None)
+            .with_entities(
+                func.coalesce(
+                    func.sum(
+                        func.coalesce(PaymentContractItem.contract_quantity, 0)
+                        * func.coalesce(PaymentContractItem.unit_rate, 0)
+                    ),
+                    0,
+                )
+            )
+            .scalar()
+            or 0
+        )
+    return {
+        "items": [_serialize_payment_contract_item(row) for row in rows],
+        "summary": {
+            "total": total,
+            "active": active,
+            "inactive": max(0, total - active),
+            "total_contract_amount": total_contract_amount,
+        },
+        "pagination": {
+            "page": safe_page,
+            "page_size": safe_page_size,
+            "total": total,
+            "pages": pages,
+            "has_prev": safe_page > 1,
+            "has_next": safe_page < pages,
+        },
+        "projects": [
+            {"code": row.code, "name": row.name_e or row.name_p or row.code}
+            for row in db.query(Project).filter(Project.is_active == True).order_by(Project.code.asc()).all()
+        ],
+        "organizations": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "org_type": row.org_type,
+                "contracts": [
+                    {
+                        "id": contract.id,
+                        "contract_number": contract.contract_number,
+                        "subject": contract.subject,
+                        "sort_order": contract.sort_order,
+                    }
+                    for contract in sorted(list(row.contracts or []), key=lambda item: (int(item.sort_order or 0), int(item.id or 0)))
+                ],
+            }
+            for row in db.query(Organization)
+            .options(selectinload(Organization.contracts))
+            .filter(Organization.is_active == True)
+            .order_by(Organization.name.asc())
+            .all()
+        ],
+    }
+
+
+def _payment_contract_items_workbook_bytes(rows: List[Dict[str, Any]] | None = None) -> bytes:
+    try:
+        from openpyxl import Workbook
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel writer dependency is not installed") from exc
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Payment BOQ"
+    headers = [
+        "item_code",
+        "title",
+        "unit",
+        "contract_quantity",
+        "unit_rate",
+        "sort_order",
+        "is_active",
+        "description",
+    ]
+    ws.append(headers)
+    for row in rows or []:
+        ws.append(
+            [
+                row.get("item_code") or "",
+                row.get("title") or "",
+                row.get("unit") or "",
+                row.get("contract_quantity") if row.get("contract_quantity") is not None else "",
+                row.get("unit_rate") if row.get("unit_rate") is not None else "",
+                row.get("sort_order") if row.get("sort_order") is not None else "",
+                "1" if row.get("is_active", True) else "0",
+                row.get("description") or "",
+            ]
+        )
+    stream = io.BytesIO()
+    wb.save(stream)
+    return stream.getvalue()
+
+
+def _payment_contract_items_export_workbook_bytes(rows: List[PaymentContractItem]) -> bytes:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel writer dependency is not installed") from exc
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "BOQ Export"
+    ws.sheet_view.rightToLeft = True
+    headers = [
+        "ردیف فهرست بها",
+        "شرح ردیف",
+        "مقدار",
+        "واحد",
+        "بهای واحد برآورد",
+        "کد سازمان",
+    ]
+    ws.append(headers)
+    for row in rows or []:
+        organization = getattr(row, "organization", None)
+        ws.append(
+            [
+                _upper(getattr(row, "item_code", None)),
+                _norm(getattr(row, "title", None)),
+                float(row.contract_quantity) if row.contract_quantity is not None else None,
+                _norm(getattr(row, "unit", None)),
+                float(row.unit_rate) if row.unit_rate is not None else None,
+                _norm(getattr(organization, "code", None)),
+            ]
+        )
+    widths = {
+        "A": 22,
+        "B": 72,
+        "C": 14,
+        "D": 14,
+        "E": 20,
+        "F": 16,
+    }
+    for column, width in widths.items():
+        ws.column_dimensions[column].width = width
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for worksheet_row in ws.iter_rows(min_row=2):
+        for cell in worksheet_row:
+            cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True)
+    stream = io.BytesIO()
+    wb.save(stream)
+    return stream.getvalue()
+
+
+def _parse_payment_contract_items_import(content: bytes, filename: str) -> List[Dict[str, Any]]:
+    if not content:
+        raise HTTPException(status_code=400, detail="Import file is empty")
+    if not _norm(filename).lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Only .xlsx files are supported for payment BOQ import")
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:  # pragma: no cover - dependency is expected in the app image
+        raise HTTPException(status_code=500, detail="Excel parser dependency is not installed") from exc
+    wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return []
+    header_map: Dict[int, str] = {}
+    for index, cell in enumerate(rows[0]):
+        key = _PAYMENT_ITEM_IMPORT_HEADER_ALIASES.get(_payment_item_header_key(cell))
+        if key:
+            header_map[index] = key
+    if not header_map:
+        raise HTTPException(status_code=400, detail="No recognized payment BOQ columns found")
+    parsed: List[Dict[str, Any]] = []
+    for row_no, row in enumerate(rows[1:], start=2):
+        item: Dict[str, Any] = {"row_no": row_no}
+        for index, key in header_map.items():
+            value = row[index] if index < len(row) else None
+            if key in {"contract_quantity", "unit_rate"}:
+                item[key] = _payment_item_float(value)
+            elif key == "sort_order":
+                item[key] = _payment_item_int(value, 0)
+            elif key == "is_active":
+                item[key] = _payment_item_bool(value, True)
+            else:
+                item[key] = _payment_item_cell_text(value)
+        if any(_norm(value) for key, value in item.items() if key != "row_no"):
+            parsed.append(item)
+    return parsed
+
+
+@router.get("/payment-contract-items")
+def list_payment_contract_items(
     project_code: Optional[str] = Query(default=None),
     organization_id: Optional[int] = Query(default=None, ge=1),
     organization_contract_id: Optional[int] = Query(default=None, ge=1),
-    pms_status: Optional[str] = Query(default=None),
-    pms_template_id: Optional[int] = Query(default=None, ge=1),
-    default_unit: Optional[str] = Query(default=None),
-    default_location: Optional[str] = Query(default=None),
-    reference_search: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=1000),
     db: Session = Depends(get_db),
+    _: DbUser = Depends(require_permission("settings:read")),
 ):
     project_value = _check_optional_project_or_404(db, project_code)
     organization_value = _check_optional_organization_or_404(db, organization_id)
@@ -4951,7 +5022,6 @@ def get_site_log_activity_catalog(
     if organization_contract_id:
         contract = (
             db.query(OrganizationContract)
-            .options(joinedload(OrganizationContract.block))
             .filter(OrganizationContract.id == int(organization_contract_id))
             .first()
         )
@@ -4963,6 +5033,302 @@ def get_site_log_activity_catalog(
             organization_value = int(contract.organization_id or 0) or None
     return {
         "ok": True,
+        **_payment_contract_items_payload(
+            db,
+            project_code=project_value,
+            organization_id=organization_value,
+            organization_contract_id=int(contract.id) if contract else None,
+            status=status,
+            search=search,
+            page=page,
+            page_size=page_size,
+        ),
+    }
+
+
+@router.post("/payment-contract-items/upsert")
+def upsert_payment_contract_item(
+    payload: PaymentContractItemUpsertIn,
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    project_value, organization_value, contract = _resolve_payment_contract_item_scope(
+        db,
+        project_code=payload.project_code,
+        organization_id=payload.organization_id,
+        organization_contract_id=payload.organization_contract_id,
+    )
+    item_code = _upper(payload.item_code)
+    title = _norm(payload.title)
+    if not item_code:
+        raise HTTPException(status_code=400, detail="item_code is required")
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+
+    row = None
+    if payload.id:
+        row = db.query(PaymentContractItem).filter(PaymentContractItem.id == int(payload.id)).first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Payment contract item not found")
+    contract_id = int(contract.id) if contract else None
+    duplicate = _payment_item_duplicate(
+        db,
+        project_code=project_value,
+        organization_contract_id=contract_id,
+        item_code=item_code,
+        exclude_id=int(row.id) if row else None,
+    )
+    if duplicate:
+        raise HTTPException(status_code=409, detail=f"Duplicate payment BOQ item code in this scope: {item_code}")
+
+    before = _serialize_payment_contract_item(_load_payment_contract_item_or_404(db, int(row.id))) if row else None
+    if not row:
+        row = PaymentContractItem(project_code=project_value, item_code=item_code, created_at=datetime.utcnow())
+        db.add(row)
+    now = datetime.utcnow()
+    row.project_code = project_value
+    row.organization_id = organization_value
+    row.organization_contract_id = contract_id
+    row.item_code = item_code
+    row.title = title
+    row.description = _norm(payload.description) or None
+    row.unit = _norm(payload.unit) or None
+    row.contract_quantity = float(payload.contract_quantity) if payload.contract_quantity is not None else None
+    row.unit_rate = float(payload.unit_rate) if payload.unit_rate is not None else None
+    row.sort_order = int(payload.sort_order or 0)
+    row.is_active = bool(payload.is_active)
+    row.updated_at = now
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Duplicate payment BOQ item code in this scope: {item_code}") from exc
+    after = _serialize_payment_contract_item(_load_payment_contract_item_or_404(db, int(row.id)))
+    _audit_log(
+        db,
+        actor=current_user,
+        action="payment_contract_item.upsert",
+        target_type="payment_contract_item",
+        target_key=str(after["id"]),
+        before=before,
+        after=after,
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "item": after,
+        **_payment_contract_items_payload(
+            db,
+            project_code=project_value,
+            organization_id=organization_value,
+            organization_contract_id=contract_id,
+        ),
+    }
+
+
+@router.post("/payment-contract-items/delete")
+def delete_payment_contract_item(
+    payload: PaymentContractItemDeleteIn,
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    row = _load_payment_contract_item_or_404(db, int(payload.id))
+    before = _serialize_payment_contract_item(row)
+    row.is_active = False
+    row.updated_at = datetime.utcnow()
+    db.flush()
+    after = _serialize_payment_contract_item(_load_payment_contract_item_or_404(db, int(payload.id)))
+    _audit_log(
+        db,
+        actor=current_user,
+        action="payment_contract_item.delete",
+        target_type="payment_contract_item",
+        target_key=str(payload.id),
+        before=before,
+        after=after,
+    )
+    db.commit()
+    return {"ok": True, "item": after}
+
+
+@router.get("/payment-contract-items/template")
+def download_payment_contract_items_template(
+    _: DbUser = Depends(require_permission("settings:read")),
+):
+    return Response(
+        content=_payment_contract_items_workbook_bytes(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="payment_contract_items_template.xlsx"'},
+    )
+
+
+@router.get("/payment-contract-items/export")
+def export_payment_contract_items(
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    organization_contract_id: Optional[int] = Query(default=None, ge=1),
+    status: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _: DbUser = Depends(require_permission("settings:read")),
+):
+    project_value = _check_optional_project_or_404(db, project_code)
+    organization_value = _check_optional_organization_or_404(db, organization_id)
+    contract_id = None
+    if organization_contract_id:
+        contract = db.query(OrganizationContract).filter(OrganizationContract.id == int(organization_contract_id)).first()
+        if not contract:
+            raise HTTPException(status_code=404, detail="Organization contract not found")
+        if organization_value and int(contract.organization_id or 0) != int(organization_value):
+            raise HTTPException(status_code=400, detail="Selected contract does not belong to the selected organization.")
+        contract_id = int(contract.id)
+        if organization_value is None:
+            organization_value = int(contract.organization_id or 0) or None
+    rows = (
+        _payment_contract_items_query(
+            db,
+            project_code=project_value,
+            organization_id=organization_value,
+            organization_contract_id=contract_id,
+            status=status,
+            search=search,
+        )
+        .limit(1000)
+        .all()
+    )
+    return Response(
+        content=_payment_contract_items_export_workbook_bytes(rows),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="payment_contract_items.xlsx"'},
+    )
+
+
+@router.post("/payment-contract-items/import")
+async def import_payment_contract_items(
+    project_code: str = Form(...),
+    organization_id: Optional[int] = Form(default=None),
+    organization_contract_id: Optional[int] = Form(default=None),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    if not organization_id or not organization_contract_id:
+        raise HTTPException(
+            status_code=400,
+            detail="project_code, organization_id and organization_contract_id are required for payment BOQ import.",
+        )
+    project_value, organization_value, contract = _resolve_payment_contract_item_scope(
+        db,
+        project_code=project_code,
+        organization_id=organization_id,
+        organization_contract_id=organization_contract_id,
+    )
+    contract_id = int(contract.id) if contract else None
+    rows = _parse_payment_contract_items_import(await file.read(), str(file.filename or "payment_contract_items.xlsx"))
+    created = 0
+    updated = 0
+    skipped = 0
+    errors: List[Dict[str, Any]] = []
+    imported_ids: List[int] = []
+    seen_codes: set[str] = set()
+    existing_query = db.query(PaymentContractItem).filter(PaymentContractItem.project_code == project_value)
+    if contract_id:
+        existing_query = existing_query.filter(PaymentContractItem.organization_contract_id == contract_id)
+    else:
+        existing_query = existing_query.filter(PaymentContractItem.organization_contract_id.is_(None))
+    existing = {
+        _upper(item.item_code): item
+        for item in existing_query.all()
+    }
+    for index, raw in enumerate(rows, start=1):
+        row_no = int(raw.get("row_no") or index)
+        item_code = _upper(raw.get("item_code"))
+        title = _norm(raw.get("title"))
+        if not item_code or not title:
+            skipped += 1
+            errors.append({"row_no": row_no, "item_code": item_code, "message": "item_code and title are required"})
+            continue
+        if item_code in seen_codes:
+            skipped += 1
+            errors.append({"row_no": row_no, "item_code": item_code, "message": "Duplicate item_code in Excel file"})
+            continue
+        seen_codes.add(item_code)
+        row = existing.get(item_code)
+        if row is None:
+            row = PaymentContractItem(project_code=project_value, item_code=item_code, created_at=datetime.utcnow())
+            db.add(row)
+            created += 1
+        else:
+            updated += 1
+        row.project_code = project_value
+        row.organization_id = organization_value
+        row.organization_contract_id = contract_id
+        row.item_code = item_code
+        row.title = title
+        row.description = _norm(raw.get("description")) or None
+        row.unit = _norm(raw.get("unit")) or None
+        row.contract_quantity = _payment_item_float(raw.get("contract_quantity"))
+        row.unit_rate = _payment_item_float(raw.get("unit_rate"))
+        row.sort_order = _payment_item_int(raw.get("sort_order"), index * 10)
+        row.is_active = _payment_item_bool(raw.get("is_active"), True)
+        row.updated_at = datetime.utcnow()
+        db.flush()
+        imported_ids.append(int(row.id or 0))
+    _audit_log(
+        db,
+        actor=current_user,
+        action="payment_contract_item.import",
+        target_type="payment_contract_item",
+        target_key=f"{project_value}:{contract_id or 'project'}",
+        before=None,
+        after={"created": created, "updated": updated, "skipped": skipped, "errors": errors[:20], "ids": imported_ids[:100]},
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "errors": errors,
+        **_payment_contract_items_payload(
+            db,
+            project_code=project_value,
+            organization_id=organization_value,
+            organization_contract_id=contract_id,
+        ),
+    }
+
+
+@router.get("/site-log-activity-catalog")
+def get_site_log_activity_catalog(
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    organization_contract_id: Optional[int] = Query(default=None, ge=1),
+    pms_status: Optional[str] = Query(default=None),
+    pms_template_id: Optional[int] = Query(default=None, ge=1),
+    boq_status: Optional[str] = Query(default=None),
+    default_unit: Optional[str] = Query(default=None),
+    default_location: Optional[str] = Query(default=None),
+    direction_location: Optional[str] = Query(default=None),
+    floor: Optional[str] = Query(default=None),
+    reference_search: Optional[str] = Query(default=None),
+    work_package: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    page: Optional[int] = Query(default=None, ge=1),
+    page_size: Optional[int] = Query(default=None, ge=1, le=500),
+    sort_by: Optional[str] = Query(default=None),
+    sort_dir: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    project_value, organization_value, contract = _resolve_activity_catalog_filter_scope(
+        db,
+        project_code,
+        organization_id,
+        organization_contract_id,
+    )
+    return {
+        "ok": True,
         **_load_site_log_activity_catalog_payload(
             db,
             project_code=project_value,
@@ -4970,11 +5336,71 @@ def get_site_log_activity_catalog(
             organization_contract_id=int(contract.id) if contract else None,
             pms_status=pms_status,
             pms_template_id=pms_template_id,
+            boq_status=boq_status,
             default_unit=default_unit,
             default_location=default_location,
+            direction_location=direction_location,
+            floor=floor,
             reference_search=reference_search,
+            work_package=work_package,
+            search=search,
+            status=status,
+            page=page,
+            page_size=page_size,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
         ),
     }
+
+
+@router.get("/site-log-activity-catalog/ids")
+def get_site_log_activity_catalog_ids(
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    organization_contract_id: Optional[int] = Query(default=None, ge=1),
+    pms_status: Optional[str] = Query(default=None),
+    pms_template_id: Optional[int] = Query(default=None, ge=1),
+    boq_status: Optional[str] = Query(default=None),
+    default_unit: Optional[str] = Query(default=None),
+    default_location: Optional[str] = Query(default=None),
+    direction_location: Optional[str] = Query(default=None),
+    floor: Optional[str] = Query(default=None),
+    reference_search: Optional[str] = Query(default=None),
+    work_package: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    sort_by: Optional[str] = Query(default=None),
+    sort_dir: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    project_value, organization_value, contract = _resolve_activity_catalog_filter_scope(
+        db,
+        project_code,
+        organization_id,
+        organization_contract_id,
+    )
+    ids = activity_catalog_service.load_activity_catalog_ids(
+        db,
+        activity_catalog_service.ActivityCatalogFilters(
+            project_code=project_value,
+            organization_id=organization_value,
+            organization_contract_id=int(contract.id) if contract else None,
+            pms_status=pms_status,
+            pms_template_id=pms_template_id,
+            boq_status=boq_status,
+            default_unit=default_unit,
+            default_location=default_location,
+            direction_location=direction_location,
+            floor=floor,
+            reference_search=reference_search,
+            work_package=work_package,
+            search=search,
+            status=status,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        ),
+    )
+    return {"ok": True, "ids": ids, "total": len(ids)}
 
 
 @router.post("/site-log-activity-catalog/upsert")
@@ -5001,6 +5427,13 @@ def upsert_site_log_activity_catalog(
             raise HTTPException(status_code=400, detail="Selected contract does not belong to the selected organization.")
         if organization_value is None:
             organization_value = int(contract.organization_id or 0) or None
+    payment_item, organization_value, contract = _resolve_activity_payment_contract_item(
+        db,
+        payment_contract_item_id=payload.payment_contract_item_id,
+        project_code=project_value,
+        organization_id=organization_value,
+        contract=contract,
+    )
 
     activity_code = _upper(payload.activity_code)
     activity_title = _norm(payload.activity_title)
@@ -5039,6 +5472,7 @@ def upsert_site_log_activity_catalog(
     row.project_code = project_value
     row.organization_id = organization_value
     row.organization_contract_id = int(contract.id) if contract else None
+    row.payment_contract_item_id = int(payment_item.id) if payment_item else None
     row.activity_code = activity_code
     row.activity_title = activity_title
     row.activity_type = _norm(payload.activity_type) or None
@@ -5048,11 +5482,14 @@ def upsert_site_log_activity_catalog(
     row.work_package = _norm(payload.work_package) or None
     row.default_quantity = float(payload.default_quantity) if payload.default_quantity is not None else None
     row.default_location = _norm(payload.default_location) or None
+    row.direction_location = _norm(payload.direction_location) or None
     row.default_unit = _norm(payload.default_unit) or None
     row.sort_order = int(payload.sort_order or 0)
     row.is_active = bool(payload.is_active)
 
     try:
+        db.flush()
+        _apply_activity_payment_item_form_value(db, row, payment_item)
         db.flush()
     except IntegrityError as exc:
         db.rollback()
@@ -5092,6 +5529,194 @@ def upsert_site_log_activity_catalog(
             organization_contract_id=int(contract.id) if contract else None,
         ),
     }
+
+
+@router.post("/site-log-activity-catalog/bulk-update")
+def bulk_update_site_log_activity_catalog(
+    payload: SiteLogActivityCatalogBulkUpdateIn,
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    raw_field_set = payload.model_fields_set if hasattr(payload, "model_fields_set") else getattr(payload, "__fields_set__", set())
+    field_set = set(raw_field_set or set())
+    update_reference = "organization_id" in field_set or "organization_contract_id" in field_set
+    update_work_package = "work_package" in field_set
+    update_payment_item = "payment_contract_item_id" in field_set or "payment_contract_item_ids" in field_set
+    if not update_reference and not update_work_package and not update_payment_item:
+        raise HTTPException(status_code=400, detail="No bulk update fields were provided")
+
+    activity_ids = sorted({int(item_id) for item_id in payload.activity_ids if int(item_id or 0) > 0})
+    if not activity_ids:
+        raise HTTPException(status_code=400, detail="activity_ids is required")
+
+    rows = (
+        db.query(SiteLogActivityCatalog)
+        .options(
+            joinedload(SiteLogActivityCatalog.project),
+            joinedload(SiteLogActivityCatalog.organization),
+            joinedload(SiteLogActivityCatalog.organization_contract).joinedload(OrganizationContract.block),
+            joinedload(SiteLogActivityCatalog.payment_contract_item),
+            selectinload(SiteLogActivityCatalog.payment_item_links).joinedload(
+                SiteLogActivityPaymentItem.payment_contract_item
+            ),
+            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
+            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
+        )
+        .filter(SiteLogActivityCatalog.id.in_(activity_ids))
+        .order_by(SiteLogActivityCatalog.id.asc())
+        .all()
+    )
+    found_ids = {int(row.id or 0) for row in rows}
+    missing_ids = [item_id for item_id in activity_ids if item_id not in found_ids]
+    if missing_ids:
+        raise HTTPException(status_code=404, detail=f"Activity catalog items not found: {missing_ids[:10]}")
+
+    target_organization_id: int | None = None
+    target_contract: OrganizationContract | None = None
+    if update_reference:
+        if "organization_id" in field_set:
+            target_organization_id = _check_optional_organization_or_404(db, payload.organization_id)
+        if "organization_contract_id" in field_set and payload.organization_contract_id:
+            target_contract = (
+                db.query(OrganizationContract)
+                .options(joinedload(OrganizationContract.block))
+                .filter(OrganizationContract.id == int(payload.organization_contract_id))
+                .first()
+            )
+            if not target_contract:
+                raise HTTPException(status_code=404, detail="Organization contract not found")
+            if target_organization_id and int(target_contract.organization_id or 0) != int(target_organization_id):
+                raise HTTPException(status_code=400, detail="Selected contract does not belong to the selected organization.")
+            target_organization_id = int(target_contract.organization_id or 0) or None
+    target_payment_items: list[PaymentContractItem] = []
+    if update_payment_item:
+        if "payment_contract_item_ids" in field_set:
+            payment_item_ids = sorted(
+                {int(item_id) for item_id in (payload.payment_contract_item_ids or []) if int(item_id or 0) > 0}
+            )
+        elif payload.payment_contract_item_id:
+            payment_item_ids = [int(payload.payment_contract_item_id)]
+        else:
+            payment_item_ids = []
+        target_payment_items = [_load_payment_contract_item_or_404(db, item_id) for item_id in payment_item_ids]
+
+    before = [_serialize_site_log_activity_catalog_row(row) for row in rows]
+    for row in rows:
+        if update_reference:
+            if "organization_id" in field_set:
+                row.organization_id = target_organization_id
+                if "organization_contract_id" not in field_set:
+                    row.organization_contract_id = None
+            if "organization_contract_id" in field_set:
+                row.organization_contract_id = int(target_contract.id) if target_contract else None
+                if target_contract:
+                    row.organization_id = int(target_contract.organization_id or 0) or None
+                elif "organization_id" in field_set:
+                    row.organization_id = target_organization_id
+        if update_payment_item:
+            if not target_payment_items:
+                _clear_activity_payment_item_links(db, row)
+            else:
+                row_contract = target_contract if "organization_contract_id" in field_set else getattr(row, "organization_contract", None)
+                row_organization_id = int(row.organization_id or 0) or None
+                for target_payment_item in target_payment_items:
+                    payment_item, row_organization_id, row_contract = _resolve_activity_payment_contract_item(
+                        db,
+                        payment_contract_item_id=int(target_payment_item.id),
+                        project_code=str(row.project_code or ""),
+                        organization_id=row_organization_id,
+                        contract=row_contract,
+                    )
+                    row.organization_id = row_organization_id
+                    if row_contract:
+                        row.organization_contract_id = int(row_contract.id)
+                    if payment_item:
+                        _ensure_activity_payment_item_link(db, row, payment_item)
+        if update_work_package:
+            row.work_package = _norm(payload.work_package) or None
+
+    db.flush()
+    reloaded = (
+        db.query(SiteLogActivityCatalog)
+        .options(
+            joinedload(SiteLogActivityCatalog.project),
+            joinedload(SiteLogActivityCatalog.organization),
+            joinedload(SiteLogActivityCatalog.organization_contract).joinedload(OrganizationContract.block),
+            joinedload(SiteLogActivityCatalog.payment_contract_item),
+            selectinload(SiteLogActivityCatalog.payment_item_links).joinedload(
+                SiteLogActivityPaymentItem.payment_contract_item
+            ),
+            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
+            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
+        )
+        .populate_existing()
+        .filter(SiteLogActivityCatalog.id.in_(activity_ids))
+        .order_by(SiteLogActivityCatalog.id.asc())
+        .all()
+    )
+    after = [_serialize_site_log_activity_catalog_row(row) for row in reloaded]
+    _audit_log(
+        db,
+        actor=current_user,
+        action="site_log_activity_catalog.bulk_update",
+        target_type="site_log_activity_catalog",
+        target_key=",".join(str(item_id) for item_id in activity_ids[:50]),
+        before={"items": before},
+        after={"items": after, "count": len(after)},
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "updated": len(after),
+        "items": after,
+    }
+
+
+@router.post("/site-log-activity-catalog/boq/delete")
+def delete_site_log_activity_catalog_boq(
+    payload: SiteLogActivityBoqDeleteIn,
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    activity = _load_site_log_activity_catalog_row_or_404(db, int(payload.activity_id))
+    before = _serialize_site_log_activity_catalog_row(activity)
+    payment_item_id = int(payload.payment_contract_item_id)
+    deleted = (
+        db.query(SiteLogActivityPaymentItem)
+        .filter(
+            SiteLogActivityPaymentItem.activity_catalog_id == int(activity.id),
+            SiteLogActivityPaymentItem.payment_contract_item_id == payment_item_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    if int(activity.payment_contract_item_id or 0) == payment_item_id:
+        next_link = (
+            db.query(SiteLogActivityPaymentItem)
+            .filter(
+                SiteLogActivityPaymentItem.activity_catalog_id == int(activity.id),
+                SiteLogActivityPaymentItem.payment_contract_item_id != payment_item_id,
+            )
+            .order_by(SiteLogActivityPaymentItem.id.asc())
+            .first()
+        )
+        activity.payment_contract_item_id = int(next_link.payment_contract_item_id) if next_link else None
+        if not deleted and not next_link:
+            deleted = 1
+    db.flush()
+    db.expire_all()
+    after_row = _load_site_log_activity_catalog_row_or_404(db, int(activity.id))
+    after = _serialize_site_log_activity_catalog_row(after_row)
+    _audit_log(
+        db,
+        actor=current_user,
+        action="site_log_activity_catalog.boq.delete",
+        target_type="site_log_activity_catalog",
+        target_key=str(activity.id),
+        before=before,
+        after=after,
+    )
+    db.commit()
+    return {"ok": True, "deleted": int(deleted or 0), "item": after}
 
 
 @router.get("/site-log-activity-catalog/template")
@@ -5216,6 +5841,7 @@ async def import_site_log_activity_catalog(
                 row.work_package = _norm(raw_row.get("work_package")) or None
                 row.default_quantity = _activity_import_float(raw_row.get("default_quantity"))
                 row.default_location = _norm(raw_row.get("default_location")) or None
+                row.direction_location = _norm(raw_row.get("direction_location")) or None
                 row.default_unit = _norm(raw_row.get("default_unit")) or None
                 row.sort_order = _activity_import_int(raw_row.get("sort_order"), max_sort_order + (index * 10))
                 row.is_active = _activity_import_bool(raw_row.get("is_active"), True)
@@ -5441,15 +6067,7 @@ def apply_site_log_activity_pms_mapping(
     template = _load_pms_template_or_404(db, template_id=payload.template_id, template_code=payload.template_code)
     _ensure_pms_template_ready(template)
     activity_ids = sorted({int(item) for item in payload.activity_ids if int(item or 0) > 0})
-    activities = (
-        db.query(SiteLogActivityCatalog)
-        .options(
-            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
-            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
-        )
-        .filter(SiteLogActivityCatalog.id.in_(activity_ids))
-        .all()
-    )
+    activities = activity_catalog_service.load_activity_catalog_rows_by_ids(db, activity_ids)
     found_ids = {int(row.id or 0) for row in activities}
     missing = [item for item in activity_ids if item not in found_ids]
     if missing:
@@ -5462,17 +6080,17 @@ def apply_site_log_activity_pms_mapping(
     for activity in activities:
         _copy_template_to_activity_mapping(db, activity=activity, template=template, overwrite=True)
     db.flush()
-    refreshed = [
-        _load_site_log_activity_catalog_row_or_404(db, int(activity.id or 0))
-        for activity in activities
-    ]
+    refreshed = activity_catalog_service.load_activity_catalog_rows_by_ids(
+        db,
+        [int(activity.id or 0) for activity in activities],
+    )
     after = [_serialize_site_log_activity_catalog_row(row) for row in refreshed]
     _audit_log(
         db,
         actor=current_user,
         action="site_log_activity_pms_mapping.apply",
         target_type="site_log_activity_pms_mapping",
-        target_key=",".join(str(item) for item in activity_ids),
+        target_key=_audit_key_for_ids(activity_ids),
         before=before,
         after={"template": _serialize_pms_template(template, include_steps=False), "activities": after},
     )
@@ -5486,24 +6104,47 @@ def delete_site_log_activity_pms_mapping(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
-    activity = _load_site_log_activity_catalog_row_or_404(db, int(payload.activity_id))
-    before = _serialize_site_log_activity_catalog_row(activity)
-    if activity.pms_mapping:
-        db.delete(activity.pms_mapping)
-        activity.pms_mapping = None
+    activity_ids = sorted(
+        {
+            int(item)
+            for item in [payload.activity_id, *list(payload.activity_ids or [])]
+            if int(item or 0) > 0
+        }
+    )
+    if not activity_ids:
+        raise HTTPException(status_code=400, detail="activity_id or activity_ids is required")
+    activities = activity_catalog_service.load_activity_catalog_rows_by_ids(db, activity_ids)
+    found_ids = {int(row.id or 0) for row in activities}
+    missing = [item for item in activity_ids if item not in found_ids]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Activity catalog items not found: {missing}")
+
+    before = [_serialize_site_log_activity_catalog_row(activity) for activity in activities]
+    deleted_count = 0
+    for activity in activities:
+        if activity.pms_mapping:
+            db.delete(activity.pms_mapping)
+            activity.pms_mapping = None
+            deleted_count += 1
     db.flush()
-    after = _serialize_site_log_activity_catalog_row(_load_site_log_activity_catalog_row_or_404(db, int(activity.id)))
+    refreshed = activity_catalog_service.load_activity_catalog_rows_by_ids(db, activity_ids)
+    after = [_serialize_site_log_activity_catalog_row(activity) for activity in refreshed]
     _audit_log(
         db,
         actor=current_user,
         action="site_log_activity_pms_mapping.delete",
         target_type="site_log_activity_pms_mapping",
-        target_key=str(payload.activity_id),
+        target_key=_audit_key_for_ids(activity_ids),
         before=before,
         after=after,
     )
     db.commit()
-    return {"ok": True, "item": after}
+    return {
+        "ok": True,
+        "deleted": deleted_count,
+        "items": after,
+        "item": after[0] if len(after) == 1 else None,
+    }
 
 
 @router.post("/site-log-pms/mappings/reapply")
@@ -5513,15 +6154,7 @@ def reapply_site_log_activity_pms_mapping(
     current_user: DbUser = Depends(require_permission("settings:update")),
 ):
     activity_ids = sorted({int(item) for item in payload.activity_ids if int(item or 0) > 0})
-    activities = (
-        db.query(SiteLogActivityCatalog)
-        .options(
-            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
-            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
-        )
-        .filter(SiteLogActivityCatalog.id.in_(activity_ids))
-        .all()
-    )
+    activities = activity_catalog_service.load_activity_catalog_rows_by_ids(db, activity_ids)
     if len(activities) != len(activity_ids):
         found_ids = {int(row.id or 0) for row in activities}
         missing = [item for item in activity_ids if item not in found_ids]
@@ -5534,16 +6167,17 @@ def reapply_site_log_activity_pms_mapping(
         assert activity.pms_mapping is not None
         _copy_template_to_activity_mapping(db, activity=activity, template=activity.pms_mapping.template, overwrite=True)
     db.flush()
-    after = [
-        _serialize_site_log_activity_catalog_row(_load_site_log_activity_catalog_row_or_404(db, int(activity.id or 0)))
-        for activity in activities
-    ]
+    refreshed = activity_catalog_service.load_activity_catalog_rows_by_ids(
+        db,
+        [int(activity.id or 0) for activity in activities],
+    )
+    after = [_serialize_site_log_activity_catalog_row(row) for row in refreshed]
     _audit_log(
         db,
         actor=current_user,
         action="site_log_activity_pms_mapping.reapply",
         target_type="site_log_activity_pms_mapping",
-        target_key=",".join(str(item) for item in activity_ids),
+        target_key=_audit_key_for_ids(activity_ids),
         before=before,
         after=after,
     )
@@ -5569,8 +6203,11 @@ def export_site_log_pms_mappings(
     organization_contract_id: Optional[int] = Query(default=None, ge=1),
     pms_status: Optional[str] = Query(default=None),
     pms_template_id: Optional[int] = Query(default=None, ge=1),
+    boq_status: Optional[str] = Query(default=None),
     default_unit: Optional[str] = Query(default=None),
     default_location: Optional[str] = Query(default=None),
+    direction_location: Optional[str] = Query(default=None),
+    floor: Optional[str] = Query(default=None),
     reference_search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("settings:read")),
@@ -5582,8 +6219,11 @@ def export_site_log_pms_mappings(
         organization_contract_id=organization_contract_id,
         pms_status=pms_status,
         pms_template_id=pms_template_id,
+        boq_status=boq_status,
         default_unit=default_unit,
         default_location=default_location,
+        direction_location=direction_location,
+        floor=floor,
         reference_search=reference_search,
     )
     return Response(
@@ -5690,23 +6330,7 @@ def get_permissions_matrix(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:read")),
 ):
-    category_key = _normalize_permission_category_or_400(category)
-    matrix = _load_permission_matrix(db, category=category_key)
-    baseline_matrix = _default_permission_matrix(category_key)
-    return {
-        "ok": True,
-        "category": category_key,
-        "category_label": _permission_category_labels().get(category_key, category_key),
-        "categories": list(CANONICAL_PERMISSION_CATEGORIES),
-        "read_only": False,
-        "roles": list(CANONICAL_MATRIX_ROLES),
-        "role_labels": _matrix_role_labels(),
-        "permissions": _permission_keys(),
-        "permissions_meta": _permission_meta(),
-        "feature_catalog": _feature_catalog(),
-        "baseline_matrix": baseline_matrix,
-        "matrix": matrix,
-    }
+    return permissions_settings_service.permission_matrix_payload(db, category=category)
 
 
 @router.post("/permissions/matrix")
@@ -5716,39 +6340,12 @@ def save_permissions_matrix(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("permissions:update")),
 ):
-    category_key = _normalize_permission_category_or_400(category)
-    before = _load_permission_matrix(db, category=category_key)
-    matrix = _normalize_permission_matrix(payload.matrix, category_key)
-    perms = _permission_keys()
-    db.query(RoleCategoryPermission).filter(
-        RoleCategoryPermission.category == category_key
-    ).delete(synchronize_session=False)
-    for role in MATRIX_ROLES:
-        for perm in perms:
-            db.add(
-                RoleCategoryPermission(
-                    category=category_key,
-                    role=role,
-                    permission=perm,
-                    allowed=bool(matrix[role][perm]),
-                )
-            )
-    _audit_log(
+    return permissions_settings_service.save_permission_matrix(
         db,
+        category=category,
+        raw_matrix=payload.matrix,
         actor=current_user,
-        action="permissions.matrix.save",
-        target_type="permissions_matrix_category",
-        target_key=category_key,
-        before={"category": category_key, "matrix": before},
-        after={"category": category_key, "matrix": matrix},
     )
-    db.commit()
-    return {
-        "ok": True,
-        "message": "Permissions matrix saved",
-        "category": category_key,
-        "matrix": matrix,
-    }
 
 
 @router.get("/permissions/scope")
@@ -5757,28 +6354,7 @@ def get_permissions_scope(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:read")),
 ):
-    category_key = _normalize_permission_category_or_400(category)
-    scope = _load_scope_rules(db, category=category_key)
-    projects = [
-        {"code": p.code, "name": p.name_e or p.name_p or p.code}
-        for p in db.query(Project).filter(Project.is_active == True).order_by(Project.code).all()
-    ]
-    disciplines = [
-        {"code": d.code, "name": d.name_e or d.name_p or d.code}
-        for d in db.query(Discipline).order_by(Discipline.code).all()
-    ]
-    return {
-        "ok": True,
-        "category": category_key,
-        "category_label": _permission_category_labels().get(category_key, category_key),
-        "categories": list(CANONICAL_PERMISSION_CATEGORIES),
-        "roles": list(CANONICAL_MATRIX_ROLES),
-        "role_labels": _matrix_role_labels(),
-        "scope_read_only": False,
-        "scope": scope,
-        "projects": projects,
-        "disciplines": disciplines,
-    }
+    return permissions_settings_service.permission_scope_payload(db, category=category)
 
 
 @router.post("/permissions/scope")
@@ -5788,54 +6364,12 @@ def save_permissions_scope(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("permissions:update")),
 ):
-    category_key = _normalize_permission_category_or_400(category)
-    before = _load_scope_rules(db, category=category_key)
-    scope = _normalize_scope_rules(payload.scope)
-    project_codes = {code for (code,) in db.query(Project.code).all()}
-    discipline_codes = {code for (code,) in db.query(Discipline.code).all()}
-
-    db.query(RoleCategoryProjectScope).filter(
-        RoleCategoryProjectScope.category == category_key
-    ).delete(synchronize_session=False)
-    db.query(RoleCategoryDisciplineScope).filter(
-        RoleCategoryDisciplineScope.category == category_key
-    ).delete(synchronize_session=False)
-
-    for role in MATRIX_ROLES:
-        for code in scope.get(role, {}).get("projects", []):
-            if code in project_codes:
-                db.add(
-                    RoleCategoryProjectScope(
-                        category=category_key,
-                        role=role,
-                        project_code=code,
-                    )
-                )
-        for code in scope.get(role, {}).get("disciplines", []):
-            if code in discipline_codes:
-                db.add(
-                    RoleCategoryDisciplineScope(
-                        category=category_key,
-                        role=role,
-                        discipline_code=code,
-                    )
-                )
-    _audit_log(
+    return permissions_settings_service.save_permission_scope(
         db,
+        category=category,
+        raw_scope=payload.scope,
         actor=current_user,
-        action="permissions.scope.save",
-        target_type="role_scope_category",
-        target_key=category_key,
-        before={"category": category_key, "scope": before},
-        after={"category": category_key, "scope": scope},
     )
-    db.commit()
-    return {
-        "ok": True,
-        "message": "Permission scope saved",
-        "category": category_key,
-        "scope": scope,
-    }
 
 
 @router.get("/permissions/user-scope")
@@ -5843,22 +6377,7 @@ def get_permissions_user_scope(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:read")),
 ):
-    scope = _load_user_scope_rules(db)
-    users = db.query(DbUser).order_by(DbUser.id).all()
-    return {
-        "ok": True,
-        "users": [
-            {
-                "id": u.id,
-                "email": u.email,
-                "full_name": u.full_name,
-                "role": u.role,
-                "is_active": u.is_active,
-            }
-            for u in users
-        ],
-        "scope": scope,
-    }
+    return permissions_settings_service.user_scope_payload(db)
 
 
 @router.post("/permissions/user-scope/upsert")
@@ -5867,52 +6386,13 @@ def upsert_permissions_user_scope(
     db: Session = Depends(get_db),
     current_user: DbUser = Depends(require_permission("permissions:update")),
 ):
-    user = db.query(DbUser).filter(DbUser.id == payload.user_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    before_all_scope = _load_user_scope_rules(db)
-    before_user_scope = before_all_scope.get(str(payload.user_id), {"projects": [], "disciplines": []})
-    normalized_projects = _normalize_scope_values(payload.projects)
-    normalized_disciplines = _normalize_scope_values(payload.disciplines)
-    project_codes = {code for (code,) in db.query(Project.code).all()}
-    discipline_codes = {code for (code,) in db.query(Discipline.code).all()}
-
-    db.query(UserProjectScope).filter(UserProjectScope.user_id == payload.user_id).delete(synchronize_session=False)
-    db.query(UserDisciplineScope).filter(UserDisciplineScope.user_id == payload.user_id).delete(synchronize_session=False)
-
-    saved_projects: List[str] = []
-    for code in normalized_projects:
-        if code in project_codes:
-            db.add(UserProjectScope(user_id=payload.user_id, project_code=code))
-            saved_projects.append(code)
-
-    saved_disciplines: List[str] = []
-    for code in normalized_disciplines:
-        if code in discipline_codes:
-            db.add(UserDisciplineScope(user_id=payload.user_id, discipline_code=code))
-            saved_disciplines.append(code)
-
-    after_user_scope = {
-        "projects": sorted(set(saved_projects)),
-        "disciplines": sorted(set(saved_disciplines)),
-    }
-    _audit_log(
+    return permissions_settings_service.upsert_user_scope(
         db,
+        user_id=payload.user_id,
+        projects=payload.projects,
+        disciplines=payload.disciplines,
         actor=current_user,
-        action="permissions.user_scope.upsert",
-        target_type="user_scope",
-        target_key=str(payload.user_id),
-        before=before_user_scope,
-        after=after_user_scope,
     )
-    db.commit()
-    return {
-        "ok": True,
-        "message": "User scope saved",
-        "user_id": payload.user_id,
-        "scope": after_user_scope,
-    }
 
 
 @router.get("/permissions/access-report")
@@ -5924,27 +6404,13 @@ def permissions_access_report(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:audit_read")),
 ):
-    project = _upper(project_code)
-    discipline = _upper(discipline_code)
-    if not project and not discipline:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one filter is required: project_code or discipline_code",
-        )
-    items = _build_access_report_items(
+    return permissions_settings_service.access_report_payload(
         db,
-        project_code=project,
-        discipline_code=discipline,
+        project_code=project_code,
+        discipline_code=discipline_code,
         include_inactive=include_inactive,
         include_denied=include_denied,
     )
-
-    return {
-        "ok": True,
-        "filters": {"project_code": project or None, "discipline_code": discipline or None},
-        "count": len(items),
-        "items": items,
-    }
 
 
 @router.get("/permissions/access-report.csv")
@@ -5956,67 +6422,15 @@ def permissions_access_report_csv(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:audit_read")),
 ):
-    project = _upper(project_code)
-    discipline = _upper(discipline_code)
-    if not project and not discipline:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one filter is required: project_code or discipline_code",
-        )
-
-    items = _build_access_report_items(
+    content, filename = permissions_settings_service.access_report_csv(
         db,
-        project_code=project,
-        discipline_code=discipline,
+        project_code=project_code,
+        discipline_code=discipline_code,
         include_inactive=include_inactive,
         include_denied=include_denied,
     )
-
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(
-        [
-            "user_id",
-            "email",
-            "full_name",
-            "role",
-            "category",
-            "is_active",
-            "has_access",
-            "project_allowed",
-            "discipline_allowed",
-            "projects_restricted",
-            "disciplines_restricted",
-            "effective_projects",
-            "effective_disciplines",
-            "project_filter",
-            "discipline_filter",
-        ]
-    )
-    for item in items:
-        writer.writerow(
-            [
-                item.get("user_id"),
-                item.get("email"),
-                item.get("full_name"),
-                item.get("role"),
-                item.get("category"),
-                item.get("is_active"),
-                item.get("has_access"),
-                item.get("project_allowed"),
-                item.get("discipline_allowed"),
-                item.get("projects_restricted"),
-                item.get("disciplines_restricted"),
-                ",".join(item.get("effective_projects", [])),
-                ",".join(item.get("effective_disciplines", [])),
-                project or "",
-                discipline or "",
-            ]
-        )
-
-    filename = f"permissions_access_report_{project or 'ALL'}_{discipline or 'ALL'}.csv"
     return Response(
-        content=buffer.getvalue(),
+        content=content,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
@@ -6029,106 +6443,12 @@ def permissions_user_access_report(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:audit_read")),
 ):
-    user = (
-        db.query(DbUser)
-        .options(joinedload(DbUser.organization))
-        .filter(DbUser.id == user_id)
-        .first()
+    return permissions_settings_service.user_access_report_payload(
+        db,
+        user_id=user_id,
+        include_catalog=include_catalog,
+        allowed_permissions_loader=_load_allowed_permissions,
     )
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    access = resolve_effective_access(user)
-    role = access.effective_role
-    category = access.permission_category
-    permission_source = "full_access"
-    if not access.full_access:
-        has_category_rows = (
-            db.query(RoleCategoryPermission.id)
-            .filter(
-                RoleCategoryPermission.category == category,
-                RoleCategoryPermission.role == role,
-            )
-            .first()
-            is not None
-        )
-        if has_category_rows:
-            permission_source = "category_matrix"
-        else:
-            has_role_rows = (
-                db.query(RolePermission.id)
-                .filter(RolePermission.role == role)
-                .first()
-                is not None
-            )
-            permission_source = "role_matrix" if has_role_rows else "static_fallback"
-    allowed = _load_allowed_permissions(db, role, category=category)
-    capabilities = {
-        permission: ("*" in allowed or permission in allowed)
-        for permission in _permission_keys()
-    }
-    navigation = build_navigation_state(
-        capabilities,
-        category=category,
-        effective_role=role,
-    )
-    role_scope = _load_scope_rules(db, category=category).get(role, {"projects": [], "disciplines": []})
-    user_scope = _load_user_scope_rules(db).get(str(user_id), {"projects": [], "disciplines": []})
-    projects, projects_restricted = _effective_scope_values(
-        role_scope.get("projects", []),
-        user_scope.get("projects", []),
-    )
-    disciplines, disciplines_restricted = _effective_scope_values(
-        role_scope.get("disciplines", []),
-        user_scope.get("disciplines", []),
-    )
-
-    payload: Dict[str, Any] = {
-        "ok": True,
-        "category": category,
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "full_name": user.full_name,
-            "role": role,
-            "organization_role": user.organization_role,
-            "effective_role": role,
-            "category": category,
-            "organization_type": access.organization_type,
-            "is_system_admin": access.is_system_admin,
-            "is_active": user.is_active,
-            "permission_source": permission_source,
-        },
-        "capabilities": capabilities,
-        "granted_permissions": sorted(permission for permission, is_allowed in capabilities.items() if is_allowed),
-        "denied_permissions_sample": sorted(permission for permission, is_allowed in capabilities.items() if not is_allowed)[:25],
-        "navigation": navigation,
-        "navigation_diagnostics": build_navigation_diagnostics(navigation, category=category),
-        "role_scope": role_scope,
-        "user_scope": user_scope,
-        "effective_scope": {
-            "projects": projects,
-            "disciplines": disciplines,
-            "projects_restricted": projects_restricted,
-            "disciplines_restricted": disciplines_restricted,
-        },
-    }
-
-    if include_catalog:
-        all_projects = {
-            code: (name_e or name_p or code)
-            for code, name_e, name_p in db.query(Project.code, Project.name_e, Project.name_p).all()
-        }
-        all_disciplines = {
-            code: (name_e or name_p or code)
-            for code, name_e, name_p in db.query(Discipline.code, Discipline.name_e, Discipline.name_p).all()
-        }
-        payload["effective_scope_catalog"] = {
-            "projects": [{"code": c, "name": all_projects.get(c, c)} for c in projects],
-            "disciplines": [{"code": c, "name": all_disciplines.get(c, c)} for c in disciplines],
-        }
-
-    return payload
 
 
 @router.get("/audit-logs")
@@ -6144,52 +6464,16 @@ def permissions_audit_logs(
     db: Session = Depends(get_db),
     _: DbUser = Depends(require_permission("permissions:audit_read")),
 ):
-    q = db.query(SettingsAuditLog)
-    if action:
-        q = q.filter(SettingsAuditLog.action == _norm(action))
-    if target_type:
-        q = q.filter(SettingsAuditLog.target_type == _norm(target_type))
-    if target_key:
-        q = q.filter(SettingsAuditLog.target_key == _norm(target_key))
-
-    effective_page_size = int(limit) if limit is not None else int(page_size)
-    effective_offset = int(offset) if offset is not None else (int(page) - 1) * effective_page_size
-    total = q.count()
-    rows = (
-        q.order_by(SettingsAuditLog.created_at.desc())
-        .offset(effective_offset)
-        .limit(effective_page_size)
-        .all()
+    return permissions_settings_service.audit_logs_payload(
+        db,
+        limit=limit,
+        page=page,
+        page_size=page_size,
+        offset=offset,
+        action=action,
+        target_type=target_type,
+        target_key=target_key,
     )
-
-    total_pages = max(1, (total + effective_page_size - 1) // effective_page_size)
-    current_page = (effective_offset // effective_page_size) + 1
-    return {
-        "ok": True,
-        "pagination": {
-            "total": total,
-            "page": current_page,
-            "page_size": effective_page_size,
-            "offset": effective_offset,
-            "count": len(rows),
-            "total_pages": total_pages,
-        },
-        "items": [
-            {
-                "id": row.id,
-                "action": row.action,
-                "target_type": row.target_type,
-                "target_key": row.target_key,
-                "actor_user_id": row.actor_user_id,
-                "actor_email": row.actor_email,
-                "actor_name": row.actor_name,
-                "before_json": row.before_json,
-                "after_json": row.after_json,
-                "created_at": row.created_at.isoformat() if row.created_at else None,
-            }
-            for row in rows
-        ],
-    }
 
 
 @router.get("/workflow-statuses")

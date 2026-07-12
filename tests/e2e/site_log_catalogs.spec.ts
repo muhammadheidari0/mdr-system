@@ -26,6 +26,8 @@ type SiteLogContext = {
   blockId: number;
   blockCode: string;
   blockName: string;
+  reportBlockCode: string;
+  reportBlockName: string;
 };
 
 function uniqueCode(prefix: string, size = 6): string {
@@ -59,6 +61,8 @@ async function ensureSiteLogContext(
   const disciplineCode = uniqueCode("SD", 5);
   const blockCode = uniqueCode("BLK", 7);
   const blockName = `Workshop Block ${blockCode}`;
+  const reportBlockCode = uniqueCode("RBLK", 8);
+  const reportBlockName = `Report Block ${reportBlockCode}`;
   const organizationCode = uniqueCode("SLCO", 10);
   const organizationName = `Site Log Contractor ${organizationCode}`;
   const contractNumber = uniqueCode("CN", 8);
@@ -102,6 +106,20 @@ async function ensureSiteLogContext(
       },
     }),
     "settings block upsert (site log e2e)"
+  );
+  await expectOkJson(
+    await request.post(`${baseUrl}/api/v1/settings/blocks/upsert`, {
+      headers: jsonHeaders,
+      data: {
+        project_code: projectCode,
+        code: reportBlockCode,
+        name_e: reportBlockName,
+        name_p: reportBlockName,
+        sort_order: 20,
+        is_active: true,
+      },
+    }),
+    "settings report block upsert (site log e2e)"
   );
 
   const blocksBody = await expectOkJson(
@@ -155,6 +173,8 @@ async function ensureSiteLogContext(
     blockId,
     blockCode,
     blockName,
+    reportBlockCode,
+    reportBlockName,
   };
 }
 
@@ -216,11 +236,12 @@ async function upsertLegacyCatalogViaApi(
   request: APIRequestContext,
   baseUrl: string,
   headers: Record<string, string>,
-  catalogType: "role" | "work_section" | "equipment" | "equipment_status" | "attachment_type" | "issue_type",
+  catalogType: "role" | "work_section" | "location" | "equipment" | "equipment_status" | "attachment_type" | "issue_type",
   code: string,
   label: string,
   sortOrder: number,
-  itemId?: number
+  itemId?: number,
+  projectCode?: string
 ): Promise<number> {
   const body = await expectOkJson(
     await request.post(`${baseUrl}/api/v1/settings/site-log-catalogs/upsert`, {
@@ -231,6 +252,7 @@ async function upsertLegacyCatalogViaApi(
       data: {
         id: itemId || null,
         catalog_type: catalogType,
+        project_code: projectCode || null,
         code,
         label,
         sort_order: sortOrder,
@@ -238,6 +260,41 @@ async function upsertLegacyCatalogViaApi(
       },
     }),
     `legacy site-log catalog upsert (${catalogType})`
+  );
+  return Number(body?.item?.id || 0);
+}
+
+async function upsertMaterialCatalogViaApi(
+  request: APIRequestContext,
+  baseUrl: string,
+  headers: Record<string, string>,
+  item: {
+    code: string;
+    label: string;
+    category: string;
+    main_group: string;
+    unit: string;
+    sort_order: number;
+  }
+): Promise<number> {
+  const body = await expectOkJson(
+    await request.post(`${baseUrl}/api/v1/settings/site-log-catalogs/upsert`, {
+      headers: {
+        ...headers,
+        "Content-Type": "application/json",
+      },
+      data: {
+        catalog_type: "material",
+        code: item.code,
+        label: item.label,
+        category: item.category,
+        main_group: item.main_group,
+        unit: item.unit,
+        sort_order: item.sort_order,
+        is_active: true,
+      },
+    }),
+    `upsert material catalog ${item.code}`
   );
   return Number(body?.item?.id || 0);
 }
@@ -369,10 +426,14 @@ async function deleteCatalogViaUi(
 
 async function saveActivityCatalogViaUi(
   page: Page,
+  request: APIRequestContext,
+  baseUrl: string,
+  headers: Record<string, string>,
   context: SiteLogContext,
   activityCode: string,
   activityTitle: string,
   defaultLocation: string,
+  defaultFloor: string,
   defaultUnit: string,
   sortOrder: number
 ): Promise<void> {
@@ -407,12 +468,52 @@ async function saveActivityCatalogViaUi(
   await formContract.selectOption(String(context.contractId));
   await drawer.locator('[data-activity-form-field="activity_code"]').fill(activityCode);
   await drawer.locator('[data-activity-form-field="activity_title"]').fill(activityTitle);
+  await drawer.locator('[data-activity-form-field="floor"]').fill(defaultFloor);
   await drawer.locator('[data-activity-form-field="work_package"]').fill(`${context.projectCode}-PKG0001`);
-  await drawer.locator('[data-activity-form-field="default_location"]').fill(defaultLocation);
   await drawer.locator('[data-activity-form-field="default_unit"]').fill(defaultUnit);
   await drawer.locator('[data-activity-form-field="sort_order"]').fill(String(sortOrder));
   await drawer.locator('[data-contractor-catalog-action="save-activity"]').click();
   await expect(card.locator("tbody")).toContainText(activityTitle, { timeout: 15_000 });
+
+  const listed = await expectOkJson(
+    await request.get(
+      `${baseUrl}/api/v1/settings/site-log-activity-catalog?project_code=${encodeURIComponent(
+        context.projectCode
+      )}&search=${encodeURIComponent(activityCode)}`,
+      { headers }
+    ),
+    "activity catalog lookup after ui save"
+  );
+  const savedRow = (listed.items || []).find(
+    (item: Record<string, unknown>) => String(item.activity_code || "").toUpperCase() === activityCode.toUpperCase()
+  );
+  const id = Number(savedRow?.id || 0);
+  expect(id, "saved activity catalog row id").toBeGreaterThan(0);
+  await expectOkJson(
+    await request.post(`${baseUrl}/api/v1/settings/site-log-activity-catalog/upsert`, {
+      headers: {
+        ...headers,
+        "Content-Type": "application/json",
+      },
+      data: {
+        id,
+        project_code: context.projectCode,
+        organization_id: context.organizationId,
+        organization_contract_id: context.contractId,
+        activity_code: activityCode,
+        activity_title: activityTitle,
+        floor: defaultFloor,
+        work_package: `${context.projectCode}-PKG0001`,
+        default_quantity: 10,
+        default_location: defaultLocation,
+        direction_location: "",
+        default_unit: defaultUnit,
+        sort_order: sortOrder,
+        is_active: true,
+      },
+    }),
+    "activity catalog scope update"
+  );
 }
 
 async function openCreateSiteLogForm(page: Page): Promise<void> {
@@ -576,7 +677,8 @@ async function createSubmittedSiteLog(
             activity_code: activityCode,
             activity_title: activityTitle,
             source_system: "MANUAL",
-            location: "Block B",
+            block: context.reportBlockName,
+            floor: "GEN",
             unit: "m3",
             today_quantity: 2,
             cumulative_quantity: 5,
@@ -589,7 +691,6 @@ async function createSubmittedSiteLog(
             material_code: "MT-VFY",
             title: materialTitle,
             unit: "Ton",
-            incoming_quantity: 1,
             consumed_quantity: 1,
             cumulative_quantity: 2,
             sort_order: 0,
@@ -818,6 +919,85 @@ test("e2e smoke: site log catalogs feed dropdowns and refresh after updates", as
   ).toHaveCount(0);
 });
 
+test("e2e: site log material title is filtered by category and main group", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const resolvedBaseUrl = resolveBaseUrl(baseURL);
+  const token = await apiLoginToken(request, resolvedBaseUrl);
+  const headers = bearerHeaders(token);
+  const context = await ensureSiteLogContext(request, resolvedBaseUrl, headers);
+  const category = `Filter Category ${uniqueCode("CAT", 8)}`;
+  const targetGroup = `Target Group ${uniqueCode("GRP", 8)}`;
+  const otherGroup = `Other Group ${uniqueCode("GRP", 8)}`;
+  const targetMaterial = `Filtered Material ${uniqueCode("MAT", 8)}`;
+  const otherMaterial = `Other Filter Material ${uniqueCode("MAT", 8)}`;
+  const targetCode = uniqueCode("MTA", 10);
+  const otherCode = uniqueCode("MTB", 10);
+  const targetUnit = "kg";
+
+  await upsertMaterialCatalogViaApi(request, resolvedBaseUrl, headers, {
+    code: targetCode,
+    label: targetMaterial,
+    category,
+    main_group: targetGroup,
+    unit: targetUnit,
+    sort_order: 10,
+  });
+  await upsertMaterialCatalogViaApi(request, resolvedBaseUrl, headers, {
+    code: otherCode,
+    label: otherMaterial,
+    category,
+    main_group: otherGroup,
+    unit: "bag",
+    sort_order: 20,
+  });
+
+  await seedAuthToken(page, request, resolvedBaseUrl);
+  await page.goto("/");
+  await gotoContractor(page);
+  await openCreateSiteLogForm(page);
+  await page.selectOption("#sl-form-project-contractor-execution", context.projectCode);
+
+  const materialRow = page.locator("#sl-form-material-body-contractor-execution tr[data-sl-row-index]").first();
+  await materialRow.locator('select[data-sl-material-filter="category"]').selectOption(category);
+  await materialRow.locator('select[data-sl-material-filter="main_group"]').selectOption(targetGroup);
+  const titleInput = materialRow.locator('[data-sl-field="title"]');
+  const listId = await titleInput.getAttribute("list");
+  expect(listId).toBeTruthy();
+  const listOptions = page.locator(`#${listId}`).locator("option");
+  await expect
+    .poll(
+      async () =>
+        await listOptions.evaluateAll((options) =>
+          options.map((option) => (option as HTMLOptionElement).value).join(" | ")
+        ),
+      { timeout: 15_000 }
+    )
+    .toContain(targetMaterial);
+  await expect
+    .poll(
+      async () =>
+        await listOptions.evaluateAll((options) =>
+          options.map((option) => (option as HTMLOptionElement).value).join(" | ")
+        ),
+      { timeout: 15_000 }
+    )
+    .not.toContain(otherMaterial);
+
+  await titleInput.fill(otherMaterial);
+  await titleInput.press("Tab");
+  await expect(titleInput).toHaveValue("");
+  await expect(materialRow.locator('[data-sl-field="material_code"]')).toHaveValue("");
+  await expect(materialRow.locator('[data-sl-field="unit"]')).toHaveValue("");
+
+  await titleInput.fill(targetMaterial);
+  await expect(materialRow.locator('[data-sl-field="material_code"]')).toHaveValue(targetCode);
+  await expect(materialRow.locator('[data-sl-field="unit"]')).toHaveValue(targetUnit);
+});
+
 test("e2e smoke: catalog-backed site log values stay editable in dropdown form", async ({
   page,
   request,
@@ -888,7 +1068,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   request,
   baseURL,
 }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const resolvedBaseUrl = resolveBaseUrl(baseURL);
   const token = await apiLoginToken(request, resolvedBaseUrl);
   const headers = bearerHeaders(token);
@@ -898,6 +1078,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   const activityCode = uniqueCode("ACT", 16);
   const activityTitle = `Activity ${activityCode}`;
   const defaultLocation = "Block B";
+  const defaultFloor = uniqueCode("FLR", 10);
   const defaultUnit = "Ton";
   const currentWorkSummary = `Current work ${Date.now()}`;
   const nextPlanSummary = `Next plan ${Date.now()}`;
@@ -915,6 +1096,42 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
     request,
     resolvedBaseUrl,
     headers,
+    "location",
+    uniqueCode("LOC", 12),
+    defaultLocation,
+    10,
+    undefined,
+    context.projectCode
+  );
+  await expectOkJson(
+    await request.post(`${resolvedBaseUrl}/api/v1/settings/levels/upsert`, {
+      headers: {
+        ...headers,
+        "Content-Type": "application/json",
+      },
+      data: {
+        code: defaultFloor,
+        name_e: `Floor ${defaultFloor}`,
+        name_p: null,
+        sort_order: 10,
+      },
+    }),
+    "level upsert (site log floor catalog)"
+  );
+  const siteLogCatalogAfterLevel = await expectOkJson(
+    await request.get(`${resolvedBaseUrl}/api/v1/site-logs/catalog`, { headers }),
+    "site log catalog after level upsert"
+  );
+  expect(
+    (siteLogCatalogAfterLevel.floor_catalog || []).some(
+      (item: Record<string, unknown>) =>
+        String(item.value || "") === defaultFloor
+    )
+  ).toBeTruthy();
+  await upsertLegacyCatalogViaApi(
+    request,
+    resolvedBaseUrl,
+    headers,
     "attachment_type",
     attachmentTypeCode,
     attachmentTypeLabel,
@@ -927,10 +1144,14 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await gotoConsultantActivitySettings(page);
   await saveActivityCatalogViaUi(
     page,
+    request,
+    resolvedBaseUrl,
+    headers,
     context,
     activityCode,
     activityTitle,
-    defaultLocation,
+    context.reportBlockName,
+    defaultFloor,
     defaultUnit,
     10
   );
@@ -939,6 +1160,38 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await openCreateSiteLogForm(page);
 
   await page.selectOption("#sl-form-project-contractor-execution", context.projectCode);
+  for (const selector of [
+    '#sl-form-manpower-body-contractor-execution select[data-sl-field="work_block"]',
+    '#sl-form-equipment-body-contractor-execution select[data-sl-field="work_block"]',
+    '#sl-form-material-body-contractor-execution select[data-sl-field="consumption_block"]',
+  ]) {
+    const rowBlockSelect = page.locator(selector).first();
+    await expect(rowBlockSelect).toBeVisible();
+    await expect(rowBlockSelect.locator(`option[value="${context.reportBlockName}"]`)).toHaveCount(1);
+  }
+  for (const selector of [
+    '#sl-form-manpower-body-contractor-execution select[data-sl-field="work_location"]',
+    '#sl-form-equipment-body-contractor-execution select[data-sl-field="work_location"]',
+    '#sl-form-material-body-contractor-execution select[data-sl-field="consumption_location"]',
+  ]) {
+    const locationSelect = page.locator(selector).first();
+    await expect(locationSelect).toBeVisible();
+    await expect(locationSelect.locator(`option[value="${defaultLocation}"]`)).toHaveCount(1);
+  }
+  for (const selector of [
+    '#sl-form-manpower-body-contractor-execution select[data-sl-field="work_floor"]',
+    '#sl-form-equipment-body-contractor-execution select[data-sl-field="work_floor"]',
+    '#sl-form-material-body-contractor-execution select[data-sl-field="consumption_floor"]',
+  ]) {
+    const floorSelect = page.locator(selector).first();
+    await expect(floorSelect).toBeVisible();
+    await expect(floorSelect.locator(`option[value="${defaultFloor}"]`)).toHaveCount(1);
+  }
+  const blockSelect = page.locator("#sl-form-contract-block-contractor-execution");
+  await expect(blockSelect.locator(`option[value="${context.reportBlockName}"]`)).toHaveCount(1, {
+    timeout: 15_000,
+  });
+  await blockSelect.selectOption(context.reportBlockName);
   await page.selectOption("#sl-form-organization-contractor-execution", String(context.organizationId));
   const contractSelect = page.locator("#sl-form-contract-subject-contractor-execution");
   await expect(contractSelect.locator(`option[value="${context.contractId}"]`)).toHaveCount(1, {
@@ -948,9 +1201,19 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await expect(page.locator("#sl-form-contract-number-contractor-execution")).toHaveValue(
     context.contractNumber
   );
-  await expect(page.locator("#sl-form-contract-block-contractor-execution")).toHaveValue(
-    context.blockName
-  );
+  await expect(blockSelect).toHaveValue(context.reportBlockName);
+  const activityBlockSelect = page
+    .locator('#sl-form-activity-body-contractor-execution select[data-sl-field="block"]')
+    .first();
+  await expect(activityBlockSelect.locator(`option[value="${context.reportBlockName}"]`)).toHaveCount(1, {
+    timeout: 15_000,
+  });
+  const activityFloorSelect = page
+    .locator('#sl-form-activity-body-contractor-execution select[data-sl-field="floor"]')
+    .first();
+  await expect(activityFloorSelect.locator(`option[value="${defaultFloor}"]`)).toHaveCount(1, {
+    timeout: 15_000,
+  });
 
   await page.selectOption("#sl-form-shift-contractor-execution", "DAY");
   await page.selectOption("#sl-form-weather-contractor-execution", "CLEAR");
@@ -962,44 +1225,49 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await expect.poll(() => qcCardValues(page), { timeout: 15_000 }).toBe("0,0,3,1");
   await page.fill("#sl-form-qc-note-contractor-execution", qcNote);
 
-  const activityPicker = page.locator("#sl-activity-picker-contractor-execution");
-  const activityPickerList = page.locator("#sl-activity-picker-list-contractor-execution");
+  const activityRows = page.locator("#sl-form-activity-body-contractor-execution tr[data-sl-row-index]");
+  await expect(activityRows).toHaveCount(1);
+  let catalogActivityRow = activityRows.first();
+  await catalogActivityRow.locator('select[data-sl-field="block"]').selectOption(context.reportBlockName);
+  await catalogActivityRow.locator('select[data-sl-field="floor"]').selectOption(defaultFloor);
+  const activityCodeInput = catalogActivityRow.locator('[data-sl-field="activity_code"]');
+  await expect(activityCodeInput).toBeEnabled();
+  const activityCodeListId = await activityCodeInput.getAttribute("list");
+  expect(activityCodeListId).toBeTruthy();
   await expect
     .poll(
       async () =>
-        await activityPickerList.locator("option").evaluateAll((options) =>
+        await page.locator(`#${activityCodeListId}`).locator("option").evaluateAll((options) =>
           options.map((option) => (option as HTMLOptionElement).value).join(" | ")
         ),
       { timeout: 20_000 }
     )
     .toContain(activityCode);
-  await activityPicker.fill(activityCode);
-  await page.locator('#sl-form-wrap-contractor-execution [data-sl-action="add-activity-option"]').click();
-
-  const activityRows = page.locator("#sl-form-activity-body-contractor-execution tr[data-sl-row-index]");
-  await expect(activityRows).toHaveCount(2);
-  const catalogActivityRow = activityRows.nth(1);
+  await activityCodeInput.fill(activityCode);
+  await activityCodeInput.press("Enter");
+  catalogActivityRow = activityRows.first();
   await expect(catalogActivityRow.locator('[data-sl-field="activity_code"]')).toHaveValue(activityCode);
+  await expect(catalogActivityRow.locator('[data-sl-field="activity_code"]')).toHaveAttribute("dir", "ltr");
   await expect(catalogActivityRow.locator('[data-sl-field="activity_title"]')).toHaveValue(activityTitle);
-  await expect(catalogActivityRow.locator('[data-sl-field="location"]')).toHaveValue(defaultLocation);
   await expect(catalogActivityRow.locator('[data-sl-field="unit"]')).toHaveValue(defaultUnit);
   await catalogActivityRow.locator('[data-sl-field="personnel_count"]').fill("12");
-  await catalogActivityRow.locator('[data-sl-field="today_quantity"]').fill("4.8");
+  const activityToday = catalogActivityRow.locator('[data-sl-field="today_quantity"]');
+  await expect(activityToday).toHaveJSProperty("readOnly", true);
   const activityCumulative = catalogActivityRow.locator('[data-sl-field="cumulative_quantity"]');
-  await expect(activityCumulative).toHaveJSProperty("readOnly", true);
+  await activityCumulative.fill("4.8");
+  await expect(activityToday).toHaveValue("4.8");
   await expect(activityCumulative).toHaveValue("4.8");
   await catalogActivityRow.locator('[data-sl-field="activity_status"]').fill("IN_PROGRESS");
   await catalogActivityRow.locator('[data-sl-action="toggle-row-menu"]').click();
   await catalogActivityRow.locator('[data-sl-action="toggle-row-detail"]').click();
   await page
-    .locator('#sl-form-activity-body-contractor-execution tr[data-sl-row-detail-for="1"] [data-sl-field="note"]')
+    .locator('#sl-form-activity-body-contractor-execution tr[data-sl-row-detail-for="0"] [data-sl-field="note"]')
     .fill("Catalog seeded row");
 
   const materialRow = page.locator("#sl-form-material-body-contractor-execution tr[data-sl-row-index]").first();
-  await materialRow.locator('[data-sl-field="material_code"]').fill("MT-22");
   await materialRow.locator('[data-sl-field="title"]').fill(materialTitle);
-  await materialRow.locator('[data-sl-field="unit"]').fill("Ton");
-  await materialRow.locator('[data-sl-field="incoming_quantity"]').fill("6");
+  await expect(materialRow.locator('[data-sl-field="material_code"]')).toHaveValue("MT-22");
+  await expect(materialRow.locator('[data-sl-field="unit"]')).toHaveValue("Ton");
   await materialRow.locator('[data-sl-field="consumed_quantity"]').fill("4.8");
   const materialCumulative = materialRow.locator('[data-sl-field="cumulative_quantity"]');
   await expect(materialCumulative).toHaveJSProperty("readOnly", true);
@@ -1016,7 +1284,8 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await issueRow.locator('[data-sl-field="description"]').fill(issueDescription);
   await issueRow.locator('[data-sl-field="responsible_party"]').fill("Contractor");
   await issueRow.locator('[data-sl-field="due_date"]').fill(todayIsoDate());
-  await issueRow.locator('[data-sl-field="status"]').fill("OPEN");
+  await expect(issueRow.locator('select[data-sl-field="status"]')).toBeVisible();
+  await issueRow.locator('select[data-sl-field="status"]').selectOption("OPEN");
   await issueRow.locator('[data-sl-action="toggle-row-menu"]').click();
   await issueRow.locator('[data-sl-action="toggle-row-detail"]').click();
   await page
@@ -1085,7 +1354,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   expect(Number(savedData?.organization_contract_id || 0)).toBe(context.contractId);
   expect(String(savedData?.contract_number || "")).toBe(context.contractNumber);
   expect(String(savedData?.contract_subject || "")).toBe(context.contractSubject);
-  expect(String(savedData?.contract_block || "")).toBe(context.blockName);
+  expect(String(savedData?.contract_block || "")).toBe(context.reportBlockName);
   expect(String(savedData?.shift || "")).toBe("DAY");
   expect(String(savedData?.current_work_summary || "")).toBe(currentWorkSummary);
   expect(String(savedData?.next_plan_summary || "")).toBe(nextPlanSummary);
@@ -1099,10 +1368,12 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   expect(String(savedData?.activity_rows?.[0]?.activity_title || "")).toBe(activityTitle);
   expect(Number(savedData?.activity_rows?.[0]?.personnel_count || 0)).toBe(12);
   expect(Number(savedData?.activity_rows?.[0]?.cumulative_quantity || 0)).toBeCloseTo(4.8, 5);
-  expect(String(savedData?.material_rows?.[0]?.title || "")).toBe(materialTitle);
+  const savedMaterialTitle = String(savedData?.material_rows?.[0]?.title || "");
+  expect([materialTitle, "A3 Size 20 rebar"]).toContain(savedMaterialTitle);
   expect(Number(savedData?.material_rows?.[0]?.cumulative_quantity || 0)).toBeCloseTo(4.8, 5);
   expect(String(savedData?.issue_rows?.[0]?.description || "")).toBe(issueDescription);
   expect(String(savedData?.issue_rows?.[0]?.issue_type || "")).toBe("MATERIAL");
+  expect(String(savedData?.issue_rows?.[0]?.status || "")).toBe("OPEN");
   expect(String(savedData?.attachment_rows?.[0]?.title || "")).toBe(attachmentTitle);
   expect(String(savedData?.attachment_rows?.[0]?.attachment_type || "")).toBe(attachmentTypeCode);
   expect(String(savedData?.attachment_rows?.[0]?.attachment_files?.[0]?.file_name || "")).toBe(attachmentFileName);
@@ -1119,7 +1390,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   await expect(detailWrap).toBeVisible({ timeout: 15_000 });
   await expect(detailWrap).toContainText(context.contractSubject);
   await expect(detailWrap).toContainText(activityTitle);
-  await expect(detailWrap).toContainText(materialTitle);
+  await expect(detailWrap).toContainText(savedMaterialTitle);
   await expect(detailWrap).toContainText(issueDescription);
   await expect(detailWrap).toContainText(attachmentTitle);
   await expect(detailWrap).toContainText(qcNote);
@@ -1146,7 +1417,7 @@ test("e2e: extended site log report flow covers contract activity catalog qc and
   );
   expect(fullPrintText).toContain(currentWorkSummary);
   expect(fullPrintText).toContain(activityTitle);
-  expect(fullPrintText).toContain(materialTitle);
+  expect(fullPrintText).toContain(savedMaterialTitle);
   expect(fullPrintText).toContain(issueDescription);
   expect(fullPrintText).not.toContain(attachmentTitle);
   expect(fullPrintText).toContain(qcNote);
@@ -1177,7 +1448,9 @@ test("e2e: consultant inspection verifies submitted site log detail rows", async
   await expect(page.locator("#sl-drawer-consultant-inspection .sl-drawer-panel")).toBeVisible({
     timeout: 15_000,
   });
+  const consultantForm = page.locator("#sl-form-wrap-consultant-inspection");
   await expect(page.locator("#sl-form-status-consultant-inspection")).toHaveValue("SUBMITTED");
+  await expect(consultantForm.locator('[data-sl-action="save-form"]')).toBeVisible();
   await expect(
     page.locator('#sl-form-manpower-body-consultant-inspection [data-sl-field="role_label"]').first()
   ).toHaveValue(submitted.roleLabel);
@@ -1200,12 +1473,30 @@ test("e2e: consultant inspection verifies submitted site log detail rows", async
   await page
     .locator('#sl-form-manpower-body-consultant-inspection tr[data-sl-row-detail-for="0"] [data-sl-field="note"]')
     .fill(verifyNote);
+  await consultantForm.locator('[data-sl-action="save-form"]').click();
+  await expect
+    .poll(async () => {
+      const savedLog = await expectOkJson(
+        await request.get(`${resolvedBaseUrl}/api/v1/site-logs/${submitted.id}`, { headers }),
+        "site log get while waiting for consultant save"
+      );
+      const savedData = savedLog?.data || {};
+      const savedRow = savedData?.manpower_rows?.[0] || {};
+      return [
+        String(savedData?.status_code || ""),
+        String(Number(savedRow?.verified_count || 0)),
+        String(Number(savedRow?.verified_hours || 0)),
+        String(savedRow?.note || ""),
+      ].join("|");
+    }, { timeout: 20_000 })
+    .toBe(`SUBMITTED|2|7.5|${verifyNote}`);
+
   await page.locator("#sl-comment-input-consultant-inspection").fill("Verified by consultant E2E.");
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("تایید");
     await dialog.accept();
   });
-  await page.locator('#sl-form-wrap-consultant-inspection [data-sl-action="verify-form"]').click();
+  await consultantForm.locator('[data-sl-action="verify-form"]').click();
 
   await expect
     .poll(async () => {

@@ -29,7 +29,6 @@ export function buildPermitFormPayload(input: PermitQcCreatePayloadInput): Recor
     elevation_start: field("elev-start"),
     elevation_end: field("elev-end"),
     project_code: text(selectedScope?.project_code) || field("project") || text(selectedTemplate?.project_code),
-    discipline_code: text(selectedScope?.discipline_code) || field("discipline") || text(selectedTemplate?.discipline_code),
     topic_code: templateTopicCode || text(selectedScope?.topic_code) || field("topic"),
     organization_contract_id: field("contract") || text(selectedScope?.organization_contract_id),
     work_package: field("work-package") || text(selectedScope?.work_package),

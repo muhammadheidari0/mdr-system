@@ -31,6 +31,7 @@ export interface SiteLogsDataBridge {
   get(logId: number, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   submit(logId: number, payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   returnForRevision(logId: number, payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
+  saveReviewDraft(logId: number, payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   verify(logId: number, payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   timeline(logId: number, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
   listComments(logId: number, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>>;
@@ -196,6 +197,21 @@ async function returnForRevision(logId: number, payload: Record<string, unknown>
   );
 }
 
+async function saveReviewDraft(logId: number, payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>> {
+  const id = Math.max(0, Number(logId) || 0);
+  return asRecord(
+    await requestJson(
+      `/api/v1/site-logs/${id}/review-draft`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      deps
+    )
+  );
+}
+
 async function verify(logId: number, payload: Record<string, unknown>, deps: SiteLogsHttpDeps): Promise<Record<string, unknown>> {
   const id = Math.max(0, Number(logId) || 0);
   return asRecord(
@@ -320,6 +336,7 @@ export function createSiteLogsDataBridge(): SiteLogsDataBridge {
     get,
     submit,
     returnForRevision,
+    saveReviewDraft,
     verify,
     timeline,
     listComments,

@@ -1,5 +1,3 @@
-import { upper } from "./permit_qc_shared";
-
 export type PermitQcRuntimeDeps = {
   showToast?: (message: string, type?: string) => void;
   [key: string]: unknown;
@@ -9,7 +7,6 @@ export type PermitQcDataBridge = {
   update: (id: number, payload: Record<string, unknown>, deps: PermitQcRuntimeDeps) => Promise<unknown>;
   create: (payload: Record<string, unknown>, deps: PermitQcRuntimeDeps) => Promise<unknown>;
   submit: (id: number, deps: PermitQcRuntimeDeps) => Promise<unknown>;
-  resubmit: (id: number, deps: PermitQcRuntimeDeps) => Promise<unknown>;
 };
 
 export type PermitQcFormBridge = {
@@ -63,30 +60,22 @@ export async function savePermitFormAction(input: SavePermitFormActionInput): Pr
   if (!validateCreateForm(input)) return 0;
 
   let savedId = input.currentId;
-  let savedStatus = "";
-
   if (input.currentId > 0) {
     const payload = input.formBridge.buildUpdatePayload(input.formPayload);
     const result = asRecord(await input.dataBridge.update(input.currentId, payload, input.deps));
     const data = asRecord(result.data);
     savedId = Number(data.id || input.currentId);
-    savedStatus = upper(data.status_code);
   } else {
     const payload = input.formBridge.buildCreatePayload(input.moduleKey, input.formPayload);
     const result = asRecord(await input.dataBridge.create(payload, input.deps));
     const data = asRecord(result.data);
     savedId = Number(data.id || 0);
-    savedStatus = upper(data.status_code);
   }
 
   input.state.selectedPermitId = savedId;
 
   if (input.submitAfter && savedId > 0) {
-    if (savedStatus === "RETURNED") {
-      await input.dataBridge.resubmit(savedId, input.deps);
-    } else {
-      await input.dataBridge.submit(savedId, input.deps);
-    }
+    await input.dataBridge.submit(savedId, input.deps);
   }
 
   await input.loadList(input.moduleKey, input.deps);

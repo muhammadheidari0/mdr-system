@@ -16,6 +16,7 @@ export interface CorrespondenceFormValues {
   project_code: string;
   department_code: string;
   tag_id: string;
+  tag_ids: string[];
   reference_no: string;
   subject: string;
   sender: string;
@@ -34,6 +35,7 @@ export interface CorrespondenceFormInput {
   category_code?: unknown;
   department_code?: unknown;
   tag_id?: unknown;
+  tag_ids?: unknown;
   direction?: unknown;
   reference_no?: unknown;
   subject?: unknown;
@@ -109,6 +111,26 @@ function toIsoDate(value: unknown): string | null {
   return raw ? `${raw}T00:00:00` : null;
 }
 
+function normalizeTagIds(value: unknown, fallback?: unknown): string[] {
+  const values = Array.isArray(value) ? value : value == null ? [] : [value];
+  if (!values.length && fallback != null) values.push(fallback);
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  values.forEach((item) => {
+    const id = Number(String(item ?? "").trim() || 0);
+    if (!Number.isInteger(id) || id <= 0) return;
+    const key = String(id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    normalized.push(key);
+  });
+  return normalized;
+}
+
+function toNumericTagIds(value: unknown, fallback?: unknown): number[] {
+  return normalizeTagIds(value, fallback).map((item) => Number(item));
+}
+
 function toDateSeed(today?: Date | string | null): string {
   let date: Date | null = null;
   if (today instanceof Date) {
@@ -150,6 +172,7 @@ function createDefaultValues(today?: Date | string | null): CorrespondenceFormVa
     project_code: "",
     department_code: "",
     tag_id: "",
+    tag_ids: [],
     reference_no: "",
     subject: "",
     sender: "",
@@ -165,12 +188,14 @@ function createDefaultValues(today?: Date | string | null): CorrespondenceFormVa
 
 function buildPayload(input: CorrespondenceFormInput): CorrespondenceSavePayload {
   const categoryCode = upperCode(input.category_code);
+  const tagIds = toNumericTagIds(input.tag_ids, input.tag_id);
   return {
     project_code: upperCode(input.project_code) || null,
     issuing_code: upperCode(input.issuing_code) || null,
     category_code: categoryCode || null,
     department_code: upperCode(input.department_code) || null,
-    tag_id: Number(String(input.tag_id ?? "").trim() || 0) || null,
+    tag_id: tagIds[0] || null,
+    tag_ids: tagIds,
     doc_type: categoryCode || null,
     direction: normalizeDirection(input.direction),
     reference_no: trimString(input.reference_no) || null,
@@ -190,6 +215,7 @@ function normalizeEditValues(
   item: Record<string, unknown> | null | undefined
 ): CorrespondenceFormValues {
   const record = item && typeof item === "object" ? item : {};
+  const tagIds = normalizeTagIds(record.tag_ids, record.tag_id);
   return {
     id: String(record.id ?? ""),
     issuing_code: String(record.issuing_code ?? ""),
@@ -197,7 +223,8 @@ function normalizeEditValues(
     direction: normalizeDirection(record.direction),
     project_code: String(record.project_code ?? ""),
     department_code: String(record.department_code ?? ""),
-    tag_id: String(record.tag_id ?? ""),
+    tag_id: tagIds[0] || "",
+    tag_ids: tagIds,
     reference_no: String(record.reference_no ?? ""),
     subject: String(record.subject ?? ""),
     sender: String(record.sender ?? ""),

@@ -26,7 +26,7 @@ export interface AppDataBridge {
   loadDictionary(deps: AppDataDictionaryDeps): Promise<boolean>;
 }
 
-const XLSX_SRC = "https://cdn.jsdelivr.net/npm/xlsx@0.19.3/dist/xlsx.full.min.js";
+const XLSX_SRC = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
 const XLSX_LOAD_TIMEOUT_MS = 4500;
 
 function asRecord(input: unknown): Record<string, unknown> | null {

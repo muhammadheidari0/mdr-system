@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import os
 import re
+import errno
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +21,8 @@ from app.api.dependencies import (
     apply_scope_query_filters,
     enforce_scope_access,
     get_db,
+    get_current_user,
+    has_permission_for_user,
     require_permission,
 )
 from app.db.models import (
@@ -43,6 +47,13 @@ from app.db.models import (
 )
 from app.services.folder_service import safe_name
 from app.services.nextcloud_adapter import NextcloudAdapter
+from app.services.power_bi_tokens import (
+    POWER_BI_CORRESPONDENCE_SCOPE,
+    PowerBiReportAccess,
+    is_power_bi_token_value,
+    resolve_power_bi_report_access,
+)
+from app.services.report_csv import dict_rows_csv_response
 from app.services.openproject_status import (
     ENTITY_CORRESPONDENCE_ATTACHMENT,
     default_openproject_sync_status,
@@ -57,10 +68,82 @@ from app.services.storage_sync import (
     resolve_nextcloud_runtime,
 )
 from app.services import tag_service
+from app.services.correspondence_query_service import (
+    dashboard_payload as correspondence_dashboard_payload,
+    list_payload as correspondence_list_payload,
+    report_table_payload as correspondence_report_table_payload,
+)
 
 router = APIRouter(prefix="/correspondence", tags=["Correspondence"])
 AUTO_REFERENCE_MAX_RETRIES = 8
 AUTO_REFERENCE_SERIAL_WIDTH = 3
+POWER_BI_CORRESPONDENCE_TABLE_KEY = "comm_table"
+
+
+def _extract_bearer_token(request: Request) -> str:
+    auth_header = str(request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header.split(" ", 1)[1].strip()
+    return ""
+
+
+def _request_client_ip(request: Request) -> str:
+    forwarded = str(request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip()
+    client = getattr(request, "client", None)
+    return str(getattr(client, "host", "") or "").strip()
+
+
+def _power_bi_section_allowed(access: PowerBiReportAccess, section_key: str) -> None:
+    allowed = {str(item or "").strip().lower() for item in access.allowed_report_sections or []}
+    if allowed and str(section_key or "").strip().lower() not in allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Power BI token is not allowed for this report table.")
+
+
+def _correspondence_csv_report_reader(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> User | PowerBiReportAccess:
+    token = _extract_bearer_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    jwt_error: HTTPException | None = None
+    try:
+        user = get_current_user(
+            request,
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+            db,
+        )
+        if not has_permission_for_user(db, user, POWER_BI_CORRESPONDENCE_SCOPE):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Missing permission: {POWER_BI_CORRESPONDENCE_SCOPE}",
+            )
+        return user
+    except HTTPException as exc:
+        jwt_error = exc
+
+    if is_power_bi_token_value(token):
+        _, access = resolve_power_bi_report_access(
+            db,
+            token_value=token,
+            client_ip=_request_client_ip(request),
+            required_scope=POWER_BI_CORRESPONDENCE_SCOPE,
+        )
+        _power_bi_section_allowed(access, POWER_BI_CORRESPONDENCE_TABLE_KEY)
+        return access
+
+    raise jwt_error or HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def _content_disposition_header(disposition: str, filename: str) -> str:
@@ -356,6 +439,7 @@ class CorrespondenceCreateIn(BaseModel):
     department_code: Optional[str] = Field(default=None, max_length=32)
     discipline_code: Optional[str] = Field(default=None, max_length=20)
     tag_id: Optional[int] = Field(default=None, ge=1)
+    tag_ids: Optional[list[int]] = Field(default=None)
     doc_type: str = Field(default="Letter", min_length=1, max_length=20)
     direction: str = Field(default="IN", min_length=1, max_length=10)
     reference_no: Optional[str] = Field(default=None, max_length=120)
@@ -377,6 +461,7 @@ class CorrespondenceUpdateIn(BaseModel):
     department_code: Optional[str] = Field(default=None, max_length=32)
     discipline_code: Optional[str] = Field(default=None, max_length=20)
     tag_id: Optional[int] = Field(default=None, ge=1)
+    tag_ids: Optional[list[int]] = Field(default=None)
     doc_type: Optional[str] = Field(default=None, max_length=20)
     direction: Optional[str] = Field(default=None, max_length=10)
     reference_no: Optional[str] = Field(default=None, max_length=120)
@@ -389,6 +474,25 @@ class CorrespondenceUpdateIn(BaseModel):
     status: Optional[str] = Field(default=None, max_length=20)
     priority: Optional[str] = Field(default=None, max_length=20)
     notes: Optional[str] = None
+
+
+def _payload_tag_ids(payload: Any) -> list[int]:
+    values = list(getattr(payload, "tag_ids", None) or [])
+    legacy_tag_id = getattr(payload, "tag_id", None)
+    if legacy_tag_id:
+        values.append(legacy_tag_id)
+    desired: list[int] = []
+    seen: set[int] = set()
+    for value in values:
+        try:
+            tag_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if tag_id <= 0 or tag_id in seen:
+            continue
+        seen.add(tag_id)
+        desired.append(tag_id)
+    return desired
 
 
 class CorrespondenceActionCreateIn(BaseModel):
@@ -460,10 +564,48 @@ def _corr_reference_folder(row: Correspondence) -> str:
     return safe_name(row.reference_no or f"CORR-{row.id}") or f"CORR-{row.id}"
 
 
-def _unique_file_name(folder: Path, desired_name: str) -> str:
-    candidate = safe_name(desired_name)
-    if not candidate:
-        candidate = "file"
+MAX_CORR_STORAGE_FILE_NAME_CHARS = 120
+MAX_CORR_LOCAL_PATH_CHARS = 240
+MIN_CORR_STORAGE_FILE_NAME_CHARS = 16
+
+
+def _truncate_storage_file_name(desired_name: str, max_chars: int = MAX_CORR_STORAGE_FILE_NAME_CHARS) -> str:
+    candidate = safe_name(desired_name) or "file"
+    max_len = max(MIN_CORR_STORAGE_FILE_NAME_CHARS, int(max_chars or MAX_CORR_STORAGE_FILE_NAME_CHARS))
+    if len(candidate) <= max_len:
+        return candidate
+
+    suffix = Path(candidate).suffix
+    if len(suffix) >= max_len - 4:
+        return (candidate[:max_len].rstrip(" ._") or "file")
+
+    stem = Path(candidate).stem or "file"
+    stem_budget = max(1, max_len - len(suffix))
+    return f"{stem[:stem_budget].rstrip(' ._') or 'file'}{suffix}"
+
+
+def _local_storage_file_name_budget(folder: Path) -> int:
+    folder_len = len(str(folder))
+    remaining = MAX_CORR_LOCAL_PATH_CHARS - folder_len - 1
+    return max(MIN_CORR_STORAGE_FILE_NAME_CHARS, min(MAX_CORR_STORAGE_FILE_NAME_CHARS, remaining))
+
+
+def _attachment_storage_error_detail(exc: OSError) -> str:
+    winerror = int(getattr(exc, "winerror", 0) or 0)
+    error_no = int(getattr(exc, "errno", 0) or 0)
+    if winerror == 206 or error_no == errno.ENAMETOOLONG:
+        return "File name or storage path is too long. The system shortened generated names, but this correspondence storage path is still too long."
+    if error_no in {errno.EACCES, errno.EPERM}:
+        return "Storage folder is not writable. Please check the correspondence storage path permissions."
+    if error_no == errno.ENOSPC:
+        return "Storage disk is full. Please free disk space or change the correspondence storage path."
+    message = str(exc).strip()
+    return f"Could not save correspondence file. {message}" if message else "Could not save correspondence file."
+
+
+def _unique_file_name(folder: Path, desired_name: str, max_chars: int | None = None) -> str:
+    budget = max_chars or _local_storage_file_name_budget(folder)
+    candidate = _truncate_storage_file_name(desired_name, budget)
     path = folder / candidate
     if not path.exists():
         return candidate
@@ -472,7 +614,9 @@ def _unique_file_name(folder: Path, desired_name: str) -> str:
     stem = Path(candidate).stem or "file"
     counter = 2
     while True:
-        next_name = safe_name(f"{stem}_{counter:02d}{suffix}")
+        suffix_with_counter = f"_{counter:02d}{suffix}"
+        stem_budget = max(1, int(budget) - len(suffix_with_counter))
+        next_name = _truncate_storage_file_name(f"{stem[:stem_budget]}{suffix_with_counter}", budget)
         if not (folder / next_name).exists():
             return next_name
         counter += 1
@@ -494,8 +638,9 @@ def _nextcloud_adapter_for_webdav(db: Session) -> NextcloudAdapter:
     )
 
 
-def _unique_remote_file_name(db: Session, folder: str, desired_name: str) -> str:
-    candidate = safe_name(desired_name) or "file"
+def _unique_remote_file_name(db: Session, folder: str, desired_name: str, max_chars: int | None = None) -> str:
+    budget = max_chars or MAX_CORR_STORAGE_FILE_NAME_CHARS
+    candidate = _truncate_storage_file_name(desired_name, budget)
     remote_folder = str(folder or "").strip().rstrip("/")
     remote_path = f"{remote_folder}/{candidate}" if remote_folder else candidate
     adapter = _nextcloud_adapter_for_webdav(db)
@@ -506,7 +651,9 @@ def _unique_remote_file_name(db: Session, folder: str, desired_name: str) -> str
     stem = Path(candidate).stem or "file"
     counter = 2
     while True:
-        next_name = safe_name(f"{stem}_{counter:02d}{suffix}")
+        suffix_with_counter = f"_{counter:02d}{suffix}"
+        stem_budget = max(1, int(budget) - len(suffix_with_counter))
+        next_name = _truncate_storage_file_name(f"{stem[:stem_budget]}{suffix_with_counter}", budget)
         remote_path = f"{remote_folder}/{next_name}" if remote_folder else next_name
         if not adapter.file_exists(remote_path):
             return next_name
@@ -1055,6 +1202,7 @@ def _counts_for_rows(db: Session, correspondence_ids: list[int]) -> tuple[dict[i
             )
             .filter(
                 CorrespondenceAttachment.correspondence_id.in_(correspondence_ids),
+                CorrespondenceAttachment.file_kind == "attachment",
                 CorrespondenceAttachment.deleted_at.is_(None),
             )
             .group_by(CorrespondenceAttachment.correspondence_id)
@@ -1119,6 +1267,8 @@ def _serialize_correspondence(
         "issuing_name": getattr(getattr(row, "issuing_entity", None), "name_e", None),
         "category_code": row.category_code,
         "category_name": getattr(getattr(row, "category", None), "name_e", None),
+        "category_name_e": getattr(getattr(row, "category", None), "name_e", None),
+        "category_name_p": getattr(getattr(row, "category", None), "name_p", None),
         "department_code": row.department_code,
         "department_name": getattr(getattr(row, "department", None), "name_e", None),
         "discipline_code": row.discipline_code,
@@ -1270,51 +1420,7 @@ def get_correspondence_dashboard(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("correspondence:read")),
 ):
-    query = db.query(Correspondence)
-    query = apply_scope_query_filters(
-        query,
-        db,
-        user,
-        project_column=Correspondence.project_code,
-    )
-    now = datetime.utcnow()
-    today_start = datetime(year=now.year, month=now.month, day=now.day)
-    today_end = today_start + timedelta(days=1)
-
-    total = query.count()
-    open_count = query.filter(func.lower(Correspondence.status) == "open").count()
-    overdue = query.filter(
-        func.lower(Correspondence.status) == "open",
-        Correspondence.due_date.is_not(None),
-        Correspondence.due_date < now,
-    ).count()
-    today_count = query.filter(
-        Correspondence.corr_date >= today_start,
-        Correspondence.corr_date < today_end,
-    ).count()
-
-    actions_query = (
-        db.query(CorrespondenceAction)
-        .join(Correspondence, Correspondence.id == CorrespondenceAction.correspondence_id)
-    )
-    actions_query = apply_scope_query_filters(
-        actions_query,
-        db,
-        user,
-        project_column=Correspondence.project_code,
-    )
-    open_actions = actions_query.filter(CorrespondenceAction.is_closed.is_(False)).count()
-
-    return {
-        "ok": True,
-        "stats": {
-            "total": total,
-            "open": open_count,
-            "overdue": overdue,
-            "today": today_count,
-            "open_actions": open_actions,
-        },
-    }
+    return correspondence_dashboard_payload(db, user)
 
 
 @router.get("/list")
@@ -1336,100 +1442,24 @@ def list_correspondence(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("correspondence:read")),
 ):
-    query = db.query(Correspondence)
-    query = apply_scope_query_filters(
-        query,
+    return correspondence_list_payload(
         db,
         user,
-        project_column=Correspondence.project_code,
+        skip=skip,
+        limit=limit,
+        search=search,
+        project_code=project_code,
+        issuing_code=issuing_code,
+        category_code=category_code,
+        department_code=department_code,
+        discipline_code=discipline_code,
+        tag_id=tag_id,
+        doc_type=doc_type,
+        direction=direction,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
     )
-    query = query.options(
-        selectinload(Correspondence.issuing_entity),
-        selectinload(Correspondence.category),
-        selectinload(Correspondence.department),
-        selectinload(Correspondence.tag_assignments).selectinload(CorrespondenceTagAssignment.tag),
-    )
-
-    pcode = _norm_upper(project_code)
-    if pcode:
-        query = query.filter(Correspondence.project_code == pcode)
-
-    icode = _norm_upper(issuing_code)
-    if icode:
-        query = query.filter(Correspondence.issuing_code == icode)
-
-    ccode = _norm_upper(category_code)
-    if ccode:
-        query = query.filter(Correspondence.category_code == ccode)
-
-    dept_code = _norm_upper(department_code)
-    if dept_code:
-        query = query.filter(Correspondence.department_code == dept_code)
-
-    dcode = _norm_upper(discipline_code)
-    if dcode:
-        query = query.filter(Correspondence.discipline_code == dcode)
-
-    if tag_id is not None and int(tag_id or 0) > 0:
-        query = query.join(
-            CorrespondenceTagAssignment,
-            CorrespondenceTagAssignment.correspondence_id == Correspondence.id,
-        ).filter(CorrespondenceTagAssignment.tag_id == int(tag_id))
-
-    dtype = _norm(doc_type)
-    if dtype:
-        query = query.filter(Correspondence.doc_type.ilike(dtype))
-
-    dvalue = _norm(direction)
-    if dvalue:
-        query = query.filter(Correspondence.direction.ilike(dvalue))
-
-    svalue = _norm(status)
-    if svalue:
-        query = query.filter(Correspondence.status.ilike(svalue))
-
-    search_value = _norm(search)
-    if search_value:
-        pattern = f"%{search_value}%"
-        query = query.filter(
-            or_(
-                Correspondence.reference_no.ilike(pattern),
-                Correspondence.subject.ilike(pattern),
-                Correspondence.sender.ilike(pattern),
-                Correspondence.recipient.ilike(pattern),
-                Correspondence.cc_recipients.ilike(pattern),
-            )
-        )
-
-    from_dt = _parse_filter_date(date_from, "date_from")
-    to_dt = _parse_filter_date(date_to, "date_to")
-    if from_dt and to_dt and from_dt > to_dt:
-        raise HTTPException(status_code=400, detail="`date_from` must be earlier than or equal to `date_to`.")
-    if from_dt:
-        query = query.filter(Correspondence.corr_date >= from_dt)
-    if to_dt:
-        query = query.filter(Correspondence.corr_date < (to_dt + timedelta(days=1)))
-
-    total = query.count()
-    rows = (
-        query.order_by(Correspondence.corr_date.desc(), Correspondence.id.desc())
-        .offset(max(0, skip))
-        .limit(max(1, min(limit, 200)))
-        .all()
-    )
-
-    correspondence_ids = [int(row.id) for row in rows]
-    action_counts, open_action_counts, attachment_counts = _counts_for_rows(db, correspondence_ids)
-    data = [
-        _serialize_correspondence(
-            row,
-            action_counts=action_counts,
-            open_action_counts=open_action_counts,
-            attachment_counts=attachment_counts,
-        )
-        for row in rows
-    ]
-    return {"ok": True, "total": total, "data": data}
 
 
 @router.get("/reports/table")
@@ -1448,97 +1478,56 @@ def report_correspondence_table(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("correspondence:read")),
 ):
-    query = db.query(Correspondence)
-    query = apply_scope_query_filters(
-        query,
+    return correspondence_report_table_payload(
         db,
         user,
-        project_column=Correspondence.project_code,
+        project_code=project_code,
+        department_code=department_code,
+        discipline_code=discipline_code,
+        status=status,
+        status_code=status_code,
+        date_from=date_from,
+        date_to=date_to,
+        date_start=date_start,
+        date_end=date_end,
+        search=search,
+        limit=limit,
     )
-    query = query.options(
-        selectinload(Correspondence.issuing_entity),
-        selectinload(Correspondence.category),
-        selectinload(Correspondence.department),
-        selectinload(Correspondence.tag_assignments).selectinload(CorrespondenceTagAssignment.tag),
+
+
+@router.get("/reports/table.csv")
+def report_correspondence_table_csv(
+    project_code: Optional[str] = Query(default=None),
+    department_code: Optional[str] = Query(default=None),
+    discipline_code: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    status_code: Optional[str] = Query(default=None),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
+    date_start: Optional[str] = Query(default=None),
+    date_end: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    limit: int = Query(default=5000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    principal: User | PowerBiReportAccess = Depends(_correspondence_csv_report_reader),
+):
+    payload = correspondence_report_table_payload(
+        db,
+        principal,
+        project_code=project_code,
+        department_code=department_code,
+        discipline_code=discipline_code,
+        status=status,
+        status_code=status_code,
+        date_from=date_from,
+        date_to=date_to,
+        date_start=date_start,
+        date_end=date_end,
+        search=search,
+        limit=limit,
     )
-
-    pcode = _norm_upper(project_code)
-    if pcode:
-        query = query.filter(Correspondence.project_code == pcode)
-
-    dept_code = _norm_upper(department_code)
-    if dept_code:
-        query = query.filter(Correspondence.department_code == dept_code)
-
-    dcode = _norm_upper(discipline_code)
-    if dcode:
-        query = query.filter(Correspondence.discipline_code == dcode)
-
-    svalue = _norm(status or status_code)
-    if svalue:
-        query = query.filter(Correspondence.status.ilike(svalue))
-
-    search_value = _norm(search)
-    if search_value:
-        pattern = f"%{search_value}%"
-        query = query.filter(
-            or_(
-                Correspondence.reference_no.ilike(pattern),
-                Correspondence.subject.ilike(pattern),
-                Correspondence.sender.ilike(pattern),
-                Correspondence.recipient.ilike(pattern),
-                Correspondence.cc_recipients.ilike(pattern),
-            )
-        )
-
-    from_dt = _parse_filter_date(date_from or date_start, "date_from")
-    to_dt = _parse_filter_date(date_to or date_end, "date_to")
-    if from_dt and to_dt and from_dt > to_dt:
-        raise HTTPException(status_code=400, detail="`date_from` must be earlier than or equal to `date_to`.")
-    if from_dt:
-        query = query.filter(Correspondence.corr_date >= from_dt)
-    if to_dt:
-        query = query.filter(Correspondence.corr_date < (to_dt + timedelta(days=1)))
-
-    now = datetime.utcnow()
-    total = query.count()
-    rows = (
-        query.order_by(Correspondence.corr_date.desc(), Correspondence.id.desc())
-        .limit(limit)
-        .all()
-    )
-    row_ids = [int(row.id) for row in rows]
-    action_counts, open_action_counts, attachment_counts = _counts_for_rows(db, row_ids)
-    data = [
-        _serialize_correspondence_report_row(
-            row,
-            now=now,
-            action_counts=action_counts,
-            open_action_counts=open_action_counts,
-            attachment_counts=attachment_counts,
-        )
-        for row in rows
-    ]
-    overdue_count = sum(1 for row in rows if _is_open_correspondence(row) and row.due_date and row.due_date < now)
-    open_count = sum(1 for row in rows if _is_open_correspondence(row))
-    inbound_count = sum(1 for row in rows if _direction_code(row.direction) == "I")
-    outbound_count = sum(1 for row in rows if _direction_code(row.direction) == "O")
-    return {
-        "ok": True,
-        "total": total,
-        "count": len(data),
-        "summary": {
-            "total": total,
-            "returned": len(data),
-            "open": open_count,
-            "overdue": overdue_count,
-            "inbound": inbound_count,
-            "outbound": outbound_count,
-            "open_actions": sum(int(open_action_counts.get(int(row.id), 0)) for row in rows),
-            "attachments": sum(int(attachment_counts.get(int(row.id), 0)) for row in rows),
-        },
-        "data": data,
-    }
+    filename = f"correspondence_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+    return dict_rows_csv_response(payload.get("data", []), filename=filename)
 
 
 @router.get("/suggestions")
@@ -1567,6 +1556,7 @@ def suggest_correspondence(
                 Correspondence.sender.ilike(pattern),
                 Correspondence.recipient.ilike(pattern),
                 Correspondence.cc_recipients.ilike(pattern),
+                Correspondence.notes.ilike(pattern),
             )
         )
         .order_by(Correspondence.corr_date.desc(), Correspondence.id.desc())
@@ -1587,6 +1577,205 @@ def suggest_correspondence(
                 "corr_date": row.corr_date.isoformat() if row.corr_date else None,
             }
             for row in rows
+        ],
+    }
+
+
+def _relation_suggestion_limit(value: int) -> int:
+    return max(1, min(int(value or 8), 20))
+
+
+def _relation_suggestion_payload(
+    *,
+    target_type: str,
+    entity_id: str | int,
+    code: Any,
+    title: Any = None,
+    project_code: Any = None,
+    status: Any = None,
+    meta: Any = None,
+) -> dict[str, Any]:
+    return {
+        "target_entity_type": target_type,
+        "target_entity_id": str(entity_id),
+        "code": str(code or "").strip(),
+        "title": str(title or "").strip(),
+        "project_code": str(project_code or "").strip(),
+        "status": str(status or "").strip(),
+        "meta": str(meta or "").strip(),
+    }
+
+
+@router.get("/relations/suggestions")
+def suggest_relation_targets(
+    target_entity_type: str = Query(default="document"),
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=8, ge=1, le=20),
+    source_correspondence_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("correspondence:read")),
+):
+    search_value = _norm(q)
+    if len(search_value) < 2:
+        return {"ok": True, "items": []}
+
+    target_type = _normalize_relation_target_type(target_entity_type)
+    pattern = f"%{search_value}%"
+    capped_limit = _relation_suggestion_limit(limit)
+
+    if target_type == "document":
+        query = db.query(MdrDocument).filter(MdrDocument.deleted_at.is_(None))
+        query = apply_scope_query_filters(
+            query,
+            db,
+            user,
+            project_column=MdrDocument.project_code,
+            discipline_column=MdrDocument.discipline_code,
+        )
+        rows = (
+            query.filter(
+                or_(
+                    MdrDocument.doc_number.ilike(pattern),
+                    MdrDocument.doc_title_e.ilike(pattern),
+                    MdrDocument.doc_title_p.ilike(pattern),
+                    MdrDocument.subject.ilike(pattern),
+                )
+            )
+            .order_by(MdrDocument.created_at.desc(), MdrDocument.id.desc())
+            .limit(capped_limit)
+            .all()
+        )
+        return {
+            "ok": True,
+            "items": [
+                _relation_suggestion_payload(
+                    target_type="document",
+                    entity_id=int(row.id or 0),
+                    code=row.doc_number,
+                    title=row.doc_title_p or row.doc_title_e or row.subject,
+                    project_code=row.project_code,
+                    status=row.discipline_code,
+                    meta=row.subject,
+                )
+                for row in rows
+                if _norm(row.doc_number)
+            ],
+        }
+
+    if target_type == "transmittal":
+        query = db.query(Transmittal).outerjoin(TransmittalDoc, TransmittalDoc.transmittal_id == Transmittal.id)
+        query = apply_scope_query_filters(
+            query,
+            db,
+            user,
+            project_column=Transmittal.project_code,
+        )
+        rows = (
+            query.filter(
+                or_(
+                    Transmittal.id.ilike(pattern),
+                    Transmittal.sender.ilike(pattern),
+                    Transmittal.receiver.ilike(pattern),
+                    TransmittalDoc.document_code.ilike(pattern),
+                    TransmittalDoc.document_title.ilike(pattern),
+                )
+            )
+            .options(selectinload(Transmittal.docs))
+            .order_by(Transmittal.created_at.desc(), Transmittal.id.desc())
+            .limit(capped_limit)
+            .all()
+        )
+        return {
+            "ok": True,
+            "items": [
+                _relation_suggestion_payload(
+                    target_type="transmittal",
+                    entity_id=row.id,
+                    code=row.id,
+                    title=_display_transmittal_title(row),
+                    project_code=row.project_code,
+                    status=row.lifecycle_status or ("issued" if row.send_date else "draft"),
+                    meta=f"{row.sender or ''} -> {row.receiver or ''}",
+                )
+                for row in rows
+                if _norm(row.id)
+            ],
+        }
+
+    if target_type == "meeting_minute":
+        query = db.query(MeetingMinute).filter(MeetingMinute.deleted_at.is_(None))
+        query = apply_scope_query_filters(
+            query,
+            db,
+            user,
+            project_column=MeetingMinute.project_code,
+        )
+        rows = (
+            query.filter(
+                or_(
+                    MeetingMinute.meeting_no.ilike(pattern),
+                    MeetingMinute.title.ilike(pattern),
+                    MeetingMinute.location.ilike(pattern),
+                    MeetingMinute.participants.ilike(pattern),
+                )
+            )
+            .order_by(MeetingMinute.meeting_date.desc(), MeetingMinute.id.desc())
+            .limit(capped_limit)
+            .all()
+        )
+        return {
+            "ok": True,
+            "items": [
+                _relation_suggestion_payload(
+                    target_type="meeting_minute",
+                    entity_id=int(row.id or 0),
+                    code=row.meeting_no,
+                    title=row.title,
+                    project_code=row.project_code,
+                    status=row.status,
+                    meta=row.meeting_type,
+                )
+                for row in rows
+                if _norm(row.meeting_no)
+            ],
+        }
+
+    query = db.query(Correspondence)
+    query = apply_scope_query_filters(
+        query,
+        db,
+        user,
+        project_column=Correspondence.project_code,
+    )
+    if source_correspondence_id:
+        query = query.filter(Correspondence.id != int(source_correspondence_id))
+    rows = (
+        query.filter(
+            or_(
+                Correspondence.reference_no.ilike(pattern),
+                Correspondence.subject.ilike(pattern),
+                Correspondence.sender.ilike(pattern),
+                Correspondence.recipient.ilike(pattern),
+            )
+        )
+        .order_by(Correspondence.corr_date.desc(), Correspondence.id.desc())
+        .limit(capped_limit)
+        .all()
+    )
+    return {
+        "ok": True,
+        "items": [
+            _relation_suggestion_payload(
+                target_type="correspondence",
+                entity_id=int(row.id or 0),
+                code=row.reference_no,
+                title=row.subject,
+                project_code=row.project_code,
+                status=row.status,
+                meta=row.recipient,
+            )
+            for row in rows
+            if _norm(row.reference_no)
         ],
     }
 
@@ -1624,13 +1813,7 @@ def create_correspondence(
         discipline = db.query(Discipline).filter(Discipline.code == discipline_code).first()
         if not discipline:
             raise HTTPException(status_code=404, detail="Discipline not found")
-    tag_ids = [int(payload.tag_id)] if int(payload.tag_id or 0) > 0 else []
-    if tag_ids:
-        tag_service.get_tag_or_404(
-            db,
-            tag_ids[0],
-            scope=tag_service.TAG_SCOPE_CORRESPONDENCE,
-        )
+    tag_ids = _payload_tag_ids(payload)
 
     enforce_scope_access(db, user, project_code=project_code)
 
@@ -1811,14 +1994,8 @@ def update_correspondence(
     if payload.notes is not None:
         row.notes = _norm(payload.notes) or None
 
-    if "tag_id" in payload_fields:
-        next_tag_ids = [int(payload.tag_id)] if int(payload.tag_id or 0) > 0 else []
-        if next_tag_ids:
-            tag_service.get_tag_or_404(
-                db,
-                next_tag_ids[0],
-                scope=tag_service.TAG_SCOPE_CORRESPONDENCE,
-            )
+    if "tag_id" in payload_fields or "tag_ids" in payload_fields:
+        next_tag_ids = _payload_tag_ids(payload)
         tag_service.replace_correspondence_tags(
             db,
             row,
@@ -2370,11 +2547,16 @@ def upload_correspondence_attachment(
         # Relativize to root (e.g., "/ARCA-NTN/Correspondence/..." → "/Correspondence/...")
         relative_path = StorageManager.relativize_webdav_path(absolute_path, root_path)
 
-        saved = storage_manager.save_upload_to_webdav(
-            file=file,
-            remote_relative_path=relative_path,
-            file_kind="attachment",
-        )
+        try:
+            saved = storage_manager.save_upload_to_webdav(
+                file=file,
+                remote_relative_path=relative_path,
+                file_kind="attachment",
+            )
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=_attachment_storage_error_detail(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=f"Storage upload failed: {str(exc)}") from exc
         stored_path = saved.stored_path
     else:
         # Mount/local mode: use existing logic
@@ -2387,12 +2569,15 @@ def upload_correspondence_attachment(
             folder=folder,
             storage_manager=storage_manager,
         )
-        saved = storage_manager.save_upload_secure(
-            file=file,
-            destination_folder=str(folder),
-            new_name=stored_name,
-            file_kind="attachment",
-        )
+        try:
+            saved = storage_manager.save_upload_secure(
+                file=file,
+                destination_folder=str(folder),
+                new_name=stored_name,
+                file_kind="attachment",
+            )
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=_attachment_storage_error_detail(exc)) from exc
         stored_path = str(Path(saved.stored_path))
 
     integrations = get_storage_integrations(db)

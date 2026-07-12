@@ -167,6 +167,8 @@ def create_app() -> FastAPI:
             "edms": "views/edms.html",
             "document-detail": "views/document_detail.html",
             "reports": "views/reports.html",
+            "contracts": "views/contracts_hub.html",
+            "contracts-settings": "views/contracts_module_settings.html",
             "contractor": "views/contractor_hub.html",
             "consultant": "views/consultant_hub.html",
             "edms-settings": "views/module_settings.html",

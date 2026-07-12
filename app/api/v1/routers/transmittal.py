@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.api.dependencies import (
     User,
@@ -42,6 +42,10 @@ from app.services.storage_sync import resolve_nextcloud_runtime
 from app.services.transmittal_options import (
     transmittal_options_payload,
     transmittal_party_label,
+)
+from app.services.transmittal_query_service import (
+    list_transmittals as list_transmittals_payload,
+    transmittal_stats_summary,
 )
 
 router = APIRouter(prefix="/transmittal", tags=["Transmittal"])
@@ -1602,35 +1606,7 @@ def get_transmittals(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("transmittal:read")),
 ):
-    query = db.query(Transmittal)
-    query = apply_scope_query_filters(
-        query,
-        db,
-        user,
-        project_column=Transmittal.project_code,
-    )
-    items = query.order_by(Transmittal.created_at.desc()).offset(skip).limit(limit).all()
-    output = []
-    for t in items:
-        state_record = _get_transmittal_state_record(t)
-        party_labels = _transmittal_party_labels(db, t)
-        output.append(
-            {
-                "id": t.id,
-                "transmittal_no": t.id,
-                "subject": _display_subject_with_labels(db, t),
-                "created_at": t.created_at,
-                "doc_count": len(t.docs),
-                "status": state_record["status"],
-                "direction": getattr(t, "direction", None),
-                **party_labels,
-                "location_zone": getattr(t, "location_zone", None),
-                "void_reason": state_record["void_reason"],
-                "voided_by": state_record["voided_by"],
-                "voided_at": state_record["voided_at"],
-            }
-        )
-    return output
+    return list_transmittals_payload(db, user, skip=skip, limit=limit)
 
 
 @router.post("/create")
@@ -1731,7 +1707,12 @@ def get_transmittal_detail(
     if doc_codes:
         mdr_rows = {
             row.doc_number: row
-            for row in db.query(MdrDocument).filter(MdrDocument.doc_number.in_(doc_codes)).all()
+            for row in (
+                db.query(MdrDocument)
+                .options(selectinload(MdrDocument.revisions).selectinload(DocumentRevision.archive_files))
+                .filter(MdrDocument.doc_number.in_(doc_codes))
+                .all()
+            )
         }
     document_items: List[Dict[str, object]] = []
     for d in tr.docs:
@@ -2140,30 +2121,4 @@ def get_transmittal_stats(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("transmittal:read")),
 ):
-    scoped_query = apply_scope_query_filters(
-        db.query(Transmittal),
-        db,
-        user,
-        project_column=Transmittal.project_code,
-    )
-    total = scoped_query.count()
-
-    now = datetime.utcnow()
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    if month_start.month == 12:
-        next_month = month_start.replace(year=month_start.year + 1, month=1)
-    else:
-        next_month = month_start.replace(month=month_start.month + 1)
-
-    this_month = scoped_query.filter(
-        Transmittal.created_at >= month_start,
-        Transmittal.created_at < next_month,
-    ).count()
-
-    last_created = scoped_query.order_by(Transmittal.created_at.desc()).first()
-
-    return {
-        "total_transmittals": total,
-        "this_month": this_month,
-        "last_created": last_created.id if last_created else "-",
-    }
+    return transmittal_stats_summary(db, user)

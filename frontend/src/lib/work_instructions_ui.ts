@@ -45,6 +45,15 @@ function getUserOrgId(deps: WorkInstructionsUiDeps): number | null {
   const parsed = Number(current.organization_id || current.org_id || 0);
   return parsed > 0 ? parsed : null;
 }
+function isContractorMode(root: HTMLElement): boolean {
+  return normalize(root.dataset.module) === "contractor";
+}
+function canManageInstructions(root: HTMLElement, deps: WorkInstructionsUiDeps): boolean {
+  return !isContractorMode(root) && deps.canEdit();
+}
+function canContributeToInstruction(row: any, deps: WorkInstructionsUiDeps): boolean {
+  return !row?.is_legacy_readonly && deps.canEdit();
+}
 function optionHtml(rows: any[], valueKey: string, labelKey: string, selected?: unknown, empty = "انتخاب..."): string {
   const sel = String(selected ?? "");
   return `<option value="">${esc(empty)}</option>` + rows.map((row) => {
@@ -79,6 +88,25 @@ function statusLabel(catalog: any, code: unknown): string {
 function priorityLabel(code: unknown): string {
   const map: Record<string, string> = { LOW: "کم", NORMAL: "عادی", HIGH: "بالا", URGENT: "فوری" };
   return map[upper(code)] || String(code || "-");
+}
+function textOrDash(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return text || "-";
+}
+function joinOrDash(values: unknown[]): string {
+  const joined = values.map((value) => String(value ?? "").trim()).filter(Boolean).join(" / ");
+  return joined || "-";
+}
+function workInstructionStatusLabel(code: unknown): string {
+  const map: Record<string, string> = {
+    DRAFT: "پیش‌نویس",
+    SUBMITTED: "ارسال‌شده",
+    RETURNED: "برگشت‌شده",
+    CLOSED: "بسته‌شده",
+    CANCELLED: "لغوشده",
+  };
+  const key = upper(code);
+  return map[key] || key || "-";
 }
 function relationTypeLabel(code: unknown): string {
   const map: Record<string, string> = {
@@ -140,8 +168,9 @@ function renderKpis(root: HTMLElement, rows: any[]): void {
   `).join("");
   q(root, "[data-wi-kpis]")!.innerHTML = html;
 }
-function renderRows(root: HTMLElement, key: string, catalog: any): void {
+function renderRows(root: HTMLElement, key: string, catalog: any, deps: WorkInstructionsUiDeps): void {
   const rows = asArray(state[key]?.rows);
+  const canManage = canManageInstructions(root, deps);
   renderKpis(root, rows);
   q(root, "[data-wi-tbody]")!.innerHTML = rows.map((row) => `
     <tr class="wi-row" data-id="${esc(row.id)}">
@@ -158,7 +187,7 @@ function renderRows(root: HTMLElement, key: string, catalog: any): void {
         <button type="button" class="btn btn-sm" data-wi-action="detail" data-id="${esc(row.id)}" title="مشاهده">
           <span class="material-icons-round">visibility</span>
         </button>
-        ${upper(row.status_code) === "DRAFT" && !row.is_legacy_readonly ? `
+        ${canManage && upper(row.status_code) === "DRAFT" && !row.is_legacy_readonly ? `
           <button type="button" class="btn btn-sm" data-wi-action="edit" data-id="${esc(row.id)}" title="ویرایش">
             <span class="material-icons-round">edit</span>
           </button>
@@ -178,25 +207,28 @@ async function loadRows(root: HTMLElement, key: string, deps: WorkInstructionsUi
   if (project) params.set("project_code", project);
   if (discipline) params.set("discipline_code", discipline);
   if (status) params.set("status_code", status);
+  if (isContractorMode(root)) params.set("view_scope", "received");
   params.set("limit", "200");
   const data = await fetchJson(deps, `/api/v1/work-instructions/list?${params}`);
   state[key].rows = asArray(data.data);
-  renderRows(root, key, catalog);
+  renderRows(root, key, catalog, deps);
 }
 function renderShell(root: HTMLElement, key: string, deps: WorkInstructionsUiDeps, catalog: any): void {
   if (root.dataset.wiReady === "1") return;
   root.dataset.wiReady = "1";
+  const contractorMode = isContractorMode(root);
+  const canManage = canManageInstructions(root, deps);
   root.innerHTML = `
     <div class="module-card module-card-flat wi-card">
       <div class="module-toolbar">
         <div>
-          <h3 class="module-title"><span class="material-icons-round">edit_note</span> دستورکار</h3>
-          <p class="module-subtitle">دستورکارهای مستقل با پیوست، کامنت و گردش وضعیت.</p>
+          <h3 class="module-title"><span class="material-icons-round">edit_note</span> ${contractorMode ? "دستورکارهای دریافتی" : "دستورکار"}</h3>
+          <p class="module-subtitle">${contractorMode ? "دستورکارهای صادرشده برای سازمان شما با پیوست و کامنت." : "دستورکارهای مستقل با پیوست، کامنت و گردش وضعیت."}</p>
         </div>
         <div class="module-actions">
-          <button type="button" class="btn btn-primary" data-wi-action="new">
+          ${canManage ? `<button type="button" class="btn btn-primary" data-wi-action="new">
             <span class="material-icons-round">add</span> دستورکار جدید
-          </button>
+          </button>` : ""}
           <button type="button" class="btn" data-wi-action="reload">
             <span class="material-icons-round">refresh</span> به‌روزرسانی
           </button>
@@ -250,7 +282,13 @@ function renderShell(root: HTMLElement, key: string, deps: WorkInstructionsUiDep
 async function handleAction(root: HTMLElement, key: string, deps: WorkInstructionsUiDeps, action: string, id: number): Promise<void> {
   try {
     if (action === "reload" || action === "run") await loadRows(root, key, deps);
-    if (action === "new") await openEditor(root, key, deps, null);
+    if (action === "new") {
+      if (!canManageInstructions(root, deps)) {
+        deps.showToast("ثبت دستورکار از این بخش فعال نیست.", "error");
+        return;
+      }
+      await openEditor(root, key, deps, null);
+    }
     if (action === "detail" && id) await openDrawer(root, key, deps, id);
     if (action === "edit" && id) {
       const data = await fetchJson(deps, `/api/v1/work-instructions/${id}`);
@@ -288,7 +326,9 @@ async function openDrawer(root: HTMLElement, key: string, deps: WorkInstructions
   const attachments = await fetchJson(deps, `/api/v1/work-instructions/${id}/attachments`).catch(() => ({ data: [] }));
   const relations = await fetchJson(deps, `/api/v1/work-instructions/${id}/relations`).catch(() => ({ outgoing: [], incoming: [] }));
   const row = data.data || {};
-  const editableRelations = !row.is_legacy_readonly && deps.canEdit();
+  const canManage = canManageInstructions(root, deps);
+  const canContribute = canContributeToInstruction(row, deps);
+  const editableRelations = !row.is_legacy_readonly && canManage;
   const drawer = q(root, "[data-wi-drawer]")!;
   drawer.hidden = false;
   drawer.innerHTML = `
@@ -302,9 +342,9 @@ async function openDrawer(root: HTMLElement, key: string, deps: WorkInstructions
         </div>
       </header>
       <div class="wi-drawer-actions">
-        ${upper(row.status_code) === "DRAFT" && !row.is_legacy_readonly ? `<button class="btn btn-primary" data-wi-action="edit" data-id="${esc(id)}"><span class="material-icons-round">edit</span> ویرایش</button>` : ""}
+        ${canManage && upper(row.status_code) === "DRAFT" && !row.is_legacy_readonly ? `<button class="btn btn-primary" data-wi-action="edit" data-id="${esc(id)}"><span class="material-icons-round">edit</span> ویرایش</button>` : ""}
         <button class="btn" data-wi-action="print" data-id="${esc(id)}"><span class="material-icons-round">print</span> پیش‌نمایش چاپ</button>
-        ${upper(row.status_code) === "DRAFT" && !row.is_legacy_readonly ? `<button class="btn" data-wi-action="issue" data-id="${esc(id)}"><span class="material-icons-round">send</span> ارسال</button>` : ""}
+        ${canManage && upper(row.status_code) === "DRAFT" && !row.is_legacy_readonly ? `<button class="btn" data-wi-action="issue" data-id="${esc(id)}"><span class="material-icons-round">send</span> ارسال</button>` : ""}
       </div>
       <div class="wi-drawer-body">
         <div class="wi-detail-title">${esc(row.title)}</div>
@@ -344,12 +384,12 @@ async function openDrawer(root: HTMLElement, key: string, deps: WorkInstructions
         <section class="wi-section">
           <h4>پیوست‌ها</h4>
           <div class="wi-file-list">${asArray(attachments.data).map((att) => `<a class="file-link" href="${esc(att.download_url)}" target="_blank">${esc(att.file_name)}</a>`).join("") || `<span class="muted">پیوستی ثبت نشده است.</span>`}</div>
-          ${!row.is_legacy_readonly && deps.canEdit() ? `<form class="wi-inline-form" data-wi-upload-form data-id="${esc(id)}"><input class="form-control" type="file" name="file"><button class="btn btn-sm" type="submit">آپلود</button></form>` : ""}
+          ${canContribute ? `<form class="wi-inline-form" data-wi-upload-form data-id="${esc(id)}"><input class="form-control" type="file" name="file"><button class="btn btn-sm" type="submit">آپلود</button></form>` : ""}
         </section>
         <section class="wi-section">
           <h4>کامنت‌ها</h4>
           <div class="wi-comment-list">${asArray(comments.data).map((c) => `<div class="comment-row"><b>${esc(c.created_by_name || "")}</b><span>${esc(c.comment_text)}</span></div>`).join("") || `<span class="muted">کامنتی ثبت نشده است.</span>`}</div>
-          ${!row.is_legacy_readonly && deps.canEdit() ? `<form class="wi-comment-form" data-wi-comment-form data-id="${esc(id)}"><textarea class="form-control" name="comment_text" placeholder="کامنت..."></textarea><button class="btn btn-sm" type="submit">ثبت کامنت</button></form>` : ""}
+          ${canContribute ? `<form class="wi-comment-form" data-wi-comment-form data-id="${esc(id)}"><textarea class="form-control" name="comment_text" placeholder="کامنت..."></textarea><button class="btn btn-sm" type="submit">ثبت کامنت</button></form>` : ""}
         </section>
       </div>
     </section>
@@ -406,6 +446,10 @@ async function openDrawer(root: HTMLElement, key: string, deps: WorkInstructions
   });
 }
 async function openEditor(root: HTMLElement, key: string, deps: WorkInstructionsUiDeps, row: any | null): Promise<void> {
+  if (!canManageInstructions(root, deps)) {
+    deps.showToast("ویرایش دستورکار از این بخش فعال نیست.", "error");
+    return;
+  }
   const catalog = await ensureCatalog(key, deps);
   const host = q(root, ".wi-editor-host")!;
   const orgId = row?.organization_id || getUserOrgId(deps) || "";
@@ -520,19 +564,302 @@ async function openEditor(root: HTMLElement, key: string, deps: WorkInstructions
 async function printInstruction(deps: WorkInstructionsUiDeps, id: number): Promise<void> {
   const data = await fetchJson(deps, `/api/v1/work-instructions/${id}`);
   const row = data.data || {};
-  const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>${esc(row.instruction_no)}</title>
-  <style>@page{size:A4;margin:14mm}body{font-family:Tahoma,Arial,sans-serif;color:#111}.page{border:1px solid #111;min-height:260mm;padding:10mm}.head{display:grid;grid-template-columns:1fr 2fr 1fr;border-bottom:2px solid #111;padding-bottom:8px;align-items:center;text-align:center}.logo{border:1px solid #999;padding:24px 8px}.meta{font-size:12px;text-align:right}.title h1{margin:0;font-size:22px}.box{border:1px solid #222;margin-top:10px}.box h2{background:#e5e7eb;margin:0;padding:6px;font-size:14px;text-align:center}.grid{display:grid;grid-template-columns:repeat(4,1fr)}.cell{border-top:1px solid #222;border-left:1px solid #222;padding:7px;min-height:28px}.cell b{display:block;color:#555;font-size:11px}.desc{padding:10px;line-height:1.9;min-height:90px}</style>
-  </head><body><button onclick="window.print()">چاپ / ذخیره PDF</button><div class="page">
-  <div class="head"><div class="logo">لوگوی شرکت</div><div class="title"><h1>فرم دستورکار</h1><strong>WORK INSTRUCTION</strong></div><div class="meta"><div>شماره: ${esc(row.instruction_no)}</div><div>وضعیت: ${esc(row.status_code)}</div><div>تاریخ: ${esc(formatShamsiDate(row.created_at) || "")}</div></div></div>
-  <div class="box"><h2>مشخصات</h2><div class="grid"><div class="cell"><b>پروژه</b>${esc(row.project_code)}</div><div class="cell"><b>دیسیپلین</b>${esc(row.discipline_code)}</div><div class="cell"><b>فرستنده</b>${esc(row.sender_org_name || "-")}</div><div class="cell"><b>گیرنده</b>${esc(row.recipient_org_name || "-")}</div><div class="cell"><b>عنوان</b>${esc(row.title)}</div><div class="cell"><b>اولویت</b>${esc(priorityLabel(row.priority))}</div><div class="cell"><b>سررسید</b>${esc(formatShamsiDate(row.response_due_date) || "-")}</div><div class="cell"><b>ارجاع</b>${esc(row.document_no || "-")}</div></div></div>
-  <div class="box"><h2>شرح دستور</h2><div class="desc">${esc(row.description || "-")}</div></div>
-  <div class="box"><h2>اقدام موردنیاز</h2><div class="desc">${esc(row.required_action || "-")}</div></div>
-  </div></body></html>`;
+  const instructionNo = textOrDash(row.instruction_no);
+  const title = textOrDash(row.title);
+  const issueDate = formatShamsiDate(row.created_at);
+  const dueDate = formatShamsiDate(row.response_due_date);
+  const printDate = formatShamsiDate(new Date());
+  const referenceNo = joinOrDash([row.document_no, row.transmittal_no]);
+  const activityNo = joinOrDash([row.activity_code, row.wbs_code]);
+  const clauseRef = joinOrDash([row.contract_clause_ref, row.spec_clause_ref]);
+  const html = `
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>چاپ دستورکار - ${esc(instructionNo)}</title>
+  <style>
+    @page { size: A4; margin: 7mm 7mm 10mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Tahoma, "Segoe UI", Arial, sans-serif;
+      font-size: 10px;
+      color: #111827;
+      background: #ffffff;
+    }
+    .screen-toolbar {
+      position: fixed;
+      top: 8px;
+      inset-inline-start: 8px;
+      z-index: 20;
+      display: flex;
+      gap: 6px;
+    }
+    .screen-toolbar button {
+      border: 1px solid #1d4ed8;
+      background: #2563eb;
+      color: #ffffff;
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-family: inherit;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .sheet {
+      position: relative;
+      min-height: calc(297mm - 17mm);
+      padding: 3px 3px 8px;
+      border: 1.8px solid #111827;
+      display: flex;
+      flex-direction: column;
+    }
+    .letterhead {
+      display: grid;
+      grid-template-columns: 118px 1fr 118px;
+      gap: 4px;
+      align-items: center;
+      border: 1.5px solid #111827;
+      padding: 3px 5px;
+      margin-bottom: 3px;
+    }
+    .brand-mark {
+      min-height: 32px;
+      border: 1.4px solid #1d4ed8;
+      color: #1d4ed8;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 8px;
+      font-weight: 900;
+      line-height: 1.35;
+      text-align: center;
+      background: linear-gradient(180deg, #eff6ff 0%, #ffffff 100%);
+    }
+    .letterhead-title { text-align: center; }
+    .letterhead-title h1 {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.05;
+      font-weight: 900;
+    }
+    .letterhead-title strong {
+      display: block;
+      margin-top: 1px;
+      font-size: 9px;
+      letter-spacing: 0.04em;
+    }
+    .letterhead-title p {
+      margin: 1px 0 0;
+      font-size: 6.8px;
+      color: #374151;
+    }
+    .letterhead-side {
+      display: grid;
+      gap: 1px;
+      font-size: 7.2px;
+      line-height: 1.35;
+    }
+    .letterhead-side div {
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+      border-bottom: 1px solid #d1d5db;
+      padding-bottom: 1px;
+    }
+    .letterhead-side div:last-child { border-bottom: 0; padding-bottom: 0; }
+    .letterhead-side strong { white-space: nowrap; }
+    .form-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 3px;
+    }
+    .form-table td {
+      border: 1.2px solid #111827;
+      padding: 2px 4px;
+      vertical-align: top;
+      text-align: right;
+    }
+    .cell-label {
+      display: inline-block;
+      font-size: 7px;
+      font-weight: 800;
+      color: #111827;
+      margin-left: 4px;
+      white-space: nowrap;
+    }
+    .cell-value {
+      font-size: 8px;
+      line-height: 1.45;
+      color: #111827;
+      word-break: break-word;
+    }
+    .section-box {
+      border: 1.2px solid #111827;
+      margin-bottom: 3px;
+    }
+    .section-title {
+      background: #f3f4f6;
+      padding: 2px 5px;
+      font-size: 8.8px;
+      font-weight: 900;
+      border-bottom: 1.2px solid #111827;
+      text-align: center;
+    }
+    .section-content {
+      padding: 5px 7px;
+      line-height: 1.65;
+      font-size: 9px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      min-height: 34px;
+    }
+    .subject-box { min-height: 26px; }
+    .description-box { min-height: 210px; }
+    .action-box { min-height: 118px; }
+    .lined-box {
+      background-image: linear-gradient(to bottom, transparent 0, transparent 21px, rgba(17,24,39,0.08) 22px);
+      background-size: 100% 22px;
+    }
+    .notice {
+      border: 1.2px solid #f59e0b;
+      color: #92400e;
+      padding: 4px 6px;
+      margin: 3px 0;
+      font-size: 7.2px;
+      line-height: 1.55;
+      background: #fffbeb;
+    }
+    .signature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+      margin-top: auto;
+    }
+    .signature-card {
+      border: 1.2px solid #111827;
+      min-height: 58px;
+      padding: 4px 5px;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: 2px;
+    }
+    .signature-title {
+      font-size: 7.4px;
+      font-weight: 900;
+      color: #111827;
+      border-bottom: 1px dashed #9ca3af;
+      padding-bottom: 2px;
+    }
+    .signature-line {
+      color: #6b7280;
+      font-size: 6.8px;
+      align-self: end;
+    }
+    .print-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 3px;
+      padding-top: 2px;
+      border-top: 1px solid #111827;
+      font-size: 6.8px;
+      color: #4b5563;
+    }
+    @media print {
+      .screen-toolbar { display: none; }
+      body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="screen-toolbar"><button onclick="window.print()">چاپ / ذخیره PDF</button></div>
+  <main class="sheet">
+    <header class="letterhead">
+      <div class="letterhead-side">
+        <div><strong>شماره</strong><span>${esc(instructionNo)}</span></div>
+        <div><strong>تاریخ صدور</strong><span>${esc(issueDate)}</span></div>
+        <div><strong>وضعیت</strong><span>${esc(workInstructionStatusLabel(row.status_code))}</span></div>
+      </div>
+      <div class="letterhead-title">
+        <h1>فرم دستورکار</h1>
+        <strong>WORK INSTRUCTION</strong>
+        <p>فرم رسمی ابلاغ، پیگیری و بایگانی دستورکار اجرایی</p>
+      </div>
+      <div class="brand-mark">لوگوی شرکت</div>
+    </header>
+
+    <table class="form-table">
+      <tr>
+        <td colspan="2"><span class="cell-label">عنوان</span><span class="cell-value">${esc(title)}</span></td>
+        <td><span class="cell-label">پروژه</span><span class="cell-value">${esc(textOrDash(row.project_code))}</span></td>
+        <td><span class="cell-label">دیسیپلین</span><span class="cell-value">${esc(textOrDash(row.discipline_code))}</span></td>
+      </tr>
+      <tr>
+        <td><span class="cell-label">فرستنده</span><span class="cell-value">${esc(textOrDash(row.sender_org_name))}</span></td>
+        <td><span class="cell-label">گیرنده</span><span class="cell-value">${esc(textOrDash(row.recipient_org_name))}</span></td>
+        <td><span class="cell-label">اولویت</span><span class="cell-value">${esc(priorityLabel(row.priority))}</span></td>
+        <td><span class="cell-label">سررسید</span><span class="cell-value">${esc(dueDate)}</span></td>
+      </tr>
+      <tr>
+        <td><span class="cell-label">ارجاع مدرکی</span><span class="cell-value">${esc(referenceNo)}</span></td>
+        <td><span class="cell-label">فعالیت / WBS</span><span class="cell-value">${esc(activityNo)}</span></td>
+        <td colspan="2"><span class="cell-label">بند قرارداد / مشخصات</span><span class="cell-value">${esc(clauseRef)}</span></td>
+      </tr>
+    </table>
+
+    <section class="section-box">
+      <div class="section-title">موضوع</div>
+      <div class="section-content subject-box">${esc(title)}</div>
+    </section>
+
+    <section class="section-box">
+      <div class="section-title">شرح دستور</div>
+      <div class="section-content description-box lined-box">${esc(textOrDash(row.description))}</div>
+    </section>
+
+    <section class="section-box">
+      <div class="section-title">اقدام موردنیاز</div>
+      <div class="section-content action-box lined-box">${esc(textOrDash(row.required_action))}</div>
+    </section>
+
+    <div class="notice">
+      این دستورکار برای اقدام اجرایی و پیگیری رسمی صادر شده است. هرگونه ابهام، مغایرت یا نیاز به تغییر باید پیش از اجرا از مسیر رسمی پروژه اعلام و ثبت شود.
+    </div>
+
+    <section class="signature-grid">
+      <div class="signature-card">
+        <div class="signature-title">صادرکننده</div>
+        <div>${esc(textOrDash(row.sender_org_name))}</div>
+        <div class="signature-line">نام، امضا و تاریخ</div>
+      </div>
+      <div class="signature-card">
+        <div class="signature-title">تایید کارفرما</div>
+        <div>-</div>
+        <div class="signature-line">نام، امضا و تاریخ</div>
+      </div>
+      <div class="signature-card">
+        <div class="signature-title">اقدام کننده</div>
+        <div>${esc(textOrDash(row.recipient_org_name))}</div>
+        <div class="signature-line">نام، امضا و تاریخ اقدام</div>
+      </div>
+    </section>
+
+    <footer class="print-footer">
+      <span>EDMS Work Instruction Form</span>
+      <span>تاریخ چاپ: ${esc(printDate)}</span>
+      <span>${esc(instructionNo)}</span>
+    </footer>
+  </main>
+</body>
+</html>`;
   const win = window.open("", "_blank");
   if (!win) return;
   win.document.open();
   win.document.write(html);
   win.document.close();
+  win.focus();
 }
 async function open(moduleKey: string, tabKey: string, deps: WorkInstructionsUiDeps): Promise<boolean> {
   const root = rootFor(moduleKey, tabKey);

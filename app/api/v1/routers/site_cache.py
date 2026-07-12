@@ -120,6 +120,49 @@ def _load_profile(db: Session, *, profile_id: int | None = None, code: str | Non
     return row
 
 
+def _serialize_cidr(row: SiteCacheProfileCIDR) -> dict:
+    return {
+        "id": row.id,
+        "profile_id": row.profile_id,
+        "cidr": row.cidr,
+        "is_active": bool(row.is_active),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def _serialize_pin_rule(row: SiteCachePinRule) -> dict:
+    return {
+        "id": row.id,
+        "profile_id": row.profile_id,
+        "name": row.name,
+        "project_code": row.project_code,
+        "discipline_code": row.discipline_code,
+        "package_code": row.package_code,
+        "status_codes": row.status_codes,
+        "include_native": bool(row.include_native),
+        "primary_only": bool(row.primary_only),
+        "latest_revision_only": bool(row.latest_revision_only),
+        "priority": int(row.priority or 0),
+        "is_active": bool(row.is_active),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _serialize_agent_token(row: SiteCacheAgentToken) -> dict:
+    return {
+        "id": row.id,
+        "profile_id": row.profile_id,
+        "token_hint": row.token_hint,
+        "description": row.description,
+        "is_active": bool(row.is_active),
+        "created_by_id": row.created_by_id,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+        "revoked_at": row.revoked_at.isoformat() if row.revoked_at else None,
+    }
+
+
 @router.get("/profiles")
 def list_profiles(
     include_inactive: bool = Query(default=True),
@@ -212,16 +255,7 @@ def list_profile_cidrs(
         .order_by(SiteCacheProfileCIDR.id.asc())
         .all()
     )
-    items = [
-        {
-            "id": row.id,
-            "profile_id": row.profile_id,
-            "cidr": row.cidr,
-            "is_active": bool(row.is_active),
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-        }
-        for row in rows
-    ]
+    items = [_serialize_cidr(row) for row in rows]
     return {"ok": True, "items": items}
 
 
@@ -267,16 +301,7 @@ def upsert_profile_cidr(
     row.is_active = bool(payload.is_active)
     db.commit()
 
-    return {
-        "ok": True,
-        "item": {
-            "id": row.id,
-            "profile_id": row.profile_id,
-            "cidr": row.cidr,
-            "is_active": bool(row.is_active),
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-        },
-    }
+    return {"ok": True, "item": _serialize_cidr(row)}
 
 
 @router.post("/cidrs/delete")
@@ -308,25 +333,7 @@ def list_pin_rules(
         .order_by(SiteCachePinRule.priority.asc(), SiteCachePinRule.id.asc())
         .all()
     )
-    items = [
-        {
-            "id": row.id,
-            "profile_id": row.profile_id,
-            "name": row.name,
-            "project_code": row.project_code,
-            "discipline_code": row.discipline_code,
-            "package_code": row.package_code,
-            "status_codes": row.status_codes,
-            "include_native": bool(row.include_native),
-            "primary_only": bool(row.primary_only),
-            "latest_revision_only": bool(row.latest_revision_only),
-            "priority": int(row.priority or 0),
-            "is_active": bool(row.is_active),
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-        }
-        for row in rows
-    ]
+    items = [_serialize_pin_rule(row) for row in rows]
     return {"ok": True, "items": items}
 
 
@@ -365,25 +372,7 @@ def upsert_pin_rule(
     row.updated_at = datetime.utcnow()
     db.commit()
 
-    return {
-        "ok": True,
-        "item": {
-            "id": row.id,
-            "profile_id": row.profile_id,
-            "name": row.name,
-            "project_code": row.project_code,
-            "discipline_code": row.discipline_code,
-            "package_code": row.package_code,
-            "status_codes": row.status_codes,
-            "include_native": bool(row.include_native),
-            "primary_only": bool(row.primary_only),
-            "latest_revision_only": bool(row.latest_revision_only),
-            "priority": int(row.priority or 0),
-            "is_active": bool(row.is_active),
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-        },
-    }
+    return {"ok": True, "item": _serialize_pin_rule(row)}
 
 
 @router.post("/rules/delete")
@@ -417,20 +406,7 @@ def list_agent_tokens(
             SiteCacheAgentToken.revoked_at.is_(None),
         )
     rows = query.order_by(SiteCacheAgentToken.id.desc()).all()
-    items = [
-        {
-            "id": row.id,
-            "profile_id": row.profile_id,
-            "token_hint": row.token_hint,
-            "description": row.description,
-            "is_active": bool(row.is_active),
-            "created_by_id": row.created_by_id,
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-            "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
-            "revoked_at": row.revoked_at.isoformat() if row.revoked_at else None,
-        }
-        for row in rows
-    ]
+    items = [_serialize_agent_token(row) for row in rows]
     return {"ok": True, "items": items}
 
 

@@ -7,8 +7,9 @@ from html import escape as html_escape
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session, joinedload
@@ -18,7 +19,10 @@ from app.api.dependencies import (
     apply_scope_query_filters,
     enforce_organization_access,
     enforce_scope_access,
+    get_user_scope_filters,
     get_db,
+    get_current_user,
+    has_permission_for_user,
     require_permission,
 )
 from app.core.organizations import OrganizationType
@@ -26,6 +30,8 @@ from app.db.models import (
     Block,
     Discipline,
     Level,
+    MaterialEstimate,
+    MaterialEstimateItem,
     MaterialRequest,
     MaterialRequestAttachment,
     MaterialRequestComment,
@@ -38,10 +44,7 @@ from app.db.models import (
     Project,
     ReviewResult,
     SiteLog,
-    SiteLogActivityCatalog,
-    SiteLogActivityRow,
-    SiteLogEquipmentRow,
-    SiteLogManpowerRow,
+    SiteLogLocationCatalog,
     SiteLogMaterialCatalog,
     SiteLogMaterialRow,
 )
@@ -49,15 +52,90 @@ from app.services.access_control import resolve_effective_access
 from app.services.folder_service import safe_name
 from app.services.nextcloud_adapter import NextcloudAdapter
 from app.services.permit_qc.approval_route_service import approval_route_candidates
+from app.services.power_bi_tokens import (
+    POWER_BI_MATERIAL_REQUESTS_SCOPE,
+    PowerBiReportAccess,
+    is_power_bi_token_value,
+    resolve_power_bi_report_access,
+)
+from app.services.report_csv import dict_rows_csv_response
 from app.services.storage import StorageManager
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
 
 
 router = APIRouter(prefix="/material-requests", tags=["Material Requests"])
+POWER_BI_MATERIAL_REQUESTS_TABLE_KEY = "material_requests"
+
+
+def _extract_bearer_token(request: Request) -> str:
+    auth_header = str(request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header.split(" ", 1)[1].strip()
+    return ""
+
+
+def _request_client_ip(request: Request) -> str:
+    forwarded = str(request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip()
+    client = getattr(request, "client", None)
+    return str(getattr(client, "host", "") or "").strip()
+
+
+def _power_bi_section_allowed(access: PowerBiReportAccess, section_key: str) -> None:
+    allowed = {str(item or "").strip().lower() for item in access.allowed_report_sections or []}
+    if allowed and str(section_key or "").strip().lower() not in allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Power BI token is not allowed for this report table.")
+
+
+def _material_requests_csv_report_reader(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> User | PowerBiReportAccess:
+    token = _extract_bearer_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    jwt_error: HTTPException | None = None
+    try:
+        user = get_current_user(
+            request,
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+            db,
+        )
+        if not has_permission_for_user(db, user, POWER_BI_MATERIAL_REQUESTS_SCOPE):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Missing permission: {POWER_BI_MATERIAL_REQUESTS_SCOPE}",
+            )
+        return user
+    except HTTPException as exc:
+        jwt_error = exc
+
+    if is_power_bi_token_value(token):
+        _, access = resolve_power_bi_report_access(
+            db,
+            token_value=token,
+            client_ip=_request_client_ip(request),
+            required_scope=POWER_BI_MATERIAL_REQUESTS_SCOPE,
+        )
+        _power_bi_section_allowed(access, POWER_BI_MATERIAL_REQUESTS_TABLE_KEY)
+        return access
+
+    raise jwt_error or HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
 
 REQUEST_KINDS = {"ISSUE_TO_CONTRACTOR", "CONTRACTOR_DELIVERY_TO_WAREHOUSE"}
-STATUSES = {"DRAFT", "SUBMITTED", "RETURNED", "RESPONDED"}
+STATUSES = {"DRAFT", "SUBMITTED", "RETURNED", "RESPONDED", "RECEIPT_SUBMITTED", "RECEIPT_RETURNED", "RECEIPT_CONFIRMED"}
 PRIORITIES = {"LOW", "NORMAL", "HIGH", "URGENT"}
 MATERIAL_REVIEW_RESULT_CODES = ("APPROVED", "APPROVED_AS_NOTED", "REJECTED")
 REVIEW_RESULTS = set(MATERIAL_REVIEW_RESULT_CODES)
@@ -72,6 +150,9 @@ STATUS_LABELS = {
     "SUBMITTED": "ارسال شده",
     "RETURNED": "برگشت شده",
     "RESPONDED": "پاسخ داده شده",
+    "RECEIPT_SUBMITTED": "دریافت ارسال شده",
+    "RECEIPT_RETURNED": "اصلاح دریافت",
+    "RECEIPT_CONFIRMED": "دریافت نهایی تایید شد",
 }
 REVIEW_RESULT_LABELS = {
     "APPROVED": "تایید",
@@ -98,6 +179,7 @@ class MaterialRequestItemIn(BaseModel):
     requested_quantity: Optional[float] = Field(default=None, ge=0)
     approved_quantity: Optional[float] = Field(default=None, ge=0)
     need_by_date: Optional[datetime] = None
+    usage_block: Optional[str] = Field(default=None, max_length=255)
     usage_location: Optional[str] = Field(default=None, max_length=255)
     work_package: Optional[str] = Field(default=None, max_length=128)
     review_result_code: Optional[str] = Field(default=None, max_length=32)
@@ -164,6 +246,22 @@ class MaterialRequestRespondIn(BaseModel):
     reviewer_note: Optional[str] = None
     note: Optional[str] = None
     items: list[MaterialRequestReviewItemIn] = Field(default_factory=list)
+
+
+class MaterialRequestReceiptItemIn(BaseModel):
+    id: Optional[int] = Field(default=None, ge=1)
+    sort_order: Optional[int] = None
+    received_quantity: Optional[float] = Field(default=None, ge=0)
+    received_note: Optional[str] = None
+
+
+class MaterialRequestReceiptIn(BaseModel):
+    receipt_note: Optional[str] = None
+    items: list[MaterialRequestReceiptItemIn] = Field(default_factory=list)
+
+
+class MaterialRequestReceiptDecisionIn(BaseModel):
+    note: Optional[str] = None
 
 
 class MaterialRequestCommentIn(BaseModel):
@@ -377,17 +475,6 @@ def _material_request_floor_options(
     seen: set[tuple[str, str]] = set()
     floors: list[dict[str, str]] = []
 
-    def add_floor(project_value: Any, floor_value: Any) -> None:
-        project_key = _upper(project_value)
-        floor_label = _norm(floor_value)
-        if not project_key or not floor_label:
-            return
-        marker = (project_key, floor_label.casefold())
-        if marker in seen:
-            return
-        seen.add(marker)
-        floors.append({"project_code": project_key, "value": floor_label, "label": floor_label})
-
     project_query = apply_scope_query_filters(
         db.query(Project.code),
         db,
@@ -420,51 +507,7 @@ def _material_request_floor_options(
             seen.add(marker)
             floors.append({"project_code": project_key, "value": level_code, "label": label})
 
-    catalog_query = apply_scope_query_filters(
-        db.query(SiteLogActivityCatalog.project_code, SiteLogActivityCatalog.floor),
-        db,
-        user,
-        project_column=SiteLogActivityCatalog.project_code,
-    ).filter(
-        SiteLogActivityCatalog.is_active.is_(True),
-        SiteLogActivityCatalog.floor.isnot(None),
-    )
-    if project_filter:
-        catalog_query = catalog_query.filter(SiteLogActivityCatalog.project_code == project_filter)
-    for project_value, floor_value in (
-        catalog_query
-        .distinct()
-        .order_by(SiteLogActivityCatalog.project_code.asc(), SiteLogActivityCatalog.floor.asc())
-        .all()
-    ):
-        add_floor(project_value, floor_value)
-
-    row_sources = [
-        (SiteLogManpowerRow, SiteLogManpowerRow.work_floor),
-        (SiteLogEquipmentRow, SiteLogEquipmentRow.work_floor),
-        (SiteLogActivityRow, SiteLogActivityRow.floor),
-        (SiteLogMaterialRow, SiteLogMaterialRow.consumption_floor),
-    ]
-    for model, floor_column in row_sources:
-        row_query = apply_scope_query_filters(
-            db.query(SiteLog.project_code, floor_column)
-            .join(SiteLog, SiteLog.id == model.site_log_id)
-            .filter(floor_column.isnot(None)),
-            db,
-            user,
-            project_column=SiteLog.project_code,
-        )
-        if project_filter:
-            row_query = row_query.filter(SiteLog.project_code == project_filter)
-        for project_value, floor_value in (
-            row_query
-            .distinct()
-            .order_by(SiteLog.project_code.asc(), floor_column.asc())
-            .all()
-        ):
-            add_floor(project_value, floor_value)
-
-    return sorted(floors, key=lambda row: (_upper(row.get("project_code")), _norm(row.get("label")).casefold()))
+    return floors
 
 
 def _check_optional_discipline(db: Session, discipline_code: str | None) -> str | None:
@@ -643,6 +686,7 @@ def _has_item_content(item: MaterialRequestItemIn) -> bool:
             item.standard_description,
             item.technical_specs,
             item.unit,
+            item.usage_block,
             item.usage_location,
             item.work_package,
             item.review_note,
@@ -709,6 +753,7 @@ def _replace_items(db: Session, row: MaterialRequest, items: list[MaterialReques
                 requested_quantity=item.requested_quantity,
                 approved_quantity=item.approved_quantity,
                 need_by_date=item.need_by_date,
+                usage_block=_norm(item.usage_block) or None,
                 usage_location=_norm(item.usage_location) or None,
                 work_package=_norm(item.work_package) or None,
                 review_result_code=review_result,
@@ -732,6 +777,8 @@ def _load_request_or_404(db: Session, request_id: int) -> MaterialRequest:
             joinedload(MaterialRequest.created_by),
             joinedload(MaterialRequest.submitted_by),
             joinedload(MaterialRequest.responded_by),
+            joinedload(MaterialRequest.receipt_submitted_by),
+            joinedload(MaterialRequest.receipt_confirmed_by),
             joinedload(MaterialRequest.items).joinedload(MaterialRequestItem.review_result),
             joinedload(MaterialRequest.attachments).joinedload(MaterialRequestAttachment.uploaded_by),
         )
@@ -786,9 +833,43 @@ def _enforce_not_responded(row: MaterialRequest, user: User) -> None:
         raise HTTPException(status_code=409, detail="Responded material requests are read-only.")
 
 
+def _receipt_info(row: MaterialRequestItem) -> dict[str, Any]:
+    approved = row.approved_quantity
+    received = row.received_quantity
+    delta = None
+    variance_type = None
+    warning = None
+    if received is not None and approved is not None:
+        delta = float(received) - float(approved)
+        if delta > 1e-9:
+            variance_type = "OVER_APPROVED"
+            warning = {
+                "warning_type": "RECEIVED_OVER_APPROVED",
+                "message": "مقدار دریافتی بیشتر از مقدار تاییدشده است.",
+            }
+        elif delta < -1e-9:
+            variance_type = "UNDER_APPROVED"
+        else:
+            variance_type = "MATCHED"
+    elif received is not None and approved is None:
+        warning = {
+            "warning_type": "NO_APPROVED_QUANTITY",
+            "message": "برای این ردیف مقدار تاییدی ثبت نشده است.",
+        }
+    return {
+        "received_quantity": received,
+        "received_quantity_text": _format_material_quantity(received, row.unit),
+        "received_note": row.received_note,
+        "receipt_delta_quantity": delta,
+        "receipt_delta_text": _format_material_quantity(delta, row.unit) if delta is not None else "-",
+        "receipt_variance_type": variance_type,
+        "receipt_warning": warning,
+    }
+
+
 def _serialize_item(row: MaterialRequestItem) -> dict[str, Any]:
     code = _upper(row.review_result_code)
-    return {
+    payload = {
         "id": row.id,
         "material_code": row.material_code,
         "category": row.category,
@@ -800,6 +881,7 @@ def _serialize_item(row: MaterialRequestItem) -> dict[str, Any]:
         "requested_quantity": row.requested_quantity,
         "approved_quantity": row.approved_quantity,
         "need_by_date": _to_iso(row.need_by_date),
+        "usage_block": row.usage_block,
         "usage_location": row.usage_location,
         "work_package": row.work_package,
         "review_result_code": code or None,
@@ -807,12 +889,264 @@ def _serialize_item(row: MaterialRequestItem) -> dict[str, Any]:
         "review_note": row.review_note,
         "sort_order": row.sort_order,
     }
+    payload.update(_receipt_info(row))
+    return payload
 
 
-def _serialize(row: MaterialRequest, include_rows: bool = False) -> dict[str, Any]:
+def _estimate_tables_available(db: Session) -> bool:
+    try:
+        inspector = inspect(db.get_bind())
+        return inspector.has_table("material_estimates") and inspector.has_table("material_estimate_items")
+    except Exception:
+        return False
+
+
+def _request_scope_contract_filter(query, model: Any, contract_id: int | None):
+    if contract_id:
+        return query.filter(model.organization_contract_id == int(contract_id))
+    return query.filter(model.organization_contract_id.is_(None))
+
+
+def _estimate_comparisons(db: Session | None, row: MaterialRequest) -> dict[int, dict[str, Any]]:
+    if db is None or not _estimate_tables_available(db):
+        return {}
+    items = [item for item in row.items or [] if _norm(item.material_code)]
+    if not items:
+        return {}
+    codes = sorted({_upper(item.material_code) for item in items if _upper(item.material_code)})
+    if not codes:
+        return {}
+
+    estimate_query = (
+        db.query(
+            func.upper(MaterialEstimateItem.material_code).label("material_code"),
+            func.sum(func.coalesce(MaterialEstimateItem.approved_quantity, MaterialEstimateItem.estimated_quantity, 0)).label("quantity"),
+        )
+        .join(MaterialEstimate, MaterialEstimate.id == MaterialEstimateItem.estimate_id)
+        .filter(
+            MaterialEstimate.status_code == "APPROVED",
+            MaterialEstimate.project_code == row.project_code,
+            MaterialEstimate.organization_id == row.organization_id,
+            func.upper(MaterialEstimateItem.material_code).in_(codes),
+        )
+        .group_by(func.upper(MaterialEstimateItem.material_code))
+    )
+    estimate_query = _request_scope_contract_filter(estimate_query, MaterialEstimate, row.organization_contract_id)
+    approved_by_code = {
+        _upper(item.material_code): float(item.quantity or 0)
+        for item in estimate_query.all()
+    }
+
+    requested_query = (
+        db.query(
+            func.upper(MaterialRequestItem.material_code).label("material_code"),
+            func.sum(func.coalesce(MaterialRequestItem.requested_quantity, 0)).label("quantity"),
+        )
+        .join(MaterialRequest, MaterialRequest.id == MaterialRequestItem.request_id)
+        .filter(
+            MaterialRequest.id != int(row.id or 0),
+            MaterialRequest.status_code.in_(["SUBMITTED", "RESPONDED", "RECEIPT_SUBMITTED", "RECEIPT_RETURNED", "RECEIPT_CONFIRMED"]),
+            MaterialRequest.project_code == row.project_code,
+            MaterialRequest.organization_id == row.organization_id,
+            func.upper(MaterialRequestItem.material_code).in_(codes),
+        )
+        .group_by(func.upper(MaterialRequestItem.material_code))
+    )
+    requested_query = _request_scope_contract_filter(requested_query, MaterialRequest, row.organization_contract_id)
+    requested_by_code = {
+        _upper(item.material_code): float(item.quantity or 0)
+        for item in requested_query.all()
+    }
+
+    comparisons: dict[int, dict[str, Any]] = {}
+    for item in items:
+        code = _upper(item.material_code)
+        approved_quantity = approved_by_code.get(code)
+        requested_before = float(requested_by_code.get(code) or 0)
+        requested_quantity = float(item.requested_quantity or 0)
+        remaining = None if approved_quantity is None else max(float(approved_quantity) - requested_before, 0)
+        warning_type = None
+        message = None
+        if approved_quantity is None:
+            warning_type = "NO_APPROVED_ESTIMATE"
+            message = "برای این مصالح برآورد تاییدشده پیدا نشد؛ مشاور باید بررسی کند."
+        elif requested_quantity > float(remaining or 0) + 1e-9:
+            warning_type = "EXCEEDS_APPROVED_ESTIMATE"
+            message = "مقدار درخواستی بیشتر از برآورد تاییدشده است؛ مشاور باید بررسی کند."
+        comparisons[int(item.id or item.sort_order or 0)] = {
+            "item_id": item.id,
+            "material_code": item.material_code,
+            "approved_estimate_quantity": approved_quantity,
+            "requested_before_quantity": requested_before,
+            "estimated_remaining_quantity": remaining,
+            "requested_quantity": requested_quantity,
+            "warning_type": warning_type,
+            "message": message,
+        }
+    return comparisons
+
+
+def _format_material_quantity(value: Any, unit: Any = None) -> str:
+    if value is None or value == "":
+        return "-"
+    try:
+        number = float(value)
+    except Exception:
+        text = _norm(value)
+    else:
+        text = f"{number:.2f}".rstrip("0").rstrip(".")
+    unit_text = _norm(unit)
+    return f"{text} {unit_text}".strip()
+
+
+def _material_item_title(row: MaterialRequestItem) -> str:
+    return (
+        _norm(row.standard_description)
+        or _norm(row.technical_specs)
+        or _norm(row.material_code)
+        or "مصالح"
+    )
+
+
+def _serialize_item_summary(row: MaterialRequestItem) -> dict[str, Any]:
+    code = _upper(row.review_result_code)
+    location = " / ".join(
+        part
+        for part in [
+            _norm(row.usage_block),
+            _norm(row.usage_location),
+            _norm(row.work_package),
+        ]
+        if part
+    )
+    payload = {
+        "id": row.id,
+        "material_code": row.material_code,
+        "title": _material_item_title(row),
+        "technical_specs": row.technical_specs,
+        "unit": row.unit,
+        "requested_quantity": row.requested_quantity,
+        "approved_quantity": row.approved_quantity,
+        "requested_quantity_text": _format_material_quantity(row.requested_quantity, row.unit),
+        "approved_quantity_text": _format_material_quantity(row.approved_quantity, row.unit),
+        "location": location,
+        "review_result_code": code or None,
+        "review_result_label": REVIEW_RESULT_LABELS.get(code, code) if code else None,
+        "review_note": row.review_note,
+    }
+    payload.update(_receipt_info(row))
+    return payload
+
+
+def _serialize_item_report(row: MaterialRequestItem) -> dict[str, Any]:
+    request = row.request
+    kind = _upper(request.request_kind) if request else ""
+    status = _upper(request.status_code) if request else ""
+    request_review = _upper(request.review_result_code) if request else ""
+    item_review = _upper(row.review_result_code)
+    location = " / ".join(
+        part
+        for part in [
+            _norm(row.usage_block),
+            _norm(row.usage_location),
+            _norm(row.work_package),
+        ]
+        if part
+    )
+    payload = {
+        "id": row.id,
+        "item_id": row.id,
+        "item_sort_order": row.sort_order,
+        "request_id": request.id if request else None,
+        "request_no": request.request_no if request else None,
+        "request_kind": kind,
+        "request_kind_label": REQUEST_KIND_LABELS.get(kind, kind),
+        "status_code": status,
+        "status_label": STATUS_LABELS.get(status, status),
+        "review_result_code": request_review or None,
+        "review_result_label": REVIEW_RESULT_LABELS.get(request_review, request_review) if request_review else None,
+        "request_date": _to_iso(request.request_date) if request else None,
+        "priority": request.priority if request else None,
+        "project_code": request.project_code if request else None,
+        "discipline_code": request.discipline_code if request else None,
+        "organization_id": request.organization_id if request else None,
+        "organization_name": request.organization.name if request and request.organization else None,
+        "organization_contract_id": request.organization_contract_id if request else None,
+        "contract_number": request.contract_number if request else None,
+        "contract_subject": request.contract_subject if request else None,
+        "approver_org_id": request.approver_org_id if request else None,
+        "approver_org_name": request.approver_org.name if request and request.approver_org else None,
+        "recipient_org_id": request.recipient_org_id if request else None,
+        "recipient_org_name": request.recipient_org.name if request and request.recipient_org else None,
+        "warehouse_name": request.warehouse_name if request else None,
+        "site_block": request.site_block if request else None,
+        "receipt_submitted_by_id": request.receipt_submitted_by_id if request else None,
+        "receipt_submitted_by_name": request.receipt_submitted_by.full_name if request and request.receipt_submitted_by else None,
+        "receipt_submitted_at": _to_iso(request.receipt_submitted_at) if request else None,
+        "receipt_confirmed_by_id": request.receipt_confirmed_by_id if request else None,
+        "receipt_confirmed_by_name": request.receipt_confirmed_by.full_name if request and request.receipt_confirmed_by else None,
+        "receipt_confirmed_at": _to_iso(request.receipt_confirmed_at) if request else None,
+        "receipt_note": request.receipt_note if request else None,
+        "receipt_review_note": request.receipt_review_note if request else None,
+        "material_code": row.material_code,
+        "material_title": _material_item_title(row),
+        "category": row.category,
+        "main_group": row.main_group,
+        "subgroup": row.subgroup,
+        "standard_description": row.standard_description,
+        "technical_specs": row.technical_specs,
+        "unit": row.unit,
+        "requested_quantity": row.requested_quantity,
+        "approved_quantity": row.approved_quantity,
+        "requested_quantity_text": _format_material_quantity(row.requested_quantity, row.unit),
+        "approved_quantity_text": _format_material_quantity(row.approved_quantity, row.unit),
+        "need_by_date": _to_iso(row.need_by_date),
+        "usage_block": row.usage_block,
+        "usage_location": row.usage_location,
+        "work_package": row.work_package,
+        "location": location,
+        "item_review_result_code": item_review or None,
+        "item_review_result_label": REVIEW_RESULT_LABELS.get(item_review, item_review) if item_review else None,
+        "review_note": row.review_note,
+        "attachment_count": len(request.attachments or []) if request else 0,
+    }
+    payload.update(_receipt_info(row))
+    return payload
+
+
+def _material_item_summary_text(rows: list[MaterialRequestItem]) -> str:
+    parts: list[str] = []
+    for item in sorted(rows or [], key=lambda x: (x.sort_order or 0, x.id or 0)):
+        summary = _serialize_item_summary(item)
+        name = _norm(summary.get("title"))
+        code = _norm(summary.get("material_code"))
+        requested = _norm(summary.get("requested_quantity_text"))
+        approved = _norm(summary.get("approved_quantity_text"))
+        review = _norm(summary.get("review_result_label"))
+        pieces = [name]
+        if code and code != name:
+            pieces.append(f"کد {code}")
+        if requested and requested != "-":
+            pieces.append(f"درخواست {requested}")
+        if approved and approved != "-":
+            pieces.append(f"تایید {approved}")
+        if review:
+            pieces.append(review)
+        parts.append(" | ".join(pieces))
+    return " ؛ ".join(parts)
+
+
+def _serialize(row: MaterialRequest, include_rows: bool = False, db: Session | None = None) -> dict[str, Any]:
     kind = _upper(row.request_kind)
     status = _upper(row.status_code)
     review_result = _upper(row.review_result_code)
+    sorted_items = sorted(row.items or [], key=lambda x: (x.sort_order or 0, x.id or 0))
+    estimate_comparisons = _estimate_comparisons(db, row) if include_rows else {}
+    estimate_warnings = [
+        comparison
+        for comparison in estimate_comparisons.values()
+        if _norm(comparison.get("warning_type"))
+    ]
     payload = {
         "id": row.id,
         "request_no": row.request_no,
@@ -843,6 +1177,8 @@ def _serialize(row: MaterialRequest, include_rows: bool = False) -> dict[str, An
         "subgroup": row.subgroup,
         "contractor_note": row.contractor_note,
         "reviewer_note": row.reviewer_note,
+        "receipt_note": row.receipt_note,
+        "receipt_review_note": row.receipt_review_note,
         "attachment_checks": _json_list(row.attachment_checks_json),
         "signatures": _json_dict(row.signatures_json),
         "created_by_id": row.created_by_id,
@@ -855,11 +1191,39 @@ def _serialize(row: MaterialRequest, include_rows: bool = False) -> dict[str, An
         "responded_by_id": row.responded_by_id,
         "responded_by_name": row.responded_by.full_name if row.responded_by else None,
         "responded_at": _to_iso(row.responded_at),
-        "item_count": len(row.items or []),
+        "receipt_submitted_by_id": row.receipt_submitted_by_id,
+        "receipt_submitted_by_name": row.receipt_submitted_by.full_name if row.receipt_submitted_by else None,
+        "receipt_submitted_at": _to_iso(row.receipt_submitted_at),
+        "receipt_confirmed_by_id": row.receipt_confirmed_by_id,
+        "receipt_confirmed_by_name": row.receipt_confirmed_by.full_name if row.receipt_confirmed_by else None,
+        "receipt_confirmed_at": _to_iso(row.receipt_confirmed_at),
+        "item_count": len(sorted_items),
+        "item_summary": _material_item_summary_text(sorted_items),
+        "item_summary_rows": [_serialize_item_summary(item) for item in sorted_items[:4]],
         "attachment_count": len(row.attachments or []),
+        "estimate_warnings": estimate_warnings,
     }
     if include_rows:
-        payload["items"] = [_serialize_item(item) for item in sorted(row.items or [], key=lambda x: (x.sort_order or 0, x.id or 0))]
+        serialized_items = []
+        for item in sorted_items:
+            serialized = _serialize_item(item)
+            comparison = estimate_comparisons.get(int(item.id or item.sort_order or 0))
+            if comparison:
+                serialized["estimate_reference"] = {
+                    key: comparison.get(key)
+                    for key in (
+                        "approved_estimate_quantity",
+                        "requested_before_quantity",
+                        "estimated_remaining_quantity",
+                    )
+                }
+                if comparison.get("warning_type"):
+                    serialized["estimate_warning"] = {
+                        "warning_type": comparison.get("warning_type"),
+                        "message": comparison.get("message"),
+                    }
+            serialized_items.append(serialized)
+        payload["items"] = serialized_items
     return payload
 
 
@@ -1030,6 +1394,56 @@ def _apply_review(db: Session, row: MaterialRequest, payload: MaterialRequestRes
     row.reviewer_note = _norm(payload.reviewer_note) or _norm(payload.note) or row.reviewer_note
 
 
+def _receipt_eligible_items(row: MaterialRequest) -> list[MaterialRequestItem]:
+    return [
+        item
+        for item in row.items or []
+        if _upper(item.review_result_code) in {"APPROVED", "APPROVED_AS_NOTED"}
+    ]
+
+
+def _ensure_receipt_editable(row: MaterialRequest) -> None:
+    if _upper(row.request_kind) != "ISSUE_TO_CONTRACTOR":
+        raise HTTPException(status_code=409, detail="Receipt entry is available only for issue-to-contractor material requests.")
+    if _upper(row.status_code) not in {"RESPONDED", "RECEIPT_RETURNED"}:
+        raise HTTPException(status_code=409, detail="Only responded or receipt-returned material requests can receive warehouse quantities.")
+    if _upper(row.review_result_code) == "REJECTED":
+        raise HTTPException(status_code=409, detail="Rejected material requests cannot receive warehouse quantities.")
+    if not _receipt_eligible_items(row):
+        raise HTTPException(status_code=409, detail="No approved material request rows are available for receipt entry.")
+
+
+def _ensure_receipt_submitted(row: MaterialRequest) -> None:
+    if _upper(row.request_kind) != "ISSUE_TO_CONTRACTOR":
+        raise HTTPException(status_code=409, detail="Receipt confirmation is available only for issue-to-contractor material requests.")
+    if _upper(row.status_code) != "RECEIPT_SUBMITTED":
+        raise HTTPException(status_code=409, detail="Only receipt-submitted material requests can be confirmed or returned.")
+
+
+def _apply_receipt(row: MaterialRequest, payload: MaterialRequestReceiptIn, *, require_complete: bool) -> None:
+    eligible = _receipt_eligible_items(row)
+    items_by_id = {int(item.id or 0): item for item in row.items or [] if int(item.id or 0) > 0}
+    items_by_sort = {int(item.sort_order or 0): item for item in row.items or []}
+    for receipt in payload.items or []:
+        target = items_by_id.get(int(receipt.id or 0)) if receipt.id else None
+        if target is None and receipt.sort_order is not None:
+            target = items_by_sort.get(int(receipt.sort_order or 0))
+        if target is None:
+            raise HTTPException(status_code=400, detail="Receipt item does not match a material request row.")
+        if target not in eligible:
+            if receipt.received_quantity is not None or _norm(receipt.received_note):
+                raise HTTPException(status_code=400, detail="Rejected material request rows cannot receive warehouse quantities.")
+            continue
+        target.received_quantity = receipt.received_quantity
+        target.received_note = _norm(receipt.received_note) or None
+    if payload.receipt_note is not None:
+        row.receipt_note = _norm(payload.receipt_note) or None
+    if require_complete:
+        missing = [item for item in eligible if item.received_quantity is None]
+        if missing:
+            raise HTTPException(status_code=400, detail="received_quantity is required for all approved material request rows.")
+
+
 def _storage_dir(db: Session, row: MaterialRequest, file_kind: str) -> Path:
     storage_manager = StorageManager(db)
     base = storage_manager.get_site_log_base_path()
@@ -1140,18 +1554,18 @@ def _render_print_html(row: MaterialRequest) -> str:
     item_rows = "\n".join(
         f"""
         <tr>
-          <td>{index + 1}</td>
-          <td>{html_escape(str(item.get('material_code') or ''))}</td>
-          <td>{html_escape(str(item.get('category') or ''))}</td>
-          <td>{html_escape(str(item.get('main_group') or ''))}</td>
+          <td class="num">{index + 1}</td>
+          <td class="code">{html_escape(str(item.get('material_code') or ''))}</td>
           <td class="desc">{html_escape(str(item.get('standard_description') or item.get('material_code') or ''))}</td>
           <td class="desc">{html_escape(str(item.get('technical_specs') or ''))}</td>
-          <td>{html_escape(str(item.get('unit') or ''))}</td>
-          <td>{html_escape(str(item.get('requested_quantity') or ''))}</td>
-          <td>{html_escape(str(item.get('approved_quantity') or ''))}</td>
-          <td>{html_escape(_format_jalali_date(item.get('need_by_date')))}</td>
-          <td>{html_escape(" / ".join(part for part in [str(item.get('usage_location') or '').strip(), str(item.get('work_package') or '').strip()] if part))}</td>
-          <td>{html_escape(str(item.get('review_result_label') or item.get('review_note') or ''))}</td>
+          <td class="unit">{html_escape(str(item.get('unit') or ''))}</td>
+          <td class="num">{html_escape(str(item.get('requested_quantity') or ''))}</td>
+          <td class="num">{html_escape(str(item.get('approved_quantity') or ''))}</td>
+          <td class="num">{html_escape(str(item.get('received_quantity') or ''))}</td>
+          <td class="num">{html_escape(str(item.get('receipt_delta_quantity') if item.get('receipt_delta_quantity') is not None else ''))}</td>
+          <td class="date">{html_escape(_format_jalali_date(item.get('need_by_date')))}</td>
+          <td class="loc">{html_escape(" / ".join(part for part in [str(item.get('usage_block') or '').strip(), str(item.get('work_package') or '').strip()] if part))}</td>
+          <td>{html_escape(str(item.get('review_result_label') or item.get('review_note') or item.get('received_note') or ''))}</td>
         </tr>
         """
         for index, item in enumerate(items)
@@ -1160,7 +1574,12 @@ def _render_print_html(row: MaterialRequest) -> str:
         f'<div class="check"><span class="box {"on" if code in checks else ""}"></span>{html_escape(label)}</div>'
         for code, label in check_labels
     )
-    title = "فرم درخواست مصالح پیمانکار جهت تایید ناظر"
+    title = "فرم درخواست مصالح پیمانکار"
+    request_no = str(payload.get("request_no") or "")
+    request_date_text = _format_jalali_date(payload.get("request_date"))
+    status_text = str(payload.get("status_label") or "")
+    project_code = str(payload.get("project_code") or "")
+    request_kind_text = str(payload.get("request_kind_label") or "")
     return f"""<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
@@ -1168,8 +1587,12 @@ def _render_print_html(row: MaterialRequest) -> str:
   <title>{html_escape(title)}</title>
   <style>
     body {{ margin:0; background:#e9eef5; color:#172033; font-family:Tahoma,Vazirmatn,Arial,sans-serif; font-size:11px; line-height:1.65; }}
+    .screen-toolbar {{ position:sticky; top:0; z-index:20; display:flex; gap:8px; justify-content:flex-start; align-items:center; width:210mm; max-width:calc(100% - 28px); margin:0 auto; padding:10px 0 0; direction:rtl; }}
+    .screen-toolbar button {{ border:1px solid #BFD7FF; border-radius:8px; background:#fff; color:#123B7A; padding:8px 12px; font:700 12px Tahoma,Arial,sans-serif; cursor:pointer; box-shadow:0 4px 12px rgba(16,24,40,.08); }}
+    .screen-toolbar button.primary {{ background:#1D66F2; border-color:#1D66F2; color:white; }}
+    .print-running-header,.print-running-footer {{ display:none; }}
     .page {{ width:210mm; min-height:297mm; margin:14px auto; background:white; padding:10mm; box-shadow:0 12px 30px rgba(16,24,40,.15); }}
-    .frame {{ border:1.5px solid #163B6D; min-height:276mm; padding:6mm; }}
+    .frame {{ border:1.5px solid #163B6D; min-height:276mm; padding:6mm; display:flex; flex-direction:column; }}
     .header {{ display:grid; grid-template-columns:34mm 1fr 45mm; border:1px solid #D0D5DD; min-height:24mm; }}
     .logo,.meta {{ padding:6px; border-left:1px solid #D0D5DD; }}
     .logo {{ display:flex; align-items:center; justify-content:center; color:#667085; }}
@@ -1180,7 +1603,8 @@ def _render_print_html(row: MaterialRequest) -> str:
     .meta-row {{ display:grid; grid-template-columns:18mm 1fr; gap:4px; margin:2px 0; }}
     .label {{ color:#344054; font-weight:700; white-space:nowrap; }}
     .value {{ border-bottom:1px dotted #98A2B3; min-height:18px; padding:0 3px; }}
-    .section {{ margin-top:7px; border:1px solid #D0D5DD; border-radius:8px; overflow:hidden; break-inside:avoid; }}
+    .section {{ margin-top:7px; border:1px solid #D0D5DD; border-radius:8px; overflow:hidden; break-inside:avoid; page-break-inside:avoid; }}
+    .items-section {{ break-inside:auto; page-break-inside:auto; }}
     .section-title {{ background:#163B6D; color:white; padding:4px 8px; font-weight:800; }}
     .grid {{ display:grid; grid-template-columns:repeat(4,1fr); }}
     .field {{ padding:5px 7px; min-height:28px; border-left:1px solid #D0D5DD; border-bottom:1px solid #D0D5DD; }}
@@ -1188,29 +1612,78 @@ def _render_print_html(row: MaterialRequest) -> str:
     th,td {{ border:1px solid #D0D5DD; padding:4px 5px; text-align:center; vertical-align:middle; overflow-wrap:anywhere; }}
     th {{ background:#F2F4F7; font-weight:800; font-size:9.5px; }}
     td.desc {{ text-align:right; }}
+    .items-table th,.items-table td {{ padding:3px 4px; font-size:9.2px; line-height:1.45; vertical-align:top; }}
+    .items-table td.desc {{ text-align:right; word-break:normal; overflow-wrap:anywhere; }}
+    .items-table .code,.items-table .num,.items-table .unit,.items-table .date {{ white-space:nowrap; }}
+    .items-table .loc {{ word-break:normal; overflow-wrap:anywhere; }}
+    .items-table .col-row {{ width:4%; }}
+    .items-table .col-code {{ width:8%; }}
+    .items-table .col-name {{ width:18%; }}
+    .items-table .col-spec {{ width:20%; }}
+    .items-table .col-unit {{ width:5%; }}
+    .items-table .col-requested {{ width:7%; }}
+    .items-table .col-approved {{ width:7%; }}
+    .items-table .col-received {{ width:7%; }}
+    .items-table .col-delta {{ width:6%; }}
+    .items-table .col-date {{ width:8%; }}
+    .items-table .col-location {{ width:7%; }}
+    .items-table .col-review {{ width:9%; }}
     .checks {{ display:grid; grid-template-columns:repeat(4,1fr); }}
     .check {{ padding:5px 7px; border-left:1px solid #D0D5DD; border-bottom:1px solid #D0D5DD; }}
     .box {{ display:inline-block; width:10px; height:10px; border:1.5px solid #475467; margin-left:5px; vertical-align:-1px; }}
     .box.on {{ background:#163B6D; }}
     .decision {{ display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; padding:7px; background:#F8FAFC; }}
     .card {{ border:1px solid #D0D5DD; border-radius:8px; background:white; padding:6px; min-height:24mm; }}
-    .signatures {{ display:grid; grid-template-columns:repeat(3,1fr); gap:6px; padding:7px; }}
-    .sig {{ border:1px solid #D0D5DD; border-radius:8px; min-height:30mm; padding:6px; }}
-    .sig-title {{ font-weight:800; color:#163B6D; margin-bottom:5px; }}
-    .sig-line {{ border-bottom:1px dotted #98A2B3; height:16px; margin:4px 0; }}
-    @page {{ size:A4; margin:8mm; }}
-    @media print {{ body {{ background:white; }} .page {{ margin:0; padding:0; box-shadow:none; width:auto; }} }}
+    .signatures {{ display:grid; grid-template-columns:repeat(3,1fr); gap:6px; padding:5px 7px; }}
+    .sig {{ border:1px solid #D0D5DD; border-radius:8px; min-height:16mm; padding:4px 6px; }}
+    .sig-title {{ font-weight:800; color:#163B6D; margin-bottom:2px; }}
+    .sig-date {{ color:#475467; font-size:9.2px; min-height:12px; }}
+    .sig-line {{ border-top:1px dotted #98A2B3; margin-top:4px; padding-top:2px; font-size:9px; color:#667085; }}
+    .inventory-note {{ margin-top:7px; border:1px solid #D0D5DD; border-right:3px solid #163B6D; border-radius:7px; padding:5px 8px; color:#344054; background:#F8FAFC; font-size:9.2px; line-height:1.55; break-inside:avoid; page-break-inside:avoid; }}
+    .inventory-note b {{ color:#163B6D; }}
+    .signature-section {{ margin-top:auto; }}
+    @page {{ size:A4; margin:10mm 8mm 13mm; }}
+    @media print {{
+      body {{ background:white; print-color-adjust:exact; -webkit-print-color-adjust:exact; }}
+      .screen-toolbar {{ display:none; }}
+      .print-running-header,.print-running-footer {{ position:fixed; left:8mm; right:8mm; z-index:50; display:flex; align-items:center; justify-content:space-between; gap:6mm; background:white; color:#344054; font-size:8px; line-height:1.25; }}
+      .print-running-header {{ top:3mm; border-bottom:1px solid #D0D5DD; padding-bottom:1.5mm; }}
+      .print-running-footer {{ bottom:3mm; border-top:1px solid #D0D5DD; padding-top:1.5mm; }}
+      .print-page-number::after {{ content:counter(page); }}
+      .page {{ margin:0; padding:8mm 0 8mm; box-shadow:none; width:auto; min-height:auto; }}
+      .frame {{ min-height:calc(297mm - 41mm); padding:5mm; }}
+      .section {{ break-inside:avoid; page-break-inside:avoid; }}
+      .items-section {{ overflow:visible; break-inside:auto; page-break-inside:auto; border-radius:0; }}
+      .items-section table {{ break-inside:auto; page-break-inside:auto; }}
+      thead {{ display:table-header-group; }}
+      tfoot {{ display:table-footer-group; }}
+      tr {{ break-inside:avoid; page-break-inside:avoid; }}
+      .signature-section {{ break-inside:avoid; page-break-inside:avoid; }}
+    }}
   </style>
 </head>
 <body>
+<div class="screen-toolbar">
+  <button type="button" class="primary" onclick="window.print()">چاپ</button>
+  <button type="button" onclick="window.print()" title="برای ذخیره PDF، در پنجره چاپ گزینه Save as PDF را انتخاب کنید.">دانلود PDF</button>
+</div>
+<div class="print-running-header">
+  <span>{html_escape(title)}</span>
+  <strong>{html_escape(request_no)}</strong>
+  <span>پروژه: {html_escape(project_code)} | تاریخ: {html_escape(request_date_text)} | وضعیت: {html_escape(status_text)}</span>
+</div>
+<div class="print-running-footer">
+  <span>{html_escape(request_kind_text)} - {html_escape(request_no)}</span>
+  <span>صفحه <span class="print-page-number"></span></span>
+</div>
 <main class="page"><div class="frame">
   <header class="header">
     <div class="logo">لوگوی پروژه</div>
-    <div class="title"><h1>{html_escape(title)}</h1><div class="sub">Contractor Material Request for Supervisor Approval</div></div>
+    <div class="title"><h1>{html_escape(title)}</h1><div class="sub">Contractor Material Request</div></div>
     <div class="meta">
-      <div class="meta-row"><span class="label">شماره فرم</span><span class="value">{html_escape(str(payload.get('request_no') or ''))}</span></div>
-      <div class="meta-row"><span class="label">تاریخ</span><span class="value">{html_escape(_format_jalali_date(payload.get('request_date')))}</span></div>
-      <div class="meta-row"><span class="label">وضعیت</span><span class="value">{html_escape(str(payload.get('status_label') or ''))}</span></div>
+      <div class="meta-row"><span class="label">شماره فرم</span><span class="value">{html_escape(request_no)}</span></div>
+      <div class="meta-row"><span class="label">تاریخ</span><span class="value">{html_escape(request_date_text)}</span></div>
+      <div class="meta-row"><span class="label">وضعیت</span><span class="value">{html_escape(status_text)}</span></div>
     </div>
   </header>
   <section class="section"><div class="section-title">اطلاعات اصلی درخواست</div><div class="grid">
@@ -1222,19 +1695,25 @@ def _render_print_html(row: MaterialRequest) -> str:
     <div class="field"><span class="label">نتیجه بررسی</span><div>{html_escape(str(payload.get('review_result_label') or ''))}</div></div>
     <div class="field"><span class="label">اولویت</span><div>{html_escape(PRIORITY_LABELS.get(_upper(payload.get('priority')), str(payload.get('priority') or '')))}</div></div>
   </div></section>
-  <section class="section"><div class="section-title">فهرست مصالح درخواستی</div>
-    <table><thead><tr><th>ردیف</th><th>کد مصالح</th><th>رشته</th><th>گروه اصلی</th><th>نام مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار درخواستی</th><th>مقدار تایید شده</th><th>تاریخ نیاز</th><th>بلوک / طبقه مصرف</th><th>نظر ناظر</th></tr></thead><tbody>{item_rows}</tbody></table>
+  <section class="section items-section"><div class="section-title">فهرست مصالح درخواستی</div>
+    <table class="items-table">
+      <colgroup>
+        <col class="col-row"><col class="col-code"><col class="col-name"><col class="col-spec"><col class="col-unit"><col class="col-requested">
+        <col class="col-approved"><col class="col-received"><col class="col-delta"><col class="col-date"><col class="col-location"><col class="col-review">
+      </colgroup>
+      <thead><tr><th>ردیف</th><th>کد مصالح</th><th>نام مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار درخواستی</th><th>مقدار تایید شده</th><th>مقدار دریافتی</th><th>اختلاف</th><th>تاریخ نیاز</th><th>بلوک / طبقه مصرف</th><th>نظر ردیف</th></tr></thead><tbody>{item_rows}</tbody></table>
   </section>
   <section class="section"><div class="section-title">مدارک و کنترل های پیوست</div><div class="checks">{check_html}</div></section>
   <section class="section"><div class="section-title">نتیجه بررسی و توضیحات</div><div class="decision">
-    <div class="card"><b>نظر ناظر</b><br>{html_escape(str(payload.get('review_result_label') or ''))}</div>
-    <div class="card"><b>توضیحات ناظر</b><br>{html_escape(str(payload.get('reviewer_note') or ''))}</div>
+    <div class="card"><b>نتیجه کلی بررسی</b><br>{html_escape(str(payload.get('review_result_label') or ''))}</div>
+    <div class="card"><b>توضیحات کلی ناظر</b><br>{html_escape(str(payload.get('reviewer_note') or ''))}</div>
     <div class="card"><b>توضیحات پیمانکار</b><br>{html_escape(str(payload.get('contractor_note') or ''))}</div>
   </div></section>
-  <section class="section"><div class="section-title">گردش امضا و تایید</div><div class="signatures">
-    <div class="sig"><div class="sig-title">درخواست و تایید پیمانکار</div><div class="sig-line"></div><div class="sig-line"></div></div>
-    <div class="sig"><div class="sig-title">کنترل فنی / QC</div><div class="sig-line"></div><div class="sig-line"></div></div>
-    <div class="sig"><div class="sig-title">تایید ناظر</div><div class="sig-line"></div><div class="sig-line"></div></div>
+  <div class="inventory-note"><b>یادآوری کنترل موجودی:</b> قبل از اقدام برای خرید اقلام فوق، موجودی انبار و اقلام قابل تخصیص پروژه باید بررسی شود و فقط در صورت نبود موجودی قابل تخصیص، فرآیند تامین/خرید ادامه یابد.</div>
+  <section class="section signature-section"><div class="section-title">گردش امضا و تایید</div><div class="signatures">
+    <div class="sig"><div class="sig-title">پیمانکار</div><div class="sig-date">تاریخ:</div><div class="sig-line">مهر / امضا</div></div>
+    <div class="sig"><div class="sig-title">مشاور</div><div class="sig-date">تاریخ:</div><div class="sig-line">مهر / امضا</div></div>
+    <div class="sig"><div class="sig-title">کارفرما</div><div class="sig-date">تاریخ:</div><div class="sig-line">مهر / امضا</div></div>
   </div></section>
 </div></main>
 </body></html>"""
@@ -1290,6 +1769,26 @@ def catalog(
         .all()
     )
 
+    location_query = apply_scope_query_filters(
+        db.query(SiteLogLocationCatalog),
+        db,
+        user,
+        project_column=SiteLogLocationCatalog.project_code,
+    )
+    location_query = location_query.filter(SiteLogLocationCatalog.is_active.is_(True))
+    if project_code:
+        location_query = location_query.filter(SiteLogLocationCatalog.project_code == _upper(project_code))
+    locations = (
+        location_query
+        .order_by(
+            SiteLogLocationCatalog.project_code.asc(),
+            SiteLogLocationCatalog.sort_order.asc(),
+            SiteLogLocationCatalog.code.asc(),
+        )
+        .limit(2000)
+        .all()
+    )
+
     floors = _material_request_floor_options(db, user, project_code=project_code)
 
     material_columns = _table_columns(db, "site_log_material_catalog")
@@ -1332,7 +1831,10 @@ def catalog(
         "ok": True,
         "module_key": module,
         "request_kinds": [{"code": key, "label": REQUEST_KIND_LABELS[key]} for key in sorted(REQUEST_KINDS)],
-        "statuses": [{"code": key, "label": STATUS_LABELS[key]} for key in ["DRAFT", "SUBMITTED", "RETURNED", "RESPONDED"]],
+        "statuses": [
+            {"code": key, "label": STATUS_LABELS[key]}
+            for key in ["DRAFT", "SUBMITTED", "RETURNED", "RESPONDED", "RECEIPT_SUBMITTED", "RECEIPT_RETURNED", "RECEIPT_CONFIRMED"]
+        ],
         "review_results": [
             {
                 "code": row.code,
@@ -1360,16 +1862,17 @@ def catalog(
             {
                 "project_code": row.project_code,
                 "code": row.code,
-                "label": " - ".join(
-                    part
-                    for part in [
-                        _norm(row.code),
-                        _norm(row.name_p) or _norm(row.name_e),
-                    ]
-                    if part
-                ) or _norm(row.code),
+                "label": " - ".join(part for part in [_norm(row.code), _norm(row.name_p) or _norm(row.name_e)] if part) or row.code,
             }
             for row in blocks
+        ],
+        "locations": [
+            {
+                "project_code": row.project_code,
+                "code": row.code,
+                "label": row.label,
+            }
+            for row in locations
         ],
         "floors": floors,
         "material_catalog": [
@@ -1405,6 +1908,7 @@ def list_requests(
     status_code: Optional[str] = Query(default=None),
     request_kind: Optional[str] = Query(default=None),
     project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
     organization_contract_id: Optional[int] = Query(default=None, ge=1),
     recipient_org_id: Optional[int] = Query(default=None, ge=1),
     q: Optional[str] = Query(default=None),
@@ -1417,7 +1921,16 @@ def list_requests(
 ):
     module = _norm(module_key).lower() or "contractor"
     query = db.query(MaterialRequest)
-    query = apply_scope_query_filters(query, db, user, project_column=MaterialRequest.project_code, discipline_column=MaterialRequest.discipline_code)
+    query = apply_scope_query_filters(query, db, user, project_column=MaterialRequest.project_code)
+    if not resolve_effective_access(user).full_access:
+        filters = get_user_scope_filters(db, user)
+        if filters["disciplines_restricted"]:
+            query = query.filter(
+                or_(
+                    MaterialRequest.discipline_code.is_(None),
+                    MaterialRequest.discipline_code.in_(filters["disciplines"]),
+                )
+            )
     if not _is_admin(user):
         category = _category(user)
         user_org_id = int(getattr(user, "organization_id", 0) or 0)
@@ -1437,6 +1950,8 @@ def list_requests(
         query = query.filter(MaterialRequest.request_kind == _normalize_request_kind(request_kind))
     if project_code:
         query = query.filter(MaterialRequest.project_code == _upper(project_code))
+    if organization_id:
+        query = query.filter(MaterialRequest.organization_id == int(organization_id))
     if organization_contract_id:
         query = query.filter(MaterialRequest.organization_contract_id == int(organization_contract_id))
     if recipient_org_id:
@@ -1460,6 +1975,7 @@ def list_requests(
                         MaterialRequestItem.material_code.ilike(pattern),
                         MaterialRequestItem.standard_description.ilike(pattern),
                         MaterialRequestItem.technical_specs.ilike(pattern),
+                        MaterialRequestItem.usage_block.ilike(pattern),
                         MaterialRequestItem.usage_location.ilike(pattern),
                         MaterialRequestItem.work_package.ilike(pattern),
                     )
@@ -1481,6 +1997,598 @@ def list_requests(
         .all()
     )
     return {"ok": True, "data": [_serialize(row) for row in rows], "total": int(total)}
+
+
+@router.get("/list-items")
+def list_request_items(
+    module_key: str = Query(default="contractor"),
+    status_code: Optional[str] = Query(default=None),
+    request_kind: Optional[str] = Query(default=None),
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    organization_contract_id: Optional[int] = Query(default=None, ge=1),
+    recipient_org_id: Optional[int] = Query(default=None, ge=1),
+    q: Optional[str] = Query(default=None),
+    date_from: Optional[datetime] = Query(default=None),
+    date_to: Optional[datetime] = Query(default=None),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:read")),
+):
+    module = _norm(module_key).lower() or "contractor"
+    query = db.query(MaterialRequestItem).join(MaterialRequest, MaterialRequest.id == MaterialRequestItem.request_id)
+    query = apply_scope_query_filters(query, db, user, project_column=MaterialRequest.project_code)
+    if not resolve_effective_access(user).full_access:
+        filters = get_user_scope_filters(db, user)
+        if filters["disciplines_restricted"]:
+            query = query.filter(
+                or_(
+                    MaterialRequest.discipline_code.is_(None),
+                    MaterialRequest.discipline_code.in_(filters["disciplines"]),
+                )
+            )
+    if not _is_admin(user):
+        category = _category(user)
+        user_org_id = int(getattr(user, "organization_id", 0) or 0)
+        if module == "contractor":
+            if category != OrganizationType.CONTRACTOR.value:
+                raise HTTPException(status_code=403, detail="Contractor module access denied.")
+            query = query.filter(MaterialRequest.organization_id == user_org_id)
+        elif module == "consultant":
+            if category != OrganizationType.CONSULTANT.value:
+                raise HTTPException(status_code=403, detail="Consultant module access denied.")
+            query = query.filter(MaterialRequest.approver_org_id == user_org_id)
+        else:
+            raise HTTPException(status_code=400, detail="Invalid module_key.")
+    if status_code:
+        query = query.filter(MaterialRequest.status_code == _upper(status_code))
+    if request_kind:
+        query = query.filter(MaterialRequest.request_kind == _normalize_request_kind(request_kind))
+    if project_code:
+        query = query.filter(MaterialRequest.project_code == _upper(project_code))
+    if organization_id:
+        query = query.filter(MaterialRequest.organization_id == int(organization_id))
+    if organization_contract_id:
+        query = query.filter(MaterialRequest.organization_contract_id == int(organization_contract_id))
+    if recipient_org_id:
+        query = query.filter(MaterialRequest.recipient_org_id == int(recipient_org_id))
+    if date_from:
+        query = query.filter(MaterialRequest.request_date >= date_from)
+    if date_to:
+        query = query.filter(MaterialRequest.request_date <= date_to)
+    search = _norm(q)
+    if search:
+        pattern = f"%{search}%"
+        query = query.filter(
+            or_(
+                MaterialRequest.request_no.ilike(pattern),
+                MaterialRequest.contractor_note.ilike(pattern),
+                MaterialRequest.reviewer_note.ilike(pattern),
+                MaterialRequest.warehouse_name.ilike(pattern),
+                MaterialRequest.site_block.ilike(pattern),
+                MaterialRequestItem.material_code.ilike(pattern),
+                MaterialRequestItem.category.ilike(pattern),
+                MaterialRequestItem.main_group.ilike(pattern),
+                MaterialRequestItem.subgroup.ilike(pattern),
+                MaterialRequestItem.standard_description.ilike(pattern),
+                MaterialRequestItem.technical_specs.ilike(pattern),
+                MaterialRequestItem.unit.ilike(pattern),
+                MaterialRequestItem.usage_block.ilike(pattern),
+                MaterialRequestItem.usage_location.ilike(pattern),
+                MaterialRequestItem.work_package.ilike(pattern),
+            )
+        )
+    total = query.with_entities(func.count(MaterialRequestItem.id)).scalar() or 0
+    rows = (
+        query.options(
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.organization),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.approver_org),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.recipient_org),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.receipt_submitted_by),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.receipt_confirmed_by),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.attachments),
+        )
+        .order_by(
+            func.upper(func.coalesce(MaterialRequestItem.material_code, "")).asc(),
+            func.upper(func.coalesce(MaterialRequestItem.standard_description, "")).asc(),
+            MaterialRequest.request_date.desc(),
+            MaterialRequest.request_no.desc(),
+            MaterialRequestItem.sort_order.asc(),
+            MaterialRequestItem.id.asc(),
+        )
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return {"ok": True, "data": [_serialize_item_report(row) for row in rows], "total": int(total)}
+
+
+@router.get("/reports/items.csv")
+def report_request_items_csv(
+    module_key: str = Query(default="contractor"),
+    status_code: Optional[str] = Query(default=None),
+    request_kind: Optional[str] = Query(default=None),
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    organization_contract_id: Optional[int] = Query(default=None, ge=1),
+    recipient_org_id: Optional[int] = Query(default=None, ge=1),
+    q: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    date_from: Optional[datetime] = Query(default=None),
+    date_to: Optional[datetime] = Query(default=None),
+    limit: int = Query(default=5000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    principal: User | PowerBiReportAccess = Depends(_material_requests_csv_report_reader),
+):
+    module = _norm(module_key).lower() or "contractor"
+    query = db.query(MaterialRequestItem).join(MaterialRequest, MaterialRequest.id == MaterialRequestItem.request_id)
+
+    if isinstance(principal, PowerBiReportAccess):
+        requested_project = _upper(project_code)
+        allowed_projects = [str(item or "").strip().upper() for item in principal.allowed_project_codes or []]
+        if allowed_projects:
+            if requested_project and requested_project not in allowed_projects:
+                query = query.filter(MaterialRequest.project_code == "__POWERBI_DENIED_PROJECT__")
+            else:
+                query = query.filter(MaterialRequest.project_code.in_(allowed_projects))
+        elif requested_project:
+            query = query.filter(MaterialRequest.project_code == requested_project)
+    else:
+        user = principal
+        query = apply_scope_query_filters(query, db, user, project_column=MaterialRequest.project_code)
+        if not resolve_effective_access(user).full_access:
+            filters = get_user_scope_filters(db, user)
+            if filters["disciplines_restricted"]:
+                query = query.filter(
+                    or_(
+                        MaterialRequest.discipline_code.is_(None),
+                        MaterialRequest.discipline_code.in_(filters["disciplines"]),
+                    )
+                )
+        if not _is_admin(user):
+            category = _category(user)
+            user_org_id = int(getattr(user, "organization_id", 0) or 0)
+            if module == "contractor":
+                if category != OrganizationType.CONTRACTOR.value:
+                    raise HTTPException(status_code=403, detail="Contractor module access denied.")
+                query = query.filter(MaterialRequest.organization_id == user_org_id)
+            elif module == "consultant":
+                if category != OrganizationType.CONSULTANT.value:
+                    raise HTTPException(status_code=403, detail="Consultant module access denied.")
+                query = query.filter(MaterialRequest.approver_org_id == user_org_id)
+            else:
+                raise HTTPException(status_code=400, detail="Invalid module_key.")
+
+    if status_code:
+        query = query.filter(MaterialRequest.status_code == _upper(status_code))
+    if request_kind:
+        query = query.filter(MaterialRequest.request_kind == _normalize_request_kind(request_kind))
+    if project_code and not isinstance(principal, PowerBiReportAccess):
+        query = query.filter(MaterialRequest.project_code == _upper(project_code))
+    if organization_id:
+        query = query.filter(MaterialRequest.organization_id == int(organization_id))
+    if organization_contract_id:
+        query = query.filter(MaterialRequest.organization_contract_id == int(organization_contract_id))
+    if recipient_org_id:
+        query = query.filter(MaterialRequest.recipient_org_id == int(recipient_org_id))
+    if date_from:
+        query = query.filter(MaterialRequest.request_date >= date_from)
+    if date_to:
+        query = query.filter(MaterialRequest.request_date <= date_to)
+
+    search_value = _norm(search or q)
+    if search_value:
+        pattern = f"%{search_value}%"
+        query = query.filter(
+            or_(
+                MaterialRequest.request_no.ilike(pattern),
+                MaterialRequest.contractor_note.ilike(pattern),
+                MaterialRequest.reviewer_note.ilike(pattern),
+                MaterialRequest.warehouse_name.ilike(pattern),
+                MaterialRequest.site_block.ilike(pattern),
+                MaterialRequestItem.material_code.ilike(pattern),
+                MaterialRequestItem.category.ilike(pattern),
+                MaterialRequestItem.main_group.ilike(pattern),
+                MaterialRequestItem.subgroup.ilike(pattern),
+                MaterialRequestItem.standard_description.ilike(pattern),
+                MaterialRequestItem.technical_specs.ilike(pattern),
+                MaterialRequestItem.unit.ilike(pattern),
+                MaterialRequestItem.usage_block.ilike(pattern),
+                MaterialRequestItem.usage_location.ilike(pattern),
+                MaterialRequestItem.work_package.ilike(pattern),
+            )
+        )
+
+    rows = (
+        query.options(
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.organization),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.approver_org),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.recipient_org),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.receipt_submitted_by),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.receipt_confirmed_by),
+            joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.attachments),
+        )
+        .order_by(
+            func.upper(func.coalesce(MaterialRequestItem.material_code, "")).asc(),
+            func.upper(func.coalesce(MaterialRequestItem.standard_description, "")).asc(),
+            MaterialRequest.request_date.desc(),
+            MaterialRequest.request_no.desc(),
+            MaterialRequestItem.sort_order.asc(),
+            MaterialRequestItem.id.asc(),
+        )
+        .limit(limit)
+        .all()
+    )
+    filename = f"material_requests_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+    return dict_rows_csv_response([_serialize_item_report(row) for row in rows], filename=filename)
+
+
+BALANCE_REQUEST_STATUSES = {"SUBMITTED", "RESPONDED", "RECEIPT_SUBMITTED", "RECEIPT_RETURNED", "RECEIPT_CONFIRMED"}
+
+
+def _balance_number(value: Any) -> float:
+    try:
+        number = float(value or 0)
+    except Exception:
+        return 0.0
+    return round(number, 6)
+
+
+def _balance_group_key(
+    *,
+    project_code: Any,
+    material_code: Any,
+    title: Any,
+    unit: Any,
+    block: Any,
+    floor: Any,
+) -> tuple[str, str, str, str, str]:
+    material_key = _upper(material_code) or _norm(title).casefold()
+    return (
+        _upper(project_code),
+        material_key,
+        _norm(unit).casefold(),
+        _norm(block).casefold(),
+        _norm(floor).casefold(),
+    )
+
+
+def _material_balance_request_query(
+    db: Session,
+    user: User,
+    *,
+    module_key: str,
+    status_code: str | None,
+    project_code: str | None,
+    organization_id: int | None,
+    q: str | None,
+    date_from: datetime | None,
+    date_to: datetime | None,
+):
+    module = _norm(module_key).lower() or "contractor"
+    query = db.query(MaterialRequestItem).join(MaterialRequest, MaterialRequest.id == MaterialRequestItem.request_id)
+    query = apply_scope_query_filters(query, db, user, project_column=MaterialRequest.project_code)
+    if not resolve_effective_access(user).full_access:
+        filters = get_user_scope_filters(db, user)
+        if filters["disciplines_restricted"]:
+            query = query.filter(
+                or_(
+                    MaterialRequest.discipline_code.is_(None),
+                    MaterialRequest.discipline_code.in_(filters["disciplines"]),
+                )
+            )
+    if not _is_admin(user):
+        category = _category(user)
+        user_org_id = int(getattr(user, "organization_id", 0) or 0)
+        if module == "contractor":
+            if category != OrganizationType.CONTRACTOR.value:
+                raise HTTPException(status_code=403, detail="Contractor module access denied.")
+            query = query.filter(MaterialRequest.organization_id == user_org_id)
+        elif module == "consultant":
+            if category != OrganizationType.CONSULTANT.value:
+                raise HTTPException(status_code=403, detail="Consultant module access denied.")
+            query = query.filter(MaterialRequest.approver_org_id == user_org_id)
+        else:
+            raise HTTPException(status_code=400, detail="Invalid module_key.")
+    query = query.filter(MaterialRequest.request_kind == "ISSUE_TO_CONTRACTOR")
+    if status_code:
+        query = query.filter(MaterialRequest.status_code == _upper(status_code))
+    else:
+        query = query.filter(MaterialRequest.status_code.in_(sorted(BALANCE_REQUEST_STATUSES)))
+    if project_code:
+        query = query.filter(MaterialRequest.project_code == _upper(project_code))
+    if organization_id:
+        query = query.filter(MaterialRequest.organization_id == int(organization_id))
+    if date_from:
+        query = query.filter(MaterialRequest.request_date >= date_from)
+    if date_to:
+        query = query.filter(MaterialRequest.request_date <= date_to)
+    search = _norm(q)
+    if search:
+        pattern = f"%{search}%"
+        query = query.filter(
+            or_(
+                MaterialRequest.request_no.ilike(pattern),
+                MaterialRequest.contractor_note.ilike(pattern),
+                MaterialRequest.reviewer_note.ilike(pattern),
+                MaterialRequestItem.material_code.ilike(pattern),
+                MaterialRequestItem.category.ilike(pattern),
+                MaterialRequestItem.main_group.ilike(pattern),
+                MaterialRequestItem.standard_description.ilike(pattern),
+                MaterialRequestItem.technical_specs.ilike(pattern),
+                MaterialRequestItem.usage_block.ilike(pattern),
+                MaterialRequestItem.usage_location.ilike(pattern),
+                MaterialRequestItem.work_package.ilike(pattern),
+            )
+        )
+    return query.options(
+        joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.organization),
+        joinedload(MaterialRequestItem.request).joinedload(MaterialRequest.approver_org),
+    )
+
+
+def _material_balance_consumption_query(
+    db: Session,
+    user: User,
+    *,
+    project_code: str | None,
+    organization_id: int | None,
+    q: str | None,
+    date_from: datetime | None,
+    date_to: datetime | None,
+):
+    query = db.query(SiteLogMaterialRow, SiteLog).join(SiteLog, SiteLog.id == SiteLogMaterialRow.site_log_id)
+    query = apply_scope_query_filters(query, db, user, project_column=SiteLog.project_code, discipline_column=None)
+    if not _is_admin(user) and _category(user) == OrganizationType.CONTRACTOR.value:
+        user_org_id = int(getattr(user, "organization_id", 0) or 0)
+        query = query.filter(SiteLog.organization_id == user_org_id)
+    if project_code:
+        query = query.filter(SiteLog.project_code == _upper(project_code))
+    if organization_id:
+        query = query.filter(SiteLog.organization_id == int(organization_id))
+    if date_from:
+        query = query.filter(SiteLog.log_date >= date_from)
+    if date_to:
+        query = query.filter(SiteLog.log_date <= date_to)
+    search = _norm(q)
+    if search:
+        pattern = f"%{search}%"
+        query = query.filter(
+            or_(
+                SiteLog.log_no.ilike(pattern),
+                SiteLog.project_code.ilike(pattern),
+                SiteLog.contract_number.ilike(pattern),
+                SiteLog.contract_subject.ilike(pattern),
+                SiteLogMaterialRow.material_code.ilike(pattern),
+                SiteLogMaterialRow.title.ilike(pattern),
+                SiteLogMaterialRow.consumption_block.ilike(pattern),
+                SiteLogMaterialRow.consumption_location.ilike(pattern),
+                SiteLogMaterialRow.consumption_floor.ilike(pattern),
+                SiteLogMaterialRow.unit.ilike(pattern),
+                SiteLogMaterialRow.note.ilike(pattern),
+            )
+        )
+    return query
+
+
+def _material_balance_report_rows(
+    db: Session,
+    user: User,
+    *,
+    module_key: str,
+    status_code: str | None,
+    project_code: str | None,
+    organization_id: int | None,
+    q: str | None,
+    date_from: datetime | None,
+    date_to: datetime | None,
+    skip: int,
+    limit: int,
+) -> tuple[list[dict[str, Any]], int]:
+    groups: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+
+    for item in _material_balance_request_query(
+        db,
+        user,
+        module_key=module_key,
+        status_code=status_code,
+        project_code=project_code,
+        organization_id=organization_id,
+        q=q,
+        date_from=date_from,
+        date_to=date_to,
+    ).all():
+        request = item.request
+        key = _balance_group_key(
+            project_code=request.project_code if request else None,
+            material_code=item.material_code,
+            title=_material_item_title(item),
+            unit=item.unit,
+            block=item.usage_block,
+            floor=item.work_package,
+        )
+        group = groups.setdefault(
+            key,
+            {
+                "project_code": request.project_code if request else None,
+                "material_code": _upper(item.material_code) or item.material_code,
+                "material_title": _material_item_title(item),
+                "category": item.category,
+                "main_group": item.main_group,
+                "technical_specs": item.technical_specs,
+                "unit": item.unit,
+                "usage_block": item.usage_block,
+                "work_package": item.work_package,
+                "requested_quantity_total": 0.0,
+                "approved_quantity_total": 0.0,
+                "consumed_quantity_total": 0.0,
+                "incoming_quantity_total": 0.0,
+                "request_item_count": 0,
+                "site_log_row_count": 0,
+                "request_numbers": [],
+                "site_log_numbers": [],
+                "organization_names": [],
+                "approver_org_names": [],
+            },
+        )
+        requested = _balance_number(item.requested_quantity)
+        approved = _balance_number(item.approved_quantity)
+        group["requested_quantity_total"] += requested
+        group["approved_quantity_total"] += approved
+        group["request_item_count"] += 1
+        if request and request.request_no and request.request_no not in group["request_numbers"]:
+            group["request_numbers"].append(request.request_no)
+        org_name = request.organization.name if request and request.organization else None
+        if org_name and org_name not in group["organization_names"]:
+            group["organization_names"].append(org_name)
+        approver_name = request.approver_org.name if request and request.approver_org else None
+        if approver_name and approver_name not in group["approver_org_names"]:
+            group["approver_org_names"].append(approver_name)
+
+    for material_row, log in _material_balance_consumption_query(
+        db,
+        user,
+        project_code=project_code,
+        organization_id=organization_id,
+        q=q,
+        date_from=date_from,
+        date_to=date_to,
+    ).all():
+        key = _balance_group_key(
+            project_code=log.project_code if log else None,
+            material_code=material_row.material_code,
+            title=material_row.title,
+            unit=material_row.unit,
+            block=material_row.consumption_block,
+            floor=material_row.consumption_floor,
+        )
+        group = groups.setdefault(
+            key,
+            {
+                "project_code": log.project_code if log else None,
+                "material_code": _upper(material_row.material_code) or material_row.material_code,
+                "material_title": _norm(material_row.title) or _norm(material_row.material_code) or "مصالح",
+                "category": None,
+                "main_group": None,
+                "technical_specs": material_row.title,
+                "unit": material_row.unit,
+                "usage_block": material_row.consumption_block,
+                "work_package": material_row.consumption_floor,
+                "requested_quantity_total": 0.0,
+                "approved_quantity_total": 0.0,
+                "consumed_quantity_total": 0.0,
+                "incoming_quantity_total": 0.0,
+                "request_item_count": 0,
+                "site_log_row_count": 0,
+                "request_numbers": [],
+                "site_log_numbers": [],
+                "organization_names": [],
+                "approver_org_names": [],
+            },
+        )
+        if not group.get("material_title") or group.get("material_title") == group.get("material_code"):
+            group["material_title"] = _norm(material_row.title) or group.get("material_title")
+        group["consumed_quantity_total"] += _balance_number(material_row.consumed_quantity)
+        group["incoming_quantity_total"] += _balance_number(material_row.incoming_quantity)
+        group["site_log_row_count"] += 1
+        if log and log.log_no and log.log_no not in group["site_log_numbers"]:
+            group["site_log_numbers"].append(log.log_no)
+
+    rows: list[dict[str, Any]] = []
+    for group in groups.values():
+        requested = _balance_number(group.get("requested_quantity_total"))
+        approved = _balance_number(group.get("approved_quantity_total"))
+        consumed = _balance_number(group.get("consumed_quantity_total"))
+        requested_delta = _balance_number(requested - consumed)
+        approved_delta = _balance_number(approved - consumed)
+        rows.append(
+            {
+                **group,
+                "requested_quantity_total": requested,
+                "approved_quantity_total": approved,
+                "consumed_quantity_total": consumed,
+                "incoming_quantity_total": _balance_number(group.get("incoming_quantity_total")),
+                "requested_consumed_delta": requested_delta,
+                "approved_consumed_delta": approved_delta,
+                "variance_type": "OVER_CONSUMED" if requested_delta < -1e-9 else ("HAS_REMAINING" if requested_delta > 1e-9 else "BALANCED"),
+                "request_numbers": "، ".join(group.get("request_numbers") or []),
+                "site_log_numbers": "، ".join(group.get("site_log_numbers") or []),
+                "organization_names": "، ".join(group.get("organization_names") or []),
+                "approver_org_names": "، ".join(group.get("approver_org_names") or []),
+            }
+        )
+    rows.sort(
+        key=lambda row: (
+            _upper(row.get("project_code")),
+            _upper(row.get("material_code")),
+            _norm(row.get("usage_block")),
+            _norm(row.get("work_package")),
+        )
+    )
+    total = len(rows)
+    return rows[max(0, skip) : max(0, skip) + max(1, limit)], total
+
+
+@router.get("/reports/balance")
+def report_material_balance(
+    module_key: str = Query(default="contractor"),
+    status_code: Optional[str] = Query(default=None),
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    q: Optional[str] = Query(default=None),
+    date_from: Optional[datetime] = Query(default=None),
+    date_to: Optional[datetime] = Query(default=None),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:read")),
+):
+    rows, total = _material_balance_report_rows(
+        db,
+        user,
+        module_key=module_key,
+        status_code=status_code,
+        project_code=project_code,
+        organization_id=organization_id,
+        q=q,
+        date_from=date_from,
+        date_to=date_to,
+        skip=skip,
+        limit=limit,
+    )
+    return {"ok": True, "data": rows, "total": int(total)}
+
+
+@router.get("/reports/balance.csv")
+def report_material_balance_csv(
+    module_key: str = Query(default="contractor"),
+    status_code: Optional[str] = Query(default=None),
+    project_code: Optional[str] = Query(default=None),
+    organization_id: Optional[int] = Query(default=None, ge=1),
+    q: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    date_from: Optional[datetime] = Query(default=None),
+    date_to: Optional[datetime] = Query(default=None),
+    limit: int = Query(default=5000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:read")),
+):
+    rows, _ = _material_balance_report_rows(
+        db,
+        user,
+        module_key=module_key,
+        status_code=status_code,
+        project_code=project_code,
+        organization_id=organization_id,
+        q=search or q,
+        date_from=date_from,
+        date_to=date_to,
+        skip=0,
+        limit=limit,
+    )
+    filename = f"material_balance_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+    return dict_rows_csv_response(rows, filename=filename)
 
 
 @router.post("/create")
@@ -1512,7 +2620,7 @@ def create_request(
     db.flush()
     _record_status(db, request_id=row.id, from_status=None, to_status="DRAFT", user_id=getattr(user, "id", None), note="created")
     db.commit()
-    return {"ok": True, "data": _serialize(_load_request_or_404(db, row.id), include_rows=True)}
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, row.id), include_rows=True, db=db)}
 
 
 @router.get("/{request_id:int}")
@@ -1523,7 +2631,7 @@ def get_request(
 ):
     row = _load_request_or_404(db, request_id)
     _enforce_request_scope(db, user, row)
-    return {"ok": True, "data": _serialize(row, include_rows=True)}
+    return {"ok": True, "data": _serialize(row, include_rows=True, db=db)}
 
 
 @router.put("/{request_id:int}")
@@ -1539,7 +2647,7 @@ def update_request(
     _enforce_editable(row, user)
     _apply_common_fields(db, row, payload, user)
     db.commit()
-    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True)}
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
 
 
 @router.post("/{request_id:int}/submit")
@@ -1561,7 +2669,7 @@ def submit_request(
     row.updated_at = datetime.utcnow()
     _record_status(db, request_id=request_id, from_status=prev, to_status="SUBMITTED", user_id=getattr(user, "id", None), note=payload.note)
     db.commit()
-    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True)}
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
 
 
 @router.post("/{request_id:int}/return")
@@ -1588,7 +2696,7 @@ def return_request(
     db.add(MaterialRequestComment(request_id=request_id, comment_text=note, comment_type="return", created_by_id=user_id, created_at=datetime.utcnow()))
     _record_status(db, request_id=request_id, from_status=prev, to_status="RETURNED", user_id=user_id, note=note)
     db.commit()
-    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True)}
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
 
 
 @router.post("/{request_id:int}/respond")
@@ -1611,7 +2719,106 @@ def respond_request(
     row.updated_at = datetime.utcnow()
     _record_status(db, request_id=request_id, from_status=prev, to_status="RESPONDED", user_id=getattr(user, "id", None), note=payload.note or payload.reviewer_note)
     db.commit()
-    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True)}
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
+
+
+@router.post("/{request_id:int}/receipt/save")
+def save_receipt(
+    request_id: int,
+    payload: MaterialRequestReceiptIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:update")),
+):
+    _require_contractor_flow(user)
+    row = _load_request_or_404(db, request_id)
+    _enforce_request_scope(db, user, row)
+    _ensure_receipt_editable(row)
+    _apply_receipt(row, payload, require_complete=False)
+    row.updated_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
+
+
+@router.post("/{request_id:int}/receipt/submit")
+def submit_receipt(
+    request_id: int,
+    payload: MaterialRequestReceiptIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:submit")),
+):
+    _require_contractor_flow(user)
+    row = _load_request_or_404(db, request_id)
+    _enforce_request_scope(db, user, row)
+    _ensure_receipt_editable(row)
+    _apply_receipt(row, payload, require_complete=True)
+    prev = row.status_code
+    row.status_code = "RECEIPT_SUBMITTED"
+    row.receipt_submitted_by_id = getattr(user, "id", None)
+    row.receipt_submitted_at = datetime.utcnow()
+    row.receipt_confirmed_by_id = None
+    row.receipt_confirmed_at = None
+    row.updated_at = datetime.utcnow()
+    _record_status(
+        db,
+        request_id=request_id,
+        from_status=prev,
+        to_status="RECEIPT_SUBMITTED",
+        user_id=getattr(user, "id", None),
+        note=payload.receipt_note,
+    )
+    db.commit()
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
+
+
+@router.post("/{request_id:int}/receipt/return")
+def return_receipt(
+    request_id: int,
+    payload: MaterialRequestReceiptDecisionIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:review")),
+):
+    _require_consultant_flow(user)
+    note = _norm(payload.note)
+    if not note:
+        raise HTTPException(status_code=400, detail="Receipt return note is required.")
+    row = _load_request_or_404(db, request_id)
+    _enforce_request_scope(db, user, row)
+    _ensure_receipt_submitted(row)
+    prev = row.status_code
+    row.status_code = "RECEIPT_RETURNED"
+    row.receipt_review_note = note
+    row.receipt_confirmed_by_id = None
+    row.receipt_confirmed_at = None
+    row.updated_at = datetime.utcnow()
+    user_id = getattr(user, "id", None)
+    db.add(MaterialRequestComment(request_id=request_id, comment_text=note, comment_type="receipt_return", created_by_id=user_id, created_at=datetime.utcnow()))
+    _record_status(db, request_id=request_id, from_status=prev, to_status="RECEIPT_RETURNED", user_id=user_id, note=note)
+    db.commit()
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
+
+
+@router.post("/{request_id:int}/receipt/confirm")
+def confirm_receipt(
+    request_id: int,
+    payload: MaterialRequestReceiptDecisionIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:review")),
+):
+    _require_consultant_flow(user)
+    row = _load_request_or_404(db, request_id)
+    _enforce_request_scope(db, user, row)
+    _ensure_receipt_submitted(row)
+    prev = row.status_code
+    note = _norm(payload.note)
+    row.status_code = "RECEIPT_CONFIRMED"
+    if note:
+        row.receipt_review_note = note
+    row.receipt_confirmed_by_id = getattr(user, "id", None)
+    row.receipt_confirmed_at = datetime.utcnow()
+    row.updated_at = datetime.utcnow()
+    _record_status(db, request_id=request_id, from_status=prev, to_status="RECEIPT_CONFIRMED", user_id=getattr(user, "id", None), note=note or None)
+    db.commit()
+    return {"ok": True, "data": _serialize(_load_request_or_404(db, request_id), include_rows=True, db=db)}
 
 
 @router.get("/{request_id:int}/timeline")

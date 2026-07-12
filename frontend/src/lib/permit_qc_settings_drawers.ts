@@ -42,7 +42,7 @@ export function renderTemplateEditorDrawerHtml(): string {
             <h4>محدوده کاربرد این الگو</h4>
             <button type="button" class="btn-archive-icon" data-pqc-template-action="new-template-assignment">انتساب جدید</button>
           </div>
-          <p class="permit-qc-muted-text">اینجا مشخص می‌شود این الگو برای کدام پروژه، دیسیپلین، پیمانکار، قرارداد یا پکیج کاری قابل استفاده است. رسته و موضوع از مشخصات همین Template گرفته می‌شود.</p>
+          <p class="permit-qc-muted-text">اگر برای Template انتساب تعریف شود، فقط در محدوده همان انتساب قابل استفاده است. اگر برای محدوده انتخابی انتساب فعالی تعریف نشده باشد، محدوده استفاده از روی فیلدهای خود Template کنترل می‌شود. فیلد خالی در انتساب یعنی «همه» فقط برای همان فیلد.</p>
           <input id="pqc-template-assignment-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Rule ID">
           <div id="pqc-template-assignment-topic-badge" class="permit-qc-contract-summary is-wide">
             <span>رسته و موضوع Template بعد از انتخاب الگو نمایش داده می‌شود.</span>

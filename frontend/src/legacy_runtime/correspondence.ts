@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { formatShamsiDate } from "../lib/persian_datetime";
+import { createRequestSequencer, isAbortError } from "../lib/request_sequencer";
 import { initShamsiDateInputs } from "../lib/shamsi_date_input";
 (function () {
   const APP_RUNTIME = (window.AppRuntime && typeof window.AppRuntime === "object")
@@ -21,6 +22,12 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     ? APP_RUNTIME.correspondenceWorkflow
     : null;
   const S = { inited: false, bound: false, page: 1, size: 20, total: 0, items: [], loading: false, timer: null, suggestionsTimer: null, previewUrl: "", actions: [], atts: [], relations: [], cat: { issuing: [], categories: [], departments: [], projects: [], tags: [] } };
+  const catalogRequests = createRequestSequencer();
+  const dashboardRequests = createRequestSequencer();
+  const listRequests = createRequestSequencer();
+  const suggestionsRequests = createRequestSequencer();
+  const relationSuggestionsRequests = createRequestSequencer();
+  const relationMutationRequests = createRequestSequencer();
   const q = (id) => document.getElementById(id);
   let shamsiDates = null;
   const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -42,6 +49,10 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
   const nowYyMm = (v) => { const d = v ? new Date(`${v}T00:00:00`) : new Date(); return Number.isNaN(d.getTime()) ? "0000" : `${String(d.getFullYear()).slice(-2)}${String(d.getMonth() + 1).padStart(2, "0")}`; };
   const curId = () => Number(q("corrIdInput")?.value || 0);
   const getCorrFetchFn = () => (typeof window.fetchWithAuth === "function" ? window.fetchWithAuth : fetch);
+  const corrFetchWithSignal = (signal) => {
+    const fetcher = getCorrFetchFn();
+    return (url, init = undefined) => fetcher(url, { ...(init || {}), signal });
+  };
   const STORAGE_ENTITY_ATTACHMENT = "correspondence_attachment";
   const CORR_ATTACHMENT_ACCEPT = {
     letter: ".pdf,image/*",
@@ -122,6 +133,25 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
       { getElementById: q }
     );
   }
+  function selectedSelectValues(id) {
+    const el = q(id);
+    if (!(el instanceof HTMLSelectElement)) return [];
+    return Array.from(el.selectedOptions)
+      .map((option) => String(option.value || "").trim())
+      .filter(Boolean);
+  }
+  function setSelectValues(id, values) {
+    const el = q(id);
+    if (!(el instanceof HTMLSelectElement)) return;
+    const selected = new Set(
+      (Array.isArray(values) ? values : [values])
+        .map((value) => String(value || "").trim())
+        .filter(Boolean)
+    );
+    Array.from(el.options).forEach((option) => {
+      option.selected = selected.has(String(option.value || ""));
+    });
+  }
   function refPreview() {
     const bridge = requireBridge(TS_CORRESPONDENCE_STATE, "Correspondence state");
     return bridge.buildReferencePreview({
@@ -148,27 +178,35 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
   }
 
   async function loadCatalog() {
+    const request = catalogRequests.next();
     const bridge = requireBridge(TS_CORRESPONDENCE_DATA, "Correspondence data");
-    const b = await bridge.loadCatalog({ fetch: getCorrFetchFn() });
+    const b = await bridge.loadCatalog({ fetch: corrFetchWithSignal(request.signal) });
+    if (!request.isCurrent()) return;
     if (!b?.ok) throw new Error(b?.detail || "Catalog load failed.");
     S.cat.issuing = b.issuing_entities || []; S.cat.categories = b.categories || []; S.cat.departments = b.departments || []; S.cat.projects = b.projects || []; S.cat.tags = Array.isArray(b.tags) ? b.tags.map((row) => ({ code: String(row?.id || ""), name_e: row?.name || "", name_p: row?.name || "", color: row?.color || "" })) : [];
     fillSelect("corrIssuingFilter", S.cat.issuing, "\u0647\u0645\u0647 \u0645\u0631\u0627\u062c\u0639 \u0635\u062f\u0648\u0631"); fillSelect("corrCategoryFilter", S.cat.categories, "\u0647\u0645\u0647 \u062f\u0633\u062a\u0647\u200c\u0647\u0627");
     fillSelect("corrDepartmentFilter", S.cat.departments, "همه بخش‌ها");
     fillSelect("corrTagFilter", S.cat.tags, "همه تگ‌ها");
     fillSelect("corrIssuingInput", S.cat.issuing, "\u0627\u0646\u062a\u062e\u0627\u0628 \u0645\u0631\u062c\u0639 \u0635\u062f\u0648\u0631", false); fillSelect("corrCategoryInput", S.cat.categories, "\u0627\u0646\u062a\u062e\u0627\u0628 \u062f\u0633\u062a\u0647", false);
-    fillSelect("corrProjectInput", S.cat.projects, "\u0627\u062a\u0648\u0645\u0627\u062a\u06cc\u06a9 \u0627\u0632 \u0645\u0631\u062c\u0639 / \u0628\u062f\u0648\u0646 \u067e\u0631\u0648\u0698\u0647"); fillSelect("corrDepartmentInput", S.cat.departments, "بدون بخش"); fillSelect("corrTagInput", S.cat.tags, "بدون تگ");
+    fillSelect("corrProjectInput", S.cat.projects, "\u0627\u062a\u0648\u0645\u0627\u062a\u06cc\u06a9 \u0627\u0632 \u0645\u0631\u062c\u0639 / \u0628\u062f\u0648\u0646 \u067e\u0631\u0648\u0698\u0647"); fillSelect("corrDepartmentInput", S.cat.departments, "بدون بخش"); fillSelect("corrTagInput", S.cat.tags, "بدون تگ", false);
     const tagWrap = q("corrTagInput")?.closest?.("div");
     const tagLabel = tagWrap?.querySelector?.("label");
     if (tagLabel) tagLabel.textContent = "تگ (اختیاری)";
+    request.finish();
   }
   async function loadDashboard() {
+    const request = dashboardRequests.next();
     try {
       const bridge = requireBridge(TS_CORRESPONDENCE_DATA, "Correspondence data");
-      const b = await bridge.loadDashboard({ fetch: getCorrFetchFn() });
+      const b = await bridge.loadDashboard({ fetch: corrFetchWithSignal(request.signal) });
+      if (!request.isCurrent()) return;
       if (!b?.ok) return;
       q("corrStatTotal").innerText = String(b.stats?.total || 0); q("corrStatOpen").innerText = String(b.stats?.open || 0); q("corrStatOverdue").innerText = String(b.stats?.overdue || 0); q("corrStatOpenActions").innerText = String(b.stats?.open_actions || 0);
-    } catch (_) {
+    } catch (error) {
+      if (isAbortError(error)) return;
       // Keep UI usable even if dashboard counters fail to load.
+    } finally {
+      request.finish();
     }
   }
   function filters() {
@@ -180,12 +218,15 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     if (!(input instanceof HTMLInputElement) || !(list instanceof HTMLDataListElement)) return;
     const value = String(input.value || "").trim();
     if (value.length < 2) {
+      suggestionsRequests.abort();
       list.innerHTML = "";
       return;
     }
+    const request = suggestionsRequests.next();
     try {
       const bridge = requireBridge(TS_CORRESPONDENCE_DATA, "Correspondence data");
-      const body = await bridge.loadSuggestions(value, { fetch: getCorrFetchFn() });
+      const body = await bridge.loadSuggestions(value, { fetch: corrFetchWithSignal(request.signal) });
+      if (!request.isCurrent()) return;
       const items = Array.isArray(body?.items) ? body.items : [];
       list.innerHTML = items
         .map((item) => {
@@ -196,8 +237,66 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
         })
         .join("");
     } catch (error) {
+      if (isAbortError(error)) return;
       console.error("Correspondence suggestions failed", error);
+    } finally {
+      request.finish();
     }
+  }
+  function clearRelationSuggestions() {
+    relationSuggestionsRequests.abort();
+    const list = q("corrRelationTargetCodeSuggestions");
+    if (list instanceof HTMLDataListElement) list.innerHTML = "";
+  }
+  function relationSuggestionLabel(item) {
+    return [
+      item?.title,
+      item?.project_code,
+      item?.status,
+      item?.meta,
+    ]
+      .map((value) => String(value || "").trim())
+      .filter(Boolean)
+      .join(" | ");
+  }
+  async function loadRelationSuggestions() {
+    const input = q("corrRelationTargetCodeInput");
+    const list = q("corrRelationTargetCodeSuggestions");
+    if (!(input instanceof HTMLInputElement) || !(list instanceof HTMLDataListElement)) return;
+    const value = String(input.value || "").trim();
+    if (value.length < 2) {
+      clearRelationSuggestions();
+      return;
+    }
+    const request = relationSuggestionsRequests.next();
+    try {
+      const bridge = requireBridge(TS_CORRESPONDENCE_DATA, "Correspondence data");
+      const body = await bridge.loadRelationSuggestions(
+        String(q("corrRelationTargetTypeInput")?.value || "document"),
+        value,
+        curId(),
+        { fetch: corrFetchWithSignal(request.signal) }
+      );
+      if (!request.isCurrent()) return;
+      const items = Array.isArray(body?.items) ? body.items : [];
+      list.innerHTML = items
+        .map((item) => {
+          const code = esc(item?.code || "");
+          if (!code) return "";
+          const label = esc(relationSuggestionLabel(item));
+          return `<option value="${code}" label="${label}"></option>`;
+        })
+        .join("");
+    } catch (error) {
+      if (isAbortError(error)) return;
+      console.error("Correspondence relation suggestions failed", error);
+    } finally {
+      request.finish();
+    }
+  }
+  function corrDebouncedRelationSuggestions() {
+    clearTimeout(S.relationSuggestionsTimer);
+    S.relationSuggestionsTimer = setTimeout(() => loadRelationSuggestions(), 150);
   }
   function renderPager() {
     const bridge = requireBridge(TS_CORRESPONDENCE_STATE, "Correspondence state");
@@ -225,6 +324,7 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     );
   }
   async function loadList() {
+    const request = listRequests.next();
     S.loading = true; renderPager(); q("corrLoader").style.display = "block"; q("corrTableBody").innerHTML = "";
     try {
       const f = filters();
@@ -235,18 +335,25 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
           limit: S.size,
           ...f,
         },
-        { fetch: getCorrFetchFn() }
+        { fetch: corrFetchWithSignal(request.signal) }
       );
+      if (!request.isCurrent()) return;
       if (!b?.ok) { err(b?.detail || "\u062e\u0637\u0627 \u062f\u0631 \u0644\u06cc\u0633\u062a \u0645\u06a9\u0627\u062a\u0628\u0627\u062a"); S.items = []; S.total = 0; renderRows(); return; }
       S.items = Array.isArray(b.data) ? b.data : []; S.total = Number(b.total || 0); renderRows();
     } catch (e) {
+      if (isAbortError(e)) return;
       console.error(e);
       err(e?.message || "\u062e\u0637\u0627 \u062f\u0631 \u0644\u06cc\u0633\u062a \u0645\u06a9\u0627\u062a\u0628\u0627\u062a");
       S.items = [];
       S.total = 0;
       renderRows();
     }
-    finally { S.loading = false; q("corrLoader").style.display = "none"; renderPager(); }
+    finally {
+      request.finish();
+      if (request.isCurrent()) {
+        S.loading = false; q("corrLoader").style.display = "none"; renderPager();
+      }
+    }
   }
   function corrApplyFilters(reset = true) { if (reset) S.page = 1; loadList(); }
   function corrDebouncedSearch() {
@@ -681,6 +788,7 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     if (!id) return warn("ابتدا مکاتبه را ذخیره کنید.");
     const targetCode = String(q("corrRelationTargetCodeInput")?.value || "").trim();
     if (!targetCode) return warn("کد مقصد ارتباط را وارد کنید.");
+    const request = relationMutationRequests.next();
     try {
       if (!TS_CORRESPONDENCE_WORKFLOW?.createRelation) {
         throw new Error("Relation bridge unavailable.");
@@ -693,15 +801,20 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
           relation_type: String(q("corrRelationTypeInput")?.value || "related"),
           notes: String(q("corrRelationNotesInput")?.value || "").trim() || null,
         },
-        { fetch: getCorrFetchFn() }
+        { fetch: corrFetchWithSignal(request.signal) }
       );
+      if (!request.isCurrent()) return;
       if (!body?.ok) return err(body?.detail || "خطا در ثبت ارتباط.");
       q("corrRelationTargetCodeInput").value = "";
       q("corrRelationNotesInput").value = "";
+      clearRelationSuggestions();
       info("ارتباط ثبت شد.");
       await loadRelations(id);
     } catch (error) {
+      if (isAbortError(error)) return;
       err(error?.message || "خطا در ثبت ارتباط.");
+    } finally {
+      request.finish();
     }
   }
   async function corrDeleteRelation(relationId) {
@@ -768,7 +881,7 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     q("corrDirectionInput").value = String(v.direction || "O");
     q("corrProjectInput").value = String(v.project_code || "");
     q("corrDepartmentInput").value = String(v.department_code || "");
-    q("corrTagInput").value = String(v.tag_id || "");
+    setSelectValues("corrTagInput", Array.isArray(v.tag_ids) ? v.tag_ids : [v.tag_id]);
     q("corrReferenceInput").value = String(v.reference_no || "");
     q("corrSubjectInput").value = String(v.subject || "");
     q("corrSenderInput").value = String(v.sender || "");
@@ -790,15 +903,18 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     if (q("corrAttachmentKindInput")) q("corrAttachmentKindInput").value = "letter";
     if (q("corrAttachmentFileInput")) q("corrAttachmentFileInput").value = "";
     corrSyncAttachmentAccept();
+    clearRelationSuggestions();
     S.actions = []; S.atts = []; S.relations = []; clearActionEditor(); q("corrActionsBody").innerHTML = `<tr><td colspan="5" class="corr-empty-row">ابتدا مکاتبه را ذخیره کنید.</td></tr>`; q("corrAttachmentsBody").innerHTML = `<tr><td colspan="7" class="corr-empty-row">ابتدا مکاتبه را ذخیره کنید.</td></tr>`; q("corrRelationsBody").innerHTML = `<tr><td colspan="6" class="corr-empty-row">ابتدا مکاتبه را ذخیره کنید.</td></tr>`; fillActionOptions(); corrUpdateReferencePreview();
   }
   function payloadForm() {
+    const tagIds = selectedSelectValues("corrTagInput");
     const input = {
       project_code: q("corrProjectInput").value,
       issuing_code: q("corrIssuingInput").value,
       category_code: q("corrCategoryInput").value,
       department_code: q("corrDepartmentInput").value,
-      tag_id: q("corrTagInput").value,
+      tag_id: tagIds[0] || "",
+      tag_ids: tagIds,
       direction: q("corrDirectionInput").value,
       reference_no: q("corrReferenceInput").value,
       subject: q("corrSubjectInput").value,
@@ -837,7 +953,7 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
     q("corrModalTitle").innerText = "ویرایش مکاتبه";
     const formBridge = requireBridge(TS_CORRESPONDENCE_FORM, "Correspondence form");
     applyFormValues(formBridge.normalizeEditValues(x));
-    clearActionEditor(); corrUpdateReferencePreview(); q("corrModal").style.display = "flex"; await loadActions(Number(x.id)); await loadAtts(Number(x.id)); await loadRelations(Number(x.id));
+    clearActionEditor(); clearRelationSuggestions(); corrUpdateReferencePreview(); q("corrModal").style.display = "flex"; await loadActions(Number(x.id)); await loadAtts(Number(x.id)); await loadRelations(Number(x.id));
   }
   async function corrOpenWorkflow(id) { if (TS_CORRESPONDENCE_WORKFLOW?.openWorkflow) return TS_CORRESPONDENCE_WORKFLOW.openWorkflow(Number(id), { openEdit: (corrId) => corrOpenEdit(corrId), scrollToActions: () => q("corrActionsSection")?.scrollIntoView({ behavior: "smooth", block: "start" }) }); await corrOpenEdit(id); q("corrActionsSection")?.scrollIntoView({ behavior: "smooth", block: "start" }); }
   function corrCloseModal() { corrClosePreview(); q("corrModal").style.display = "none"; }
@@ -884,6 +1000,13 @@ import { initShamsiDateInputs } from "../lib/shamsi_date_input";
       throw new Error("Correspondence UI bridge did not bind events.");
     }
     q("corrAttachmentKindInput")?.addEventListener("change", () => corrSyncAttachmentAccept(true));
+    q("corrRelationTargetCodeInput")?.addEventListener("input", () => corrDebouncedRelationSuggestions());
+    q("corrRelationTargetCodeInput")?.addEventListener("change", () => loadRelationSuggestions());
+    q("corrRelationTargetTypeInput")?.addEventListener("change", () => {
+      const input = q("corrRelationTargetCodeInput");
+      if (input instanceof HTMLInputElement) input.value = "";
+      clearRelationSuggestions();
+    });
     corrSyncAttachmentAccept();
     S.bound = true;
   }

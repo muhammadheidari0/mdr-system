@@ -2,9 +2,15 @@ import {
   previewTemplateAssignmentSettingsAction,
   type PermitQcSettingsActionDeps,
 } from "./permit_qc_settings_action_runners";
+import { repairMojibakeText } from "./mojibake_fix";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function displayText(value: unknown, fallback = ""): string {
+  const text = String(value ?? "").trim();
+  return repairMojibakeText(text || fallback);
 }
 
 export interface PermitQcSettingsPreviewResult {
@@ -30,7 +36,7 @@ export async function handlePreviewTemplateAssignmentSettings(input: {
     return {
       valid: false,
       hasResult: false,
-      html: "Ø¨Ø±Ø§ÛŒ previewØŒ Ù¾Ø±ÙˆÚ˜Ù‡ Ùˆ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ† Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.",
+      html: "برای preview، پروژه و دیسیپلین را انتخاب کنید.",
     };
   }
   const body = await previewTemplateAssignmentSettingsAction(input.actionDeps, {
@@ -50,25 +56,25 @@ export async function handlePreviewTemplateAssignmentSettings(input: {
     return {
       valid: true,
       hasResult: false,
-      html: "Template ÙØ¹Ø§Ù„ÛŒ Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† ØªØ±Ú©ÛŒØ¨ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.",
+      html: "Template فعالی برای این ترکیب پیدا نشد.",
     };
   }
   return {
     valid: true,
     hasResult: true,
-    html: `
+    html: repairMojibakeText(`
       <div class="permit-qc-rule-preview-title">Ù†ØªÛŒØ¬Ù‡ Preview</div>
       <div class="permit-qc-rule-preview-grid">
-        <span>Ù¾Ø±ÙˆÚ˜Ù‡: ${input.esc(input.projectCode || "Ù‡Ù…Ù‡")}</span>
-        <span>Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${input.esc(input.disciplineCode || "Ù‡Ù…Ù‡")}</span>
-        <span>Ø±Ø³ØªÙ‡: ${input.esc(input.topicCategoryLabel || "Ø¹Ù…ÙˆÙ…ÛŒ")}</span>
-        <span>Ù…ÙˆØ¶ÙˆØ¹: ${input.esc(input.topicLabel || "Ù‡Ù…Ù‡")}</span>
-        <span>Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ: ${input.esc(input.workPackage || "Ù‡Ù…Ù‡")}</span>
-        <span>Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯: ${input.esc(input.contractId || "Ù‡Ù…Ù‡")}</span>
-        <span>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±: ${input.esc(input.contractorOrgId || "Ù‡Ù…Ù‡")}</span>
+        <span>Ù¾Ø±ÙˆÚ˜Ù‡: ${input.esc(displayText(input.projectCode, "همه"))}</span>
+        <span>Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${input.esc(displayText(input.disciplineCode, "همه"))}</span>
+        <span>Ø±Ø³ØªÙ‡: ${input.esc(displayText(input.topicCategoryLabel, "عمومی"))}</span>
+        <span>Ù…ÙˆØ¶ÙˆØ¹: ${input.esc(displayText(input.topicLabel, "همه"))}</span>
+        <span>Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ: ${input.esc(displayText(input.workPackage, "همه"))}</span>
+        <span>Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯: ${input.esc(displayText(input.contractId, "همه"))}</span>
+        <span>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±: ${input.esc(displayText(input.contractorOrgId, "همه"))}</span>
       </div>
-      <strong>Template Ù¾ÛŒØ´Ù†Ù‡Ø§Ø¯ÛŒ: ${input.esc(name)}</strong>
+      <strong>Template Ù¾ÛŒØ´Ù†Ù‡Ø§Ø¯ÛŒ: ${input.esc(displayText(name))}</strong>
       <span>Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§: ${Number(template.station_count || 0)} | ${assignment.id ? `Rule #${input.esc(assignment.id)}` : "Fallback"}</span>
-    `,
+    `),
   };
 }

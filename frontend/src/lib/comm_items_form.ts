@@ -9,6 +9,8 @@ export interface CommItemsFormInput {
   zone?: unknown;
   title?: unknown;
   shortDescription?: unknown;
+  requesterName?: unknown;
+  requesterPhone?: unknown;
   statusCode?: unknown;
   priority?: unknown;
   responseDueDate?: unknown;
@@ -205,6 +207,8 @@ function basePayload(input: CommItemsFormInput): Record<string, unknown> {
     zone: trimString(input.zone) || null,
     title: trimString(input.title),
     short_description: trimString(input.shortDescription) || null,
+    requester_name: trimString(input.requesterName) || null,
+    requester_phone: trimString(input.requesterPhone) || null,
     status_code: upperString(input.statusCode) || defaultStatusForType(itemType),
     priority: upperString(input.priority) || "NORMAL",
     response_due_date: toIsoDate(input.responseDueDate),

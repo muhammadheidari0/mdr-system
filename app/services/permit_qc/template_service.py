@@ -14,6 +14,7 @@ from app.db.models import (
     PermitQcTemplate,
     PermitQcTemplateCheck,
     PermitQcTemplateStation,
+    PermitQcTemplateStationDocument,
     PermitQcTopic,
     Project,
 )
@@ -78,6 +79,7 @@ def get_template_detail(db: Session, template_id: int) -> PermitQcTemplate:
             joinedload(PermitQcTemplate.stations)
             .joinedload(PermitQcTemplateStation.checks)
             .joinedload(PermitQcTemplateCheck.control_item),
+            joinedload(PermitQcTemplate.stations).joinedload(PermitQcTemplateStation.documents),
             joinedload(PermitQcTemplate.assignments),
             joinedload(PermitQcTemplate.created_by),
             joinedload(PermitQcTemplate.updated_by),
@@ -109,11 +111,30 @@ def serialize_template_check(row: PermitQcTemplateCheck) -> dict[str, Any]:
     }
 
 
+def serialize_template_station_document(row: PermitQcTemplateStationDocument) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "station_id": row.station_id,
+        "document_code": row.document_code,
+        "document_label": row.document_label,
+        "is_required": bool(row.is_required),
+        "is_active": bool(row.is_active),
+        "sort_order": int(row.sort_order or 0),
+        "created_at": _to_iso(row.created_at),
+        "updated_at": _to_iso(row.updated_at),
+    }
+
+
 def serialize_template_station(row: PermitQcTemplateStation) -> dict[str, Any]:
     checks = sorted(
         list(row.checks or []),
         key=lambda item: (int(item.sort_order or 0), int(item.id or 0)),
     )
+    documents = sorted(
+        list(getattr(row, "documents", []) or []),
+        key=lambda item: (int(item.sort_order or 0), int(item.id or 0)),
+    )
+    serialized_documents = [serialize_template_station_document(document) for document in documents]
     return {
         "id": row.id,
         "template_id": row.template_id,
@@ -123,9 +144,13 @@ def serialize_template_station(row: PermitQcTemplateStation) -> dict[str, Any]:
         "organization_id": row.organization_id,
         "organization_name": getattr(getattr(row, "organization", None), "name", None),
         "is_required": bool(row.is_required),
+        "is_hold_point": bool(getattr(row, "is_hold_point", False)),
+        "hold_point_note": getattr(row, "hold_point_note", None),
         "is_active": bool(row.is_active),
         "sort_order": int(row.sort_order or 0),
         "checks": [serialize_template_check(check) for check in checks],
+        "documents": serialized_documents,
+        "required_documents": serialized_documents,
         "created_at": _to_iso(row.created_at),
         "updated_at": _to_iso(row.updated_at),
     }
@@ -171,6 +196,7 @@ def list_templates(
         joinedload(PermitQcTemplate.stations)
         .joinedload(PermitQcTemplateStation.checks)
         .joinedload(PermitQcTemplateCheck.control_item),
+        joinedload(PermitQcTemplate.stations).joinedload(PermitQcTemplateStation.documents),
         joinedload(PermitQcTemplate.assignments),
         joinedload(PermitQcTemplate.created_by),
         joinedload(PermitQcTemplate.updated_by),
@@ -229,6 +255,26 @@ def generated_template_check_code(db: Session, station: PermitQcTemplateStation,
         .filter(
             PermitQcTemplateCheck.station_id == station_id,
             PermitQcTemplateCheck.check_code == candidate,
+        )
+        .first()
+    ):
+        candidate = f"{base[:58]}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def generated_template_document_code(db: Session, station: PermitQcTemplateStation, label: str | None = None) -> str:
+    station_id = int(getattr(station, "id", 0) or 0)
+    label_key = _code_token(label or "DOC", "DOC", 12)
+    seed = datetime.utcnow().strftime("%H%M%S%f")[-8:]
+    base = f"{label_key}_{seed}"[:58]
+    candidate = base
+    suffix = 2
+    while (
+        db.query(PermitQcTemplateStationDocument.id)
+        .filter(
+            PermitQcTemplateStationDocument.station_id == station_id,
+            PermitQcTemplateStationDocument.document_code == candidate,
         )
         .first()
     ):
@@ -341,6 +387,8 @@ def upsert_template_station(
     topic_code: str | None = None,
     organization_id: int | None = None,
     is_required: bool = True,
+    is_hold_point: bool = False,
+    hold_point_note: str | None = None,
     is_active: bool = True,
     sort_order: int = 0,
 ) -> int:
@@ -364,7 +412,9 @@ def upsert_template_station(
     station.topic_code = _ensure_topic_exists(db, topic_code)
     station.station_key = _norm(station_key)
     station.station_label = _norm(station_label)
-    station.is_required = bool(is_required)
+    station.is_hold_point = bool(is_hold_point)
+    station.hold_point_note = _norm(hold_point_note) or None
+    station.is_required = bool(is_required) or bool(station.is_hold_point)
     station.is_active = bool(is_active)
     station.sort_order = int(sort_order or 0)
     station.updated_at = datetime.utcnow()
@@ -448,5 +498,71 @@ def upsert_template_check(
     check.updated_at = datetime.utcnow()
     if is_new_check:
         db.add(check)
+    db.commit()
+    return int(template.id)
+
+
+def upsert_template_station_document(
+    db: Session,
+    *,
+    template_id: int,
+    station_id: int,
+    document_id: int | None = None,
+    document_code: str | None = None,
+    document_label: str | None = None,
+    is_required: bool = True,
+    is_active: bool = True,
+    sort_order: int = 0,
+) -> int:
+    template = _load_template_or_404(db, int(template_id))
+    station = (
+        db.query(PermitQcTemplateStation)
+        .filter(
+            PermitQcTemplateStation.id == int(station_id),
+            PermitQcTemplateStation.template_id == int(template.id),
+        )
+        .first()
+    )
+    if not station:
+        raise HTTPException(status_code=404, detail="Template station not found")
+
+    if document_id:
+        document = (
+            db.query(PermitQcTemplateStationDocument)
+            .filter(
+                PermitQcTemplateStationDocument.id == int(document_id),
+                PermitQcTemplateStationDocument.station_id == int(station.id),
+            )
+            .first()
+        )
+        if not document:
+            raise HTTPException(status_code=404, detail="Template station document not found")
+    else:
+        document = PermitQcTemplateStationDocument(station_id=int(station.id), created_at=datetime.utcnow())
+        db.add(document)
+
+    label_value = _norm(document_label)
+    if not label_value:
+        raise HTTPException(status_code=400, detail="document_label is required")
+    code_value = _upper(document_code) or generated_template_document_code(db, station, label_value)
+
+    for existing in (
+        db.query(PermitQcTemplateStationDocument)
+        .filter(PermitQcTemplateStationDocument.station_id == int(station.id))
+        .all()
+    ):
+        if int(getattr(existing, "id", 0) or 0) == int(getattr(document, "id", 0) or 0):
+            continue
+        if _upper(getattr(existing, "document_code", None)) == _upper(code_value):
+            raise HTTPException(status_code=409, detail="document_code already exists in this station")
+        if _lower(getattr(existing, "document_label", None)) == _lower(label_value):
+            raise HTTPException(status_code=409, detail="document_label already exists in this station")
+
+    document.document_code = code_value
+    document.document_label = label_value
+    document.is_required = bool(is_required)
+    document.is_active = bool(is_active)
+    document.sort_order = int(sort_order or 0)
+    document.updated_at = datetime.utcnow()
     db.commit()
     return int(template.id)

@@ -7,9 +7,18 @@ from app.db.models import (
     PermitQcPermit,
     PermitQcPermitCheck,
     PermitQcPermitStation,
+    PermitQcPermitStationDocument,
     PermitQcTemplate,
     PermitQcTemplateCheck,
     PermitQcTemplateStation,
+    PermitQcTemplateStationDocument,
+)
+from app.services.permit_qc.constants import (
+    STATION_APPROVED_LOCKED,
+    STATION_CONTRACTOR_DRAFT,
+    STATION_INSPECTION_REQUESTED,
+    STATION_RETURNED_TO_CONTRACTOR,
+    canonical_station_status,
 )
 
 CHECK_TYPES = {"BOOLEAN", "TEXT", "NUMBER", "DATE"}
@@ -54,9 +63,11 @@ def build_station_snapshot(
             station_key=_norm(src.station_key),
             station_label=_norm(src.station_label),
             organization_id=src.organization_id,
-            is_required=bool(src.is_required),
+            is_required=bool(src.is_required) or bool(getattr(src, "is_hold_point", False)),
+            is_hold_point=bool(getattr(src, "is_hold_point", False)),
+            hold_point_note=_norm(getattr(src, "hold_point_note", None)) or None,
             sort_order=int(src.sort_order or 0),
-            status_code="PENDING",
+            status_code=STATION_CONTRACTOR_DRAFT,
         )
         db.add(target)
         db.flush()
@@ -88,26 +99,58 @@ def build_station_snapshot(
                 sort_order=int(src.sort_order or 0),
             )
         )
+
+    template_documents = (
+        db.query(PermitQcTemplateStationDocument)
+        .filter(
+            PermitQcTemplateStationDocument.station_id.in_(template_station_ids),
+            PermitQcTemplateStationDocument.is_active.is_(True),
+        )
+        .order_by(PermitQcTemplateStationDocument.sort_order.asc(), PermitQcTemplateStationDocument.id.asc())
+        .all()
+    )
+    for src in template_documents:
+        permit_station = station_map.get(int(src.station_id))
+        if not permit_station:
+            continue
+        db.add(
+            PermitQcPermitStationDocument(
+                permit_station_id=int(permit_station.id),
+                template_document_id=int(src.id),
+                document_code=_norm(src.document_code),
+                document_label=_norm(src.document_label),
+                is_required=bool(src.is_required),
+                sort_order=int(src.sort_order or 0),
+            )
+        )
     db.flush()
 
 
 def normalize_review_status(statuses: list[str], required_flags: list[bool]) -> str:
-    normalized = [_upper(value) for value in statuses]
-    if any(value == "REJECTED" for value in normalized):
-        return "REJECTED"
-    if any(value == "RETURNED" for value in normalized):
-        return "RETURNED"
+    rows = [(canonical_station_status(status), bool(required)) for status, required in zip(statuses, required_flags)]
+    required_rows = [status for status, required in rows if required]
+    blocking_optional = [
+        status
+        for status, required in rows
+        if not required and status in {STATION_INSPECTION_REQUESTED, STATION_RETURNED_TO_CONTRACTOR}
+    ]
+    active_rows = [*required_rows, *blocking_optional]
 
-    required_indices = [idx for idx, required in enumerate(required_flags) if bool(required)]
-    if required_indices:
-        if all(normalized[idx] == "APPROVED" for idx in required_indices):
-            return "APPROVED"
-    elif normalized and all(value == "APPROVED" for value in normalized):
+    if required_rows and all(status == STATION_APPROVED_LOCKED for status in required_rows) and not blocking_optional:
         return "APPROVED"
-    return "UNDER_REVIEW"
+    if any(status == STATION_RETURNED_TO_CONTRACTOR for status in active_rows):
+        return "RETURNED"
+    if any(status == STATION_INSPECTION_REQUESTED for status in active_rows):
+        return "UNDER_REVIEW"
+    return "SUBMITTED"
 
 
 def recompute_permit_status(db: Session, permit: PermitQcPermit) -> str:
+    current = _upper(getattr(permit, "status_code", None))
+    if current in {"REJECTED", "CANCELLED"}:
+        return current
+    if current == "DRAFT":
+        return "DRAFT"
     rows = (
         db.query(PermitQcPermitStation.status_code, PermitQcPermitStation.is_required)
         .filter(PermitQcPermitStation.permit_id == int(permit.id))

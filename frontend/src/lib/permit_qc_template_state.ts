@@ -2,6 +2,7 @@ export const TEMPLATE_STATE: {
   rows: Record<string, unknown>[];
   topics: Record<string, unknown>[];
   controlItems: Record<string, unknown>[];
+  documentCatalog: Record<string, unknown>[];
   assignments: Record<string, unknown>[];
   catalog: Record<string, unknown>;
   selectedTemplateId: number;
@@ -32,12 +33,15 @@ export const TEMPLATE_STATE: {
   controlTopicFilter: string;
   controlTypeFilter: string;
   controlActiveOnly: boolean;
+  documentCatalogSearch: string;
+  documentCatalogActiveOnly: boolean;
   checkDrawerMode: string;
   topicDrawerMode: string;
 } = {
   rows: [],
   topics: [],
   controlItems: [],
+  documentCatalog: [],
   assignments: [],
   catalog: {},
   selectedTemplateId: 0,
@@ -68,6 +72,8 @@ export const TEMPLATE_STATE: {
   controlTopicFilter: "",
   controlTypeFilter: "",
   controlActiveOnly: true,
+  documentCatalogSearch: "",
+  documentCatalogActiveOnly: false,
   checkDrawerMode: "catalog",
   topicDrawerMode: "category",
 };

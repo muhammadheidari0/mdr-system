@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 import html
 import json
 import os
@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.dependencies import (
     User,
@@ -34,7 +34,6 @@ from app.db.models import (
     DocumentTag,
     DocumentTagAssignment,
     Level,
-    LocalSyncManifest,
     MdrCategory,
     MdrDocument,
     Organization,
@@ -43,6 +42,7 @@ from app.db.models import (
     Project,
 )
 from app.services import archive_service, docnum_service, mdr_service, tag_service
+from app.services.archive_list_payload import ArchiveListParams, archive_list_payload
 from app.services.nextcloud_adapter import NextcloudAdapter
 from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
@@ -52,12 +52,6 @@ from app.services.openproject_status import (
     get_openproject_status_map,
     is_openproject_integration_enabled,
 )
-from app.services.site_cache import (
-    build_archive_relative_path,
-    normalize_site_code,
-    site_manifest_policy_scope,
-)
-
 router = APIRouter(prefix="/archive", tags=["Archive"])
 
 
@@ -204,254 +198,6 @@ def _ensure_active_mdr_category(db: Session, mdr_code: str | None) -> str:
     if not exists:
         raise HTTPException(status_code=422, detail="MDR code is not active or does not exist.")
     return code
-
-
-def _revision_file_meta(
-    revision: DocumentRevision | None,
-) -> tuple[int | None, str | None, int | None, str | None]:
-    if not revision:
-        return None, None, None, None
-    pdf_id: int | None = None
-    pdf_name: str | None = None
-    native_id: int | None = None
-    native_name: str | None = None
-    for item in revision.archive_files or []:
-        kind = _file_kind(item.file_kind)
-        if kind == "native":
-            if native_id is None:
-                native_id = item.id
-                native_name = item.original_name
-        elif pdf_id is None:
-            pdf_id = item.id
-            pdf_name = item.original_name
-    return pdf_id, pdf_name, native_id, native_name
-
-
-def _revision_file_collections(revision: DocumentRevision | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    if not revision:
-        return [], []
-    pdf_files: list[dict[str, Any]] = []
-    native_files: list[dict[str, Any]] = []
-    for item in revision.archive_files or []:
-        if item.deleted_at is not None:
-            continue
-        kind = _file_kind(item.file_kind)
-        payload = {
-            "id": int(item.id or 0),
-            "name": item.original_name,
-            "relative_path": build_archive_relative_path(item),
-            "size": item.size_bytes,
-            "file_kind": kind,
-            "is_primary": True if item.is_primary is None else bool(item.is_primary),
-        }
-        if kind == "native":
-            native_files.append(payload)
-        else:
-            pdf_files.append(payload)
-    return pdf_files, native_files
-
-
-def _parse_filter_date(value: str | None, field_name: str) -> datetime | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    try:
-        return datetime.strptime(raw, "%Y-%m-%d")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid `{field_name}` format (YYYY-MM-DD expected).") from exc
-
-
-def _latest_revision_for_document(document: MdrDocument | None) -> DocumentRevision | None:
-    if not document:
-        return None
-    revisions = list(document.revisions or [])
-    if not revisions:
-        return None
-    revisions.sort(
-        key=lambda row: (
-            row.created_at.isoformat() if row.created_at else "",
-            int(row.id or 0),
-        ),
-        reverse=True,
-    )
-    return revisions[0]
-
-
-def _archive_document_names(document: MdrDocument | None) -> tuple[str | None, str | None, str | None]:
-    if not document:
-        return None, None, None
-    project_name = None
-    discipline_name = None
-    package_name = None
-    if document.project:
-        project_name = document.project.name_p or document.project.name_e
-    if document.discipline:
-        discipline_name = document.discipline.name_p or document.discipline.name_e
-    if document.package:
-        package_name = document.package.name_p or document.package.name_e
-    return project_name, discipline_name, package_name
-
-
-def _serialize_archive_list_file_row(
-    row: ArchiveFile,
-    *,
-    status_map: dict[tuple[str, int], dict],
-    fallback_status: str,
-    pinned_ids: set[int],
-    site_scope: str,
-) -> dict[str, Any]:
-    revision_row = row.document_revision
-    document_row = revision_row.document if revision_row else None
-    doc_num = document_row.doc_number if document_row else "Unknown"
-    pdf_file_id, pdf_file_name, native_file_id, native_file_name = _revision_file_meta(revision_row)
-    pdf_files, native_files = _revision_file_collections(revision_row)
-    pdf_relative_path = pdf_files[0].get("relative_path") if pdf_files else None
-    native_relative_path = native_files[0].get("relative_path") if native_files else None
-    op_payload = _archive_openproject_payload(status_map, fallback_status, int(row.id or 0))
-    project_name, discipline_name, package_name = _archive_document_names(document_row)
-    return {
-        "id": row.id,
-        "name": row.original_name,
-        "doc_number": doc_num,
-        "document_id": document_row.id if document_row else None,
-        "doc_title_e": document_row.doc_title_e if document_row else None,
-        "doc_title_p": document_row.doc_title_p if document_row else None,
-        "preparer_org_id": int(document_row.preparer_org_id or 0) if document_row else None,
-        "preparer_org_code": document_row.preparer_org_code if document_row else None,
-        "preparer_org_name": getattr(getattr(document_row, "preparer_organization", None), "name", None)
-        if document_row
-        else None,
-        "project_code": document_row.project_code if document_row else None,
-        "project_name": project_name,
-        "discipline_code": document_row.discipline_code if document_row else None,
-        "discipline_name": discipline_name,
-        "package_code": document_row.package_code if document_row else None,
-        "package_name": package_name,
-        "revision_id": revision_row.id if revision_row else None,
-        "revision": row.revision,
-        "size": row.size_bytes,
-        "status": row.status,
-        "uploaded_at": row.uploaded_at.isoformat() if row.uploaded_at else None,
-        "type": row.mime_type,
-        "detected_mime": row.detected_mime,
-        "validation_status": row.validation_status,
-        "sha256": row.sha256,
-        "storage_backend": row.storage_backend,
-        "gdrive_file_id": row.gdrive_file_id,
-        "mirror_provider": getattr(row, "mirror_provider", None),
-        "mirror_remote_id": getattr(row, "mirror_remote_id", None),
-        "mirror_remote_url": getattr(row, "mirror_remote_url", None),
-        "mirror_status": row.mirror_status,
-        "mirror_updated_at": row.mirror_updated_at.isoformat() if row.mirror_updated_at else None,
-        "file_kind": row.file_kind or "pdf",
-        "is_primary": True if row.is_primary is None else bool(row.is_primary),
-        "companion_file_id": row.companion_file_id,
-        "pdf_file_id": pdf_file_id,
-        "pdf_file_name": pdf_file_name,
-        "pdf_relative_path": pdf_relative_path,
-        "pdf_files": pdf_files,
-        "native_file_id": native_file_id,
-        "native_file_name": native_file_name,
-        "native_relative_path": native_relative_path,
-        "native_files": native_files,
-        "site_relative_path": build_archive_relative_path(row),
-        "site_pinned": bool(int(row.id or 0) in pinned_ids) if site_scope else None,
-        "site_scope": site_scope or None,
-        "is_mdr_only": False,
-        "has_uploaded_file": True,
-        "row_kind": "archive_file",
-        "row_message": None,
-        "_sort_at": row.uploaded_at.isoformat() if row.uploaded_at else "",
-        **op_payload,
-    }
-
-
-def _serialize_archive_list_mdr_only_row(document: MdrDocument) -> dict[str, Any]:
-    latest_revision = _latest_revision_for_document(document)
-    project_name, discipline_name, package_name = _archive_document_names(document)
-    row_status = str(getattr(latest_revision, "status", "") or "").strip() or "MDR"
-    row_revision = str(getattr(latest_revision, "revision", "") or "").strip() or "00"
-    sort_at = (
-        latest_revision.created_at.isoformat()
-        if latest_revision and latest_revision.created_at
-        else (document.created_at.isoformat() if document.created_at else "")
-    )
-    display_name = (
-        str(document.doc_title_p or "").strip()
-        or str(document.doc_title_e or "").strip()
-        or str(document.doc_number or "").strip()
-    )
-    return {
-        "id": 0,
-        "name": display_name,
-        "doc_number": document.doc_number,
-        "document_id": int(document.id or 0),
-        "doc_title_e": document.doc_title_e,
-        "doc_title_p": document.doc_title_p,
-        "preparer_org_id": int(document.preparer_org_id or 0) or None,
-        "preparer_org_code": document.preparer_org_code,
-        "preparer_org_name": getattr(getattr(document, "preparer_organization", None), "name", None),
-        "project_code": document.project_code,
-        "project_name": project_name,
-        "discipline_code": document.discipline_code,
-        "discipline_name": discipline_name,
-        "package_code": document.package_code,
-        "package_name": package_name,
-        "revision_id": int(latest_revision.id or 0) if latest_revision else None,
-        "revision": row_revision,
-        "size": None,
-        "status": row_status,
-        "uploaded_at": None,
-        "type": None,
-        "detected_mime": None,
-        "validation_status": None,
-        "sha256": None,
-        "storage_backend": None,
-        "gdrive_file_id": None,
-        "mirror_provider": None,
-        "mirror_remote_id": None,
-        "mirror_remote_url": None,
-        "mirror_status": None,
-        "mirror_updated_at": None,
-        "file_kind": "pdf",
-        "is_primary": True,
-        "companion_file_id": None,
-        "pdf_file_id": None,
-        "pdf_file_name": None,
-        "pdf_relative_path": None,
-        "pdf_files": [],
-        "native_file_id": None,
-        "native_file_name": None,
-        "native_relative_path": None,
-        "native_files": [],
-        "site_relative_path": None,
-        "site_pinned": None,
-        "site_scope": None,
-        "openproject_sync_status": "disabled",
-        "openproject_work_package_id": None,
-        "openproject_attachment_id": None,
-        "openproject_last_synced_at": None,
-        "is_mdr_only": True,
-        "has_uploaded_file": False,
-        "row_kind": "mdr_only",
-        "row_message": "این مدرک در MDR ثبت شده و هنوز فایل آپلود نشده است.",
-        "_sort_at": sort_at,
-    }
-
-
-def _matches_archive_search(document: MdrDocument, revision_row: DocumentRevision | None, raw_search: str) -> bool:
-    term = str(raw_search or "").strip().lower()
-    if not term:
-        return True
-    values = [
-        document.doc_number,
-        document.doc_title_e,
-        document.doc_title_p,
-        document.subject,
-        getattr(revision_row, "status", None),
-        getattr(revision_row, "revision", None),
-    ]
-    return any(term in str(value or "").strip().lower() for value in values)
 
 
 def _extract_serial_from_doc_number(doc_number: str, prefix: str, suffix: str) -> str | None:
@@ -1773,182 +1519,22 @@ async def list_archives(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("archive:read")),
 ):
-    normalized_presence = str(file_presence or "").strip().lower() or "all"
-    if normalized_presence not in {"all", "with_file", "mdr_only"}:
-        raise HTTPException(status_code=400, detail="Invalid `file_presence` value.")
-
-    file_query = (
-        db.query(ArchiveFile)
-        .options(
-            joinedload(ArchiveFile.document_revision)
-            .joinedload(DocumentRevision.document)
-            .joinedload(MdrDocument.project),
-            joinedload(ArchiveFile.document_revision)
-            .joinedload(DocumentRevision.document)
-            .joinedload(MdrDocument.discipline),
-            joinedload(ArchiveFile.document_revision)
-            .joinedload(DocumentRevision.document)
-            .joinedload(MdrDocument.package),
-            joinedload(ArchiveFile.document_revision)
-            .joinedload(DocumentRevision.document)
-            .joinedload(MdrDocument.preparer_organization),
-            joinedload(ArchiveFile.document_revision).joinedload(DocumentRevision.archive_files),
-        )
-        .join(DocumentRevision)
-        .join(MdrDocument)
-        .filter(ArchiveFile.deleted_at.is_(None), MdrDocument.deleted_at.is_(None))
-    )
-    file_query = apply_scope_query_filters(
-        file_query,
+    return archive_list_payload(
         db,
         user,
-        project_column=MdrDocument.project_code,
-        discipline_column=MdrDocument.discipline_code,
+        ArchiveListParams(
+            skip=skip,
+            limit=limit,
+            search=search,
+            project_code=project_code,
+            discipline_code=discipline_code,
+            status=status,
+            file_presence=file_presence,
+            date_from=date_from,
+            date_to=date_to,
+            site_code=site_code,
+        ),
     )
-    # Keep list rows focused on one row per revision/document.
-    # Native companion files are still reachable via `native_file_id`, but
-    # Native-only uploads are primary files and must remain visible.
-    file_query = file_query.filter(
-        or_(ArchiveFile.is_primary.is_(True), ArchiveFile.is_primary.is_(None))
-    )
-    file_query = file_query.filter(
-        or_(
-            ArchiveFile.file_kind.is_(None),
-            ArchiveFile.file_kind != "native",
-            ArchiveFile.is_primary.is_(True),
-        )
-    )
-
-    if search:
-        search_term = f"%{search}%"
-        file_query = file_query.filter(
-            or_(
-                ArchiveFile.original_name.ilike(search_term),
-                MdrDocument.doc_number.ilike(search_term),
-                DocumentRevision.status.ilike(search_term),
-                MdrDocument.doc_title_e.ilike(search_term),
-                MdrDocument.doc_title_p.ilike(search_term),
-            )
-        )
-
-    project_code = str(project_code or "").strip()
-    if project_code:
-        file_query = file_query.filter(MdrDocument.project_code == project_code)
-
-    discipline_code = str(discipline_code or "").strip()
-    if discipline_code:
-        file_query = file_query.filter(MdrDocument.discipline_code == discipline_code)
-
-    status = str(status or "").strip()
-    if status:
-        file_query = file_query.filter(ArchiveFile.status.ilike(status))
-
-    from_dt = _parse_filter_date(date_from, "date_from")
-    to_dt = _parse_filter_date(date_to, "date_to")
-    if from_dt and to_dt and from_dt > to_dt:
-        raise HTTPException(status_code=400, detail="`date_from` must be earlier than or equal to `date_to`.")
-    if from_dt:
-        file_query = file_query.filter(ArchiveFile.uploaded_at >= from_dt)
-    if to_dt:
-        file_query = file_query.filter(ArchiveFile.uploaded_at < (to_dt + timedelta(days=1)))
-
-    file_rows = file_query.order_by(ArchiveFile.uploaded_at.desc(), ArchiveFile.id.desc()).all()
-    status_map, fallback_status = _archive_openproject_status_map(
-        db, [int(row.id or 0) for row in file_rows]
-    )
-    normalized_site_code = normalize_site_code(site_code)
-    site_scope = site_manifest_policy_scope(normalized_site_code) if normalized_site_code else ""
-    pinned_ids: set[int] = set()
-    if site_scope:
-        file_ids = [int(row.id or 0) for row in file_rows if int(row.id or 0) > 0]
-        if file_ids:
-            pinned_rows = (
-                db.query(LocalSyncManifest.file_id)
-                .filter(
-                    LocalSyncManifest.file_id.in_(file_ids),
-                    LocalSyncManifest.policy_scope == site_scope,
-                    LocalSyncManifest.is_pinned.is_(True),
-                )
-                .all()
-            )
-            pinned_ids = {int(row.file_id) for row in pinned_rows}
-
-    uploaded_document_ids = {
-        int(getattr(getattr(row, "document_revision", None), "document_id", 0) or 0)
-        for row in file_rows
-        if int(getattr(getattr(row, "document_revision", None), "document_id", 0) or 0) > 0
-    }
-
-    mdr_query = (
-        db.query(MdrDocument)
-        .options(
-            joinedload(MdrDocument.project),
-            joinedload(MdrDocument.discipline),
-            joinedload(MdrDocument.package),
-            joinedload(MdrDocument.preparer_organization),
-            joinedload(MdrDocument.revisions).joinedload(DocumentRevision.archive_files),
-        )
-        .filter(MdrDocument.deleted_at.is_(None))
-    )
-    mdr_query = apply_scope_query_filters(
-        mdr_query,
-        db,
-        user,
-        project_column=MdrDocument.project_code,
-        discipline_column=MdrDocument.discipline_code,
-    )
-    if project_code:
-        mdr_query = mdr_query.filter(MdrDocument.project_code == project_code)
-    if discipline_code:
-        mdr_query = mdr_query.filter(MdrDocument.discipline_code == discipline_code)
-    mdr_documents = mdr_query.all()
-
-    merged_rows: list[dict[str, Any]] = []
-    if normalized_presence != "mdr_only":
-        merged_rows.extend(
-            _serialize_archive_list_file_row(
-                row,
-                status_map=status_map,
-                fallback_status=fallback_status,
-                pinned_ids=pinned_ids,
-                site_scope=site_scope,
-            )
-            for row in file_rows
-        )
-
-    normalized_status = status.lower()
-    if normalized_presence != "with_file":
-        for document_row in mdr_documents:
-            if int(document_row.id or 0) in uploaded_document_ids:
-                continue
-            if archive_service._latest_live_file(document_row):
-                continue
-            latest_revision = _latest_revision_for_document(document_row)
-            if search and not _matches_archive_search(document_row, latest_revision, search):
-                continue
-            if normalized_status:
-                candidate_status = str(getattr(latest_revision, "status", "") or "").strip().lower()
-                if candidate_status != normalized_status:
-                    continue
-            sort_dt = latest_revision.created_at if latest_revision and latest_revision.created_at else document_row.created_at
-            if from_dt and (not sort_dt or sort_dt < from_dt):
-                continue
-            if to_dt and (not sort_dt or sort_dt >= (to_dt + timedelta(days=1))):
-                continue
-            merged_rows.append(_serialize_archive_list_mdr_only_row(document_row))
-
-    merged_rows.sort(key=lambda row: (str(row.get("_sort_at") or ""), int(row.get("document_id") or 0)), reverse=True)
-    total = len(merged_rows)
-    summary = {
-        "total_documents": total,
-        "with_file": sum(1 for row in merged_rows if not bool(row.get("is_mdr_only"))),
-        "mdr_only": sum(1 for row in merged_rows if bool(row.get("is_mdr_only"))),
-    }
-    data = merged_rows[skip : skip + limit]
-    for row in data:
-        row.pop("_sort_at", None)
-
-    return {"ok": True, "total": total, "summary": summary, "data": data}
 
 
 @router.get("/revision-history/{document_id}")
@@ -1959,7 +1545,7 @@ async def revision_history(
 ):
     document = (
         db.query(MdrDocument)
-        .options(joinedload(MdrDocument.revisions).joinedload(DocumentRevision.archive_files))
+        .options(selectinload(MdrDocument.revisions).selectinload(DocumentRevision.archive_files))
         .filter(MdrDocument.id == document_id)
         .first()
     )
@@ -1979,6 +1565,7 @@ async def revision_history(
                 continue
             all_file_ids.append(int(af.id or 0))
     status_map, fallback_status = _archive_openproject_status_map(db, all_file_ids)
+    active_share_map = archive_service.active_archive_public_share_map(db, all_file_ids)
 
     revisions_payload = []
     for rev in sorted(
@@ -2018,7 +1605,7 @@ async def revision_history(
                     "uploaded_at": af.uploaded_at.isoformat() if af.uploaded_at else None,
                     **archive_service.public_share_support_payload(af),
                     "public_share": archive_service.serialize_archive_public_share(
-                        archive_service._active_archive_public_share(db, int(af.id or 0))
+                        active_share_map.get(int(af.id or 0))
                     ),
                     **op_payload,
                 }

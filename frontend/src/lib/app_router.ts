@@ -22,6 +22,7 @@ export interface AppRouterDeps {
   loadEdmsHeaderStats: () => void;
   showToast: (message: string, type?: string) => void;
   initReportsView: () => void;
+  initContractsView: () => void;
   initContractorView: () => void;
   initConsultantView: () => void;
   initModuleSettingsView: () => void;
@@ -73,6 +74,11 @@ async function runViewInitializerForRoute(routedViewId: string, deps: AppRouterD
     }
     case "view-reports":
       deps.initReportsView();
+      return true;
+    case "view-contracts":
+      deps.initContractsView();
+      return true;
+    case "view-contracts-settings":
       return true;
     case "view-contractor":
       deps.initContractorView();

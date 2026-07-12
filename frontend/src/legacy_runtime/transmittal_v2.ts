@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime";
+import { createRequestSequencer, isAbortError } from "../lib/transmittal_request";
 (() => {
     const APP_RUNTIME = (window.AppRuntime && typeof window.AppRuntime === "object")
         ? window.AppRuntime
@@ -29,6 +30,9 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         senderOptions: [],
         recipientOptions: [],
     };
+    const listRequests = createRequestSequencer();
+    const detailRequests = createRequestSequencer();
+    const searchRequests = createRequestSequencer();
 
     const TR2_BULK_ACTION_ISSUE = 'tr2-bulk-issue';
     const TR2_BULK_ACTION_VOID = 'tr2-bulk-void';
@@ -303,6 +307,11 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
 
     function getTransmittalFetchFn() {
         return typeof window.fetchWithAuth === "function" ? window.fetchWithAuth : fetch;
+    }
+
+    function fetchWithSignal(signal) {
+        const fetcher = getTransmittalFetchFn();
+        return (url, init = undefined) => fetcher(url, { ...(init || {}), signal });
     }
 
     function requireBridge(bridge, name) {
@@ -919,6 +928,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
     window.openTransmittalDetail = async function openTransmittalDetail(transmittalId) {
         const id = String(transmittalId || "").trim();
         if (!id) return;
+        const request = detailRequests.next();
         try {
             const drawer = document.getElementById("tr2-detail-drawer");
             const content = document.getElementById("tr2-detail-content");
@@ -929,11 +939,15 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
             }
             if (content) content.innerHTML = '<p class="center-text muted" style="margin:12px 0;">در حال بارگذاری جزئیات...</p>';
             const mutationBridge = requireBridge(TS_TRANSMITTAL_MUTATIONS, "Transmittal mutations");
-            const detail = await mutationBridge.getDetail(id, { fetch: getTransmittalFetchFn() });
+            const detail = await mutationBridge.getDetail(id, { fetch: fetchWithSignal(request.signal) });
+            if (!request.isCurrent()) return;
             state.activeDetailId = id;
             renderTransmittalDetail(detail);
         } catch (error) {
+            if (isAbortError(error)) return;
             notify("error", error.message || "بارگذاری جزئیات ترنسمیتال ناموفق بود");
+        } finally {
+            request.finish();
         }
     };
 
@@ -1028,6 +1042,7 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
     }
 
     window.loadTransmittals = async function loadTransmittals() {
+        const request = listRequests.next();
         const tbody = document.getElementById("tr2-list-body");
         if (tbody) {
             tbody.innerHTML = '<tr><td colspan="8" class="center-text muted" style="padding: 26px;">در حال بارگذاری...</td></tr>';
@@ -1035,9 +1050,10 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         try {
             const dataBridge = requireBridge(TS_TRANSMITTAL_DATA, "Transmittal data");
             const [items] = await Promise.all([
-                dataBridge.loadList({ fetch: getTransmittalFetchFn() }),
+                dataBridge.loadList({ fetch: fetchWithSignal(request.signal) }),
                 loadTransmittalStats(),
             ]);
+            if (!request.isCurrent()) return;
             state.listItems = Array.isArray(items) ? items : [];
             if (!tbody) return;
             if (!state.listItems.length) {
@@ -1081,11 +1097,14 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
             `;
             }).join("");
         } catch (error) {
+            if (isAbortError(error)) return;
             state.listItems = [];
             if (tbody) {
                 tbody.innerHTML = '<tr><td colspan="8" class="center-text text-danger">خطا در بارگذاری</td></tr>';
             }
             notify("error", error.message || "بارگذاری ترنسمیتال ناموفق بود");
+        } finally {
+            request.finish();
         }
     };
 
@@ -1227,9 +1246,11 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
         const discipline = currentDisciplineCode();
         const q = String(document.getElementById("tr2-doc-search")?.value || "").trim();
         if (!project) {
+            searchRequests.abort();
             renderSearchResults([]);
             return;
         }
+        const request = searchRequests.next();
         try {
             const dataBridge = requireBridge(TS_TRANSMITTAL_DATA, "Transmittal data");
             const items = await dataBridge.searchEligibleDocs(
@@ -1239,12 +1260,16 @@ import { formatShamsiDate, formatShamsiDateTime } from "../lib/persian_datetime"
                     q,
                     limit: 30,
                 },
-                { fetch: getTransmittalFetchFn() }
+                { fetch: fetchWithSignal(request.signal) }
             );
+            if (!request.isCurrent()) return;
             renderSearchResults(Array.isArray(items) ? items : []);
         } catch (error) {
+            if (isAbortError(error)) return;
             renderSearchResults([]);
             notify("error", error.message || "Ø¬Ø³ØªØ¬ÙˆÛŒ Ù…Ø¯Ø§Ø±Ú© Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯");
+        } finally {
+            request.finish();
         }
     };
 

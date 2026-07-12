@@ -238,6 +238,19 @@ def test_permit_qc_permissions_between_contractor_and_consultant() -> None:
     )
     assert contractor_review.status_code == 403, contractor_review.text
 
+    contractor_qc = client.post(
+        f"/api/v1/permit-qc/{permit_id}/contractor-qc",
+        headers=contractor_headers,
+        json={"station_id": station_id, "checks": [{"check_id": check_id, "value_bool": True}]},
+    )
+    assert contractor_qc.status_code == 200, contractor_qc.text
+    request_inspection = client.post(
+        f"/api/v1/permit-qc/{permit_id}/request-inspection",
+        headers=contractor_headers,
+        json={"station_id": station_id},
+    )
+    assert request_inspection.status_code == 200, request_inspection.text
+
     consultant_review = client.post(
         f"/api/v1/permit-qc/{permit_id}/review",
         headers=consultant_headers,

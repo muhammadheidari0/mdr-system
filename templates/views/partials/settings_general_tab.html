@@ -390,7 +390,10 @@
       <input id="docTagIdInput" type="hidden">
       <div class="general-form-grid">
         <input id="docTagNameInput" class="form-input" placeholder="نام تگ">
-        <input id="docTagColorInput" class="form-input" type="color" value="#2563eb" aria-label="رنگ تگ">
+        <div class="tag-color-field">
+          <input id="docTagColorInput" class="tag-color-picker" type="color" value="#2563eb" aria-label="رنگ تگ" data-hex-input="docTagColorHexInput">
+          <input id="docTagColorHexInput" class="form-input tag-color-hex" value="#2563eb" maxlength="7" dir="ltr" aria-label="کد رنگ تگ" data-color-input="docTagColorInput">
+        </div>
       </div>
       <div class="general-form-actions">
         <button class="btn btn-primary" type="button" data-general-action="save-doc-tag">ذخیره</button>
@@ -478,7 +481,7 @@
       </div>
       <div class="table-responsive">
         <table class="archive-table" id="settingsCorrCategoriesTable">
-          <thead><tr><th>Ú©Ø¯</th><th>Ù†Ø§Ù…</th><th>ÙØ¹Ø§Ù„</th><th>ØªØ±ØªÛŒØ¨</th><th>Ø¹Ù…Ù„ÛŒØ§Øª</th></tr></thead>
+          <thead><tr><th>کد</th><th>نام انگلیسی</th><th>نام فارسی</th><th>فعال</th><th>ترتیب</th><th>عملیات</th></tr></thead>
           <tbody id="settingsCorrCategoriesRows"></tbody>
         </table>
       </div>
@@ -537,7 +540,10 @@
       <input id="corrTagIdInput" type="hidden">
       <div class="general-form-grid">
         <input id="corrTagNameInput" class="form-input" placeholder="نام تگ">
-        <input id="corrTagColorInput" class="form-input" type="color" value="#2563eb" aria-label="رنگ تگ">
+        <div class="tag-color-field">
+          <input id="corrTagColorInput" class="tag-color-picker" type="color" value="#2563eb" aria-label="رنگ تگ" data-hex-input="corrTagColorHexInput">
+          <input id="corrTagColorHexInput" class="form-input tag-color-hex" value="#2563eb" maxlength="7" dir="ltr" aria-label="کد رنگ تگ" data-color-input="corrTagColorInput">
+        </div>
       </div>
       <div class="general-form-actions">
         <button class="btn btn-primary" type="button" data-general-action="save-corr-tag">ذخیره</button>

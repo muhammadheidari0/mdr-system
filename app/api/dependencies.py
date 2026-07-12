@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import logging
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, Dict, Generator, List
@@ -15,6 +16,7 @@ from app.core.organizations import (
 )
 from app.db.models import (
     Organization,
+    OrganizationProject,
     RoleCategoryDisciplineScope,
     RoleCategoryPermission,
     RoleCategoryProjectScope,
@@ -26,7 +28,7 @@ from app.db.models import (
     UserDisciplineScope,
     UserProjectScope,
 )
-from app.core.security import verify_token
+from app.core.security import verify_token_with_reason
 from app.core.roles import MATRIX_ROLES, ROLE_PERMISSIONS, Role, is_valid_role, normalize_role
 from app.services.access_control import resolve_effective_access
 
@@ -37,6 +39,7 @@ def get_db() -> Generator[Session, None, None]:
 security = HTTPBearer()
 AUTH_SESSION_KEY_PREFIX = "auth.sess:"
 AUTH_SESSION_TOUCH_THROTTLE_SECONDS = 120
+logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
@@ -46,6 +49,19 @@ def _utcnow() -> datetime:
 def _session_key_for_token(token: str) -> str:
     digest = sha256(str(token or "").encode("utf-8")).hexdigest()[:48]
     return f"{AUTH_SESSION_KEY_PREFIX}{digest}"
+
+
+def _token_log_hint(token: str) -> str:
+    return sha256(str(token or "").encode("utf-8")).hexdigest()[:12]
+
+
+def _request_log_context(request: Request | None) -> dict[str, str]:
+    if request is None:
+        return {"method": "", "path": ""}
+    return {
+        "method": str(getattr(request, "method", "") or ""),
+        "path": str(getattr(getattr(request, "url", None), "path", "") or ""),
+    }
 
 
 def auth_idle_timeout_minutes() -> int:
@@ -124,7 +140,14 @@ def _should_touch_session(last_seen: datetime | None, now: datetime) -> bool:
     return now - last_seen >= timedelta(seconds=AUTH_SESSION_TOUCH_THROTTLE_SECONDS)
 
 
-def _validate_auth_session(db: Session, user: User, token: str, *, touch: bool) -> None:
+def _validate_auth_session(
+    db: Session,
+    user: User,
+    token: str,
+    *,
+    touch: bool,
+    request: Request | None = None,
+) -> None:
     timeout = _auth_idle_timeout()
     if timeout is None:
         return
@@ -135,6 +158,18 @@ def _validate_auth_session(db: Session, user: User, token: str, *, touch: bool) 
         payload = _decode_session_value(row.value)
         last_seen = _parse_session_timestamp(payload.get("last_seen"))
         if last_seen and now - last_seen > timeout:
+            context = _request_log_context(request)
+            logger.warning(
+                "auth idle session expired user_id=%s email=%s token_hint=%s idle_seconds=%s timeout_seconds=%s touch=%s method=%s path=%s",
+                getattr(user, "id", None),
+                getattr(user, "email", ""),
+                _token_log_hint(token),
+                int((now - last_seen).total_seconds()),
+                int(timeout.total_seconds()),
+                bool(touch),
+                context["method"],
+                context["path"],
+            )
             if not settings.READ_ONLY_MODE:
                 db.delete(row)
                 _commit_session_change(db)
@@ -164,8 +199,18 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ) -> User:
-    email = verify_token(credentials.credentials)
+    token = credentials.credentials
+    verification = verify_token_with_reason(token)
+    email = verification.email
     if email is None:
+        context = _request_log_context(request)
+        logger.warning(
+            "auth token rejected reason=%s token_hint=%s method=%s path=%s",
+            verification.reason,
+            _token_log_hint(token),
+            context["method"],
+            context["path"],
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
@@ -184,7 +229,7 @@ def get_current_user(
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
 
-    _validate_auth_session(db, user, credentials.credentials, touch=_is_user_activity_request(request))
+    _validate_auth_session(db, user, token, touch=_is_user_activity_request(request), request=request)
     return user
 
 def get_current_admin_user(current_user: User = Depends(get_current_user)) -> User:
@@ -286,8 +331,40 @@ class PermissionChecker:
         return user
 
 
+class AnyPermissionChecker:
+    def __init__(self, *permissions: str):
+        self.permissions = [str(permission or "").strip() for permission in permissions if str(permission or "").strip()]
+
+    def __call__(self, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+        access = resolve_effective_access(user)
+        user_role = access.effective_role
+        user_category = access.permission_category
+        if not is_valid_role(user_role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Unknown role: {user_role}",
+            )
+        if access.full_access:
+            return user
+        if not self.permissions:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing permission requirement",
+            )
+        if not any(_has_permission(db, user_role, permission, category=user_category) for permission in self.permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Missing one of permissions: {', '.join(self.permissions)}",
+            )
+        return user
+
+
 def require_permission(permission: str) -> PermissionChecker:
     return PermissionChecker(permission)
+
+
+def require_any_permission(*permissions: str) -> AnyPermissionChecker:
+    return AnyPermissionChecker(*permissions)
 
 
 def has_permission(db: Session, role: str, permission: str) -> bool:
@@ -424,15 +501,26 @@ def _load_user_scope_rules(db: Session) -> Dict[str, Dict[str, List[str]]]:
     return normalized
 
 
-def _effective_scope_values(role_values: List[str], user_values: List[str]) -> tuple[List[str], bool]:
-    role_set = set(role_values)
-    user_set = set(user_values)
-    if role_set and user_set:
-        return sorted(role_set & user_set), True
-    if role_set:
-        return sorted(role_set), True
-    if user_set:
-        return sorted(user_set), True
+def _load_organization_project_scope(db: Session, user: User) -> List[str]:
+    organization_id = int(getattr(user, "organization_id", 0) or 0)
+    if organization_id <= 0:
+        return []
+    rows = (
+        db.query(OrganizationProject.project_code)
+        .filter(OrganizationProject.organization_id == organization_id)
+        .order_by(OrganizationProject.sort_order.asc(), OrganizationProject.project_code.asc())
+        .all()
+    )
+    return sorted({str(project_code or "").strip().upper() for (project_code,) in rows if str(project_code or "").strip()})
+
+
+def _effective_scope_values(*scope_values: List[str]) -> tuple[List[str], bool]:
+    scoped_sets = [set(values) for values in scope_values if values]
+    if scoped_sets:
+        effective = set(scoped_sets[0])
+        for values in scoped_sets[1:]:
+            effective &= values
+        return sorted(effective), True
     return [], False
 
 
@@ -450,8 +538,10 @@ def get_user_scope_filters(db: Session, user: User) -> Dict[str, Any]:
     category = access.permission_category
     role_scope = _load_scope_rules(db, category=category).get(role, {})
     user_scope = _load_user_scope_rules(db).get(str(user.id), {})
+    organization_projects = _load_organization_project_scope(db, user)
     projects, projects_restricted = _effective_scope_values(
         _normalize_scope_values(role_scope.get("projects")),
+        organization_projects,
         _normalize_scope_values(user_scope.get("projects")),
     )
     disciplines, disciplines_restricted = _effective_scope_values(

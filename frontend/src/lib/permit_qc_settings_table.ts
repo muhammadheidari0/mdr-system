@@ -15,6 +15,60 @@ export type PermitTemplateTableInput = {
   rowStatusBadge: (isActive: unknown) => string;
 };
 
+function metricChip(label: string, value: unknown, icon: string): string {
+  return `
+    <span class="permit-qc-metric-chip">
+      <span class="material-icons-round">${icon}</span>
+      <span>${label}</span>
+      <strong>${value}</strong>
+    </span>
+  `;
+}
+
+function actionMenu(label: string, items: Array<string | false | null | undefined>): string {
+  const visibleItems = items.filter((item): item is string => Boolean(item));
+  if (!visibleItems.length) return "";
+  const labelText = String(label || "").trim();
+  return `
+    <details class="permit-qc-action-menu${labelText ? "" : " is-icon-only"}">
+      <summary class="permit-qc-action-menu-trigger" title="${labelText || "عملیات"}" aria-label="${labelText || "عملیات"}">
+        <span class="material-icons-round">more_vert</span>
+        ${labelText ? `<span>${labelText}</span>` : ""}
+      </summary>
+      <div class="permit-qc-action-menu-panel">
+        ${visibleItems.join("")}
+      </div>
+    </details>
+  `;
+}
+
+function templateActionButton(action: string, templateId: number, icon: string, label: string, extraClass = ""): string {
+  return `
+    <button type="button" class="permit-qc-action-menu-item ${extraClass}" data-pqc-template-action="${action}" data-pqc-template-id="${templateId}">
+      <span class="material-icons-round">${icon}</span>
+      <span>${label}</span>
+    </button>
+  `;
+}
+
+function stationActionButton(action: string, templateId: number, stationId: number, icon: string, label: string, extraClass = ""): string {
+  return `
+    <button type="button" class="permit-qc-action-menu-item ${extraClass}" data-pqc-template-action="${action}" data-pqc-template-id="${templateId}" data-pqc-template-station-id="${stationId}">
+      <span class="material-icons-round">${icon}</span>
+      <span>${label}</span>
+    </button>
+  `;
+}
+
+function controlActionButton(attributes: string, icon: string, label: string, extraClass = ""): string {
+  return `
+    <button type="button" class="permit-qc-action-menu-item ${extraClass}" ${attributes}>
+      <span class="material-icons-round">${icon}</span>
+      <span>${label}</span>
+    </button>
+  `;
+}
+
 export function renderPermitTemplateTable(input: PermitTemplateTableInput): string {
   if (!input.rows.length) {
     return `<div class="permit-qc-empty">Template با این فیلترها یافت نشد.</div>`;
@@ -26,13 +80,9 @@ export function renderPermitTemplateTable(input: PermitTemplateTableInput): stri
         <thead>
           <tr>
             <th>نام Template</th>
-            <th>رسته</th>
-            <th>موضوع</th>
+            <th>دسته‌بندی</th>
             <th>محدوده کاربرد</th>
-            <th>اولویت</th>
-            <th>قوانین</th>
-            <th>ایستگاه‌ها</th>
-            <th>کنترل‌ها</th>
+            <th>ساختار</th>
             <th>وضعیت</th>
             <th>عملیات</th>
           </tr>
@@ -43,6 +93,13 @@ export function renderPermitTemplateTable(input: PermitTemplateTableInput): stri
               const id = Number(row.id || 0);
               const selected = id > 0 && id === Number(input.selectedTemplateId || 0);
               const topic = input.topicRowByCode(input.topics, row.topic_code);
+              const categoryLabel = input.topicCategoryLabel(topic);
+              const topicLabel = (topic ? input.topicLabel(topic) : "") || row.topic_label || row.topic_code || "-";
+              const assignmentTotal = input.assignmentCount(id);
+              const stationTotal = Number(row.station_count || input.asRows(row.stations).length || 0);
+              const checkTotal = Number(row.check_count || 0);
+              const activeToggleLabel = row.is_active === false ? "فعال کردن" : "غیرفعال کردن";
+              const activeToggleClass = row.is_active === false ? "" : "is-danger";
               return `
                 <tr class="${selected ? "is-selected" : ""}">
                   <td>
@@ -51,22 +108,36 @@ export function renderPermitTemplateTable(input: PermitTemplateTableInput): stri
                       ${input.advanced ? `<small>${input.esc(row.code || "-")}</small>` : ""}
                     </button>
                   </td>
-                  <td>${input.esc(input.topicCategoryLabel(topic))}</td>
-                  <td>${input.esc((topic ? input.topicLabel(topic) : "") || row.topic_label || row.topic_code || "-")}</td>
-                  <td><span class="permit-qc-scope-summary">${input.esc(input.templateScopeSummary(id))}</span></td>
-                  <td>${input.priorityBadge(input.templateTopPriority(id))}</td>
-                  <td>${input.assignmentCount(id)}</td>
-                  <td>${Number(row.station_count || input.asRows(row.stations).length || 0)}</td>
-                  <td>${Number(row.check_count || 0)}</td>
+                  <td>
+                    <div class="permit-qc-category-stack">
+                      <strong>${input.esc(categoryLabel || "-")}</strong>
+                      <span>${input.esc(topicLabel)}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="permit-qc-scope-stack">
+                      <span class="permit-qc-scope-summary">${input.esc(input.templateScopeSummary(id))}</span>
+                      ${input.priorityBadge(input.templateTopPriority(id))}
+                    </div>
+                  </td>
+                  <td>
+                    <div class="permit-qc-metric-stack">
+                      ${metricChip("قانون", assignmentTotal, "rule")}
+                      ${metricChip("ایستگاه", stationTotal, "account_tree")}
+                      ${metricChip("کنترل", checkTotal, "fact_check")}
+                    </div>
+                  </td>
                   <td>${input.rowStatusBadge(row.is_active)}</td>
                   <td>
                     <div class="permit-qc-table-actions">
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="view-template" data-pqc-template-id="${id}">مشاهده</button>
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="edit-template-row" data-pqc-template-id="${id}">ویرایش</button>
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="copy-template" data-pqc-template-id="${id}">کپی</button>
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="open-template-assignment-row" data-pqc-template-id="${id}">انتساب</button>
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="open-template-stations" data-pqc-template-id="${id}">ایستگاه‌ها</button>
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="toggle-template-active-row" data-pqc-template-id="${id}">${row.is_active === false ? "فعال" : "غیرفعال"}</button>
+                      ${actionMenu("", [
+                        templateActionButton("edit-template-row", id, "edit", "ویرایش", "is-primary"),
+                        templateActionButton("view-template", id, "visibility", "مشاهده"),
+                        templateActionButton("open-template-stations", id, "account_tree", "ایستگاه‌ها"),
+                        templateActionButton("open-template-assignment-row", id, "assignment_ind", "انتساب"),
+                        templateActionButton("copy-template", id, "content_copy", "کپی"),
+                        templateActionButton("toggle-template-active-row", id, row.is_active === false ? "check_circle" : "block", activeToggleLabel, activeToggleClass),
+                      ])}
                     </div>
                   </td>
                 </tr>
@@ -109,6 +180,7 @@ export function renderPermitStationTable(input: PermitStationTableInput): string
             <th>آیتم‌ها</th>
             <th>ترتیب</th>
             <th>اجباری</th>
+            <th>Hold Point</th>
             <th>وضعیت</th>
             <th>عملیات</th>
           </tr>
@@ -128,16 +200,17 @@ export function renderPermitStationTable(input: PermitStationTableInput): string
                   <td>${activeChecks}</td>
                   <td>${Number(station.sort_order || 0)}</td>
                   <td>${station.is_required ? "اجباری" : "اختیاری"}</td>
+                  <td>${station.is_hold_point ? '<span class="permit-qc-hold-badge">Hold Point</span>' : "-"}</td>
                   <td>${input.rowStatusBadge(station.is_active)}</td>
                   <td>
                     <div class="permit-qc-table-actions">
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="edit-station" data-pqc-template-id="${templateId}" data-pqc-template-station-id="${stationId}">ویرایش</button>
-                      <button type="button" class="btn-archive-icon" data-pqc-template-action="open-check-drawer" data-pqc-template-id="${templateId}" data-pqc-template-station-id="${stationId}">آیتم‌های کنترلی</button>
-                      ${
+                      ${stationActionButton("edit-station", templateId, stationId, "edit", "ویرایش", "is-primary")}
+                      ${actionMenu("عملیات", [
+                        stationActionButton("open-check-drawer", templateId, stationId, "fact_check", "آیتم‌های کنترلی"),
                         station.is_active !== false
-                          ? `<button type="button" class="btn-archive-icon" data-pqc-template-action="deactivate-station" data-pqc-template-id="${templateId}" data-pqc-template-station-id="${stationId}">غیرفعال</button>`
-                          : ""
-                      }
+                          ? stationActionButton("deactivate-station", templateId, stationId, "block", "غیرفعال", "is-danger")
+                          : "",
+                      ].filter(Boolean))}
                     </div>
                   </td>
                 </tr>
@@ -200,12 +273,12 @@ export function renderPermitControlItemTable(input: PermitControlItemTableInput)
                   <td>${input.rowStatusBadge(row.is_active)}</td>
                   <td>
                     <div class="permit-qc-table-actions">
-                      <button type="button" class="btn-archive-icon" data-pqc-control-item-select="${id}">ویرایش</button>
-                      ${
+                      ${controlActionButton(`data-pqc-control-item-select="${id}"`, "edit", "ویرایش", "is-primary")}
+                      ${actionMenu("عملیات", [
                         row.is_active !== false
-                          ? `<button type="button" class="btn-archive-icon" data-pqc-template-action="deactivate-control-item" data-pqc-control-item-id="${id}">غیرفعال</button>`
-                          : ""
-                      }
+                          ? controlActionButton(`data-pqc-template-action="deactivate-control-item" data-pqc-control-item-id="${id}"`, "block", "غیرفعال", "is-danger")
+                          : "",
+                      ].filter(Boolean))}
                     </div>
                   </td>
                 </tr>

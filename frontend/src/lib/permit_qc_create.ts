@@ -15,13 +15,10 @@ export function buildCatalogScope(input: PermitQcCatalogScopeInput): Record<stri
   const source = input.source || "form";
   const selectedScope = input.selected_scope || {};
   const lockedProject = norm(selectedScope.project_code);
-  const lockedDiscipline = norm(selectedScope.discipline_code);
   const projectCode = norm(input.project_code);
-  const disciplineCode = norm(input.discipline_code);
   const workProjectCode = source === "form" ? projectCode || lockedProject : projectCode;
   return {
     project_code: source === "form" ? lockedProject || null : projectCode || null,
-    discipline_code: source === "form" ? lockedDiscipline || disciplineCode || null : disciplineCode || null,
     work_project_code: source === "form" ? workProjectCode || null : null,
     topic_code: norm(input.topic_code) || null,
     work_package: norm(input.work_package) || null,
@@ -39,7 +36,6 @@ export function buildCreatePayload(moduleKey: string, payload: Record<string, un
     elevation_start: norm(payload.elevation_start) || null,
     elevation_end: norm(payload.elevation_end) || null,
     project_code: upper(payload.project_code),
-    discipline_code: upper(payload.discipline_code),
     topic_code: upper(payload.topic_code) || null,
     work_package: upper(payload.work_package) || null,
     organization_contract_id: toInt(payload.organization_contract_id),

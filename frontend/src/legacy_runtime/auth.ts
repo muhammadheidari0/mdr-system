@@ -445,6 +445,37 @@ async function fetchWithAuth(url, options = {}) {
         return fallbackMs;
     }
 
+    async function readErrorMessage(response, fallback) {
+        try {
+            const data = await response.clone().json();
+            const raw = data && (data.detail || data.message || data.error);
+            if (Array.isArray(raw)) {
+                const text = raw
+                    .map((item) => {
+                        if (typeof item === 'string') return item;
+                        if (item && typeof item === 'object') return item.msg || item.message || JSON.stringify(item);
+                        return String(item || '');
+                    })
+                    .filter(Boolean)
+                    .join('\n');
+                if (text.trim()) return text.trim();
+            }
+            if (raw && typeof raw === 'object') {
+                return raw.message || raw.msg || JSON.stringify(raw);
+            }
+            const text = String(raw || '').trim();
+            if (text) return text;
+        } catch (e) {
+            try {
+                const text = String(await response.clone().text()).trim();
+                if (text) return text;
+            } catch (ignored) {
+                // Keep the fallback below.
+            }
+        }
+        return fallback;
+    }
+
     try {
         let response = null;
         let attempt = 0;
@@ -470,8 +501,11 @@ async function fetchWithAuth(url, options = {}) {
         }
 
         if (response.status === 403) {
-            UI.error('You do not have permission for this action.');
-            throw new Error('Forbidden');
+            const message = await readErrorMessage(response, 'You do not have permission for this action.');
+            UI.error(message);
+            const error = new Error(message);
+            error.name = 'Forbidden';
+            throw error;
         }
 
         if (response.status === 429) {
@@ -494,7 +528,8 @@ async function fetchWithAuth(url, options = {}) {
 
         return response;
     } catch (error) {
-        if (error.message !== 'Unauthorized' && error.message !== 'Forbidden') {
+        const isAbortError = error && (error.name === 'AbortError' || String(error.message || '').toLowerCase().includes('aborted'));
+        if (!isAbortError && error.message !== 'Unauthorized' && error.message !== 'Forbidden' && error.name !== 'Forbidden') {
             console.error('Network Error:', error);
             UI.error('Network error! Please check your connection.');
         }

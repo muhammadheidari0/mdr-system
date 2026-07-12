@@ -30,6 +30,15 @@ const STATUS_LABELS: Record<string, string> = {
   SUBMITTED: "ارسال شده",
   RETURNED: "برگشت شده",
   RESPONDED: "پاسخ داده شده",
+  RECEIPT_SUBMITTED: "دریافت ارسال شده",
+  RECEIPT_RETURNED: "اصلاح دریافت",
+  RECEIPT_CONFIRMED: "دریافت نهایی تایید شد",
+};
+const ESTIMATE_STATUS_LABELS: Record<string, string> = {
+  DRAFT: "Ù¾ÛŒØ´ Ù†ÙˆÛŒØ³",
+  SUBMITTED: "Ø§Ø±Ø³Ø§Ù„ Ø´Ø¯Ù‡",
+  RETURNED: "Ø¨Ø±Ú¯Ø´Øª Ø´Ø¯Ù‡",
+  APPROVED: "ØªØ§ÛŒÛŒØ¯ Ø´Ø¯Ù‡",
 };
 const REVIEW_LABELS: Record<string, string> = {
   APPROVED: "تایید",
@@ -166,14 +175,26 @@ function projectScopedCatalogRows(catalog: any, key: string, projectCode: unknow
 function projectBlockSelectHtml(catalog: any, projectCode: unknown, selected: unknown, editable: boolean): string {
   const current = String(selected ?? "");
   const options = projectScopedCatalogRows(catalog, "blocks", projectCode).map((row) => {
-    const value = String(row?.code || "");
+    const value = String(row?.code || "").trim();
     const label = String(row?.label || row?.code || "").trim() || value;
     return `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(label)}</option>`;
   });
   if (current && !options.some((option) => option.includes(`value="${esc(current)}"`))) {
     options.unshift(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
   }
-  return `<select class="form-control" data-mr-item-field="usage_location" ${editable ? "" : "disabled"}><option value="">بلوک مصرف</option>${options.join("")}</select>`;
+  return `<select class="form-control" data-mr-item-field="usage_block" ${editable ? "" : "disabled"}><option value="">بلوک مصرف</option>${options.join("")}</select>`;
+}
+function projectLocationSelectHtml(catalog: any, projectCode: unknown, selected: unknown, editable: boolean): string {
+  const current = String(selected ?? "");
+  const options = projectScopedCatalogRows(catalog, "locations", projectCode).map((row) => {
+    const value = String(row?.label || "").trim();
+    const label = String(row?.label || "").trim() || value;
+    return `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(label)}</option>`;
+  });
+  if (current && !options.some((option) => option.includes(`value="${esc(current)}"`))) {
+    options.unshift(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
+  }
+  return `<select class="form-control" data-mr-item-field="usage_location" ${editable ? "" : "disabled"}><option value="">محل مصرف</option>${options.join("")}</select>`;
 }
 function projectFloorSelectHtml(catalog: any, projectCode: unknown, selected: unknown, editable: boolean): string {
   const current = String(selected ?? "");
@@ -259,7 +280,12 @@ function kindClass(code: unknown): string {
 function actionMenu(row: any, moduleKey: string): string {
   const id = esc(row.id);
   const status = upper(row.status_code);
+  const kind = upper(row.request_kind);
+  const reviewResult = upper(row.review_result_code);
   const canContractorEdit = isContractor(moduleKey) && ["DRAFT", "RETURNED"].includes(status);
+  const canConsultantReview = isConsultant(moduleKey) && status === "SUBMITTED";
+  const canContractorReceipt = isContractor(moduleKey) && kind === "ISSUE_TO_CONTRACTOR" && ["RESPONDED", "RECEIPT_RETURNED"].includes(status) && reviewResult !== "REJECTED";
+  const canConsultantReceiptReview = isConsultant(moduleKey) && kind === "ISSUE_TO_CONTRACTOR" && status === "RECEIPT_SUBMITTED";
   return `
     <div class="mr-row-actions" data-mr-row-menu>
       <button type="button" class="mr-icon-btn" data-mr-action="toggle-row-menu" aria-expanded="false" title="عملیات">
@@ -269,6 +295,9 @@ function actionMenu(row: any, moduleKey: string): string {
         <button type="button" data-mr-action="detail" data-id="${id}"><span class="material-icons-round">visibility</span>مشاهده</button>
         ${canContractorEdit ? `<button type="button" data-mr-action="edit" data-id="${id}"><span class="material-icons-round">edit</span>ویرایش</button>` : ""}
         ${canContractorEdit ? `<button type="button" data-mr-action="submit-row" data-id="${id}"><span class="material-icons-round">send</span>ارسال</button>` : ""}
+        ${canConsultantReview ? `<button type="button" data-mr-action="review" data-id="${id}"><span class="material-icons-round">rate_review</span>بررسی / پاسخ</button>` : ""}
+        ${canContractorReceipt ? `<button type="button" data-mr-action="receipt" data-id="${id}"><span class="material-icons-round">inventory</span>ثبت مقدار دریافتی</button>` : ""}
+        ${canConsultantReceiptReview ? `<button type="button" data-mr-action="receipt-review" data-id="${id}"><span class="material-icons-round">fact_check</span>تایید دریافت</button>` : ""}
         <button type="button" data-mr-action="print" data-id="${id}"><span class="material-icons-round">print</span>چاپ</button>
       </div>
     </div>
@@ -334,6 +363,66 @@ async function loadRows(root: HTMLElement, key: string, moduleKey: string, deps:
   renderRows(root, key, moduleKey);
   renderFilterChips(root, catalog);
 }
+function estimateActionMenu(row: any, moduleKey: string): string {
+  const id = esc(row.id);
+  const status = upper(row.status_code);
+  const canContractorEdit = isContractor(moduleKey) && ["DRAFT", "RETURNED"].includes(status);
+  const canConsultantReview = isConsultant(moduleKey) && status === "SUBMITTED";
+  return `
+    <div class="mr-row-actions" data-me-row-menu>
+      <button type="button" class="mr-icon-btn" data-me-action="toggle-row-menu" aria-expanded="false" title="Ø¹Ù…Ù„ÛŒØ§Øª">
+        <span class="material-icons-round">more_horiz</span>
+      </button>
+      <div class="mr-action-menu">
+        <button type="button" data-me-action="detail" data-id="${id}"><span class="material-icons-round">visibility</span>Ù…Ø´Ø§Ù‡Ø¯Ù‡</button>
+        <button type="button" data-me-action="print" data-id="${id}"><span class="material-icons-round">print</span>چاپ</button>
+        ${canContractorEdit ? `<button type="button" data-me-action="edit" data-id="${id}"><span class="material-icons-round">edit</span>ÙˆÛŒØ±Ø§ÛŒØ´</button>` : ""}
+        ${canContractorEdit ? `<button type="button" data-me-action="submit-row" data-id="${id}"><span class="material-icons-round">send</span>Ø§Ø±Ø³Ø§Ù„</button>` : ""}
+        ${canConsultantReview ? `<button type="button" data-me-action="review" data-id="${id}"><span class="material-icons-round">rate_review</span>Ø¨Ø±Ø±Ø³ÛŒ / ØªØ§ÛŒÛŒØ¯</button>` : ""}
+      </div>
+    </div>
+  `;
+}
+function renderEstimateRows(root: HTMLElement, key: string, moduleKey: string): void {
+  const rows = asArray(state[key]?.estimateRows);
+  const tbody = q(root, "[data-me-tbody]");
+  if (!tbody) return;
+  if (state[key]?.estimateLoading) {
+    tbody.innerHTML = `<tr><td colspan="8"><div class="mr-state-row"><span class="material-icons-round">sync</span>Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Ø¨Ø±Ø¢ÙˆØ±Ø¯Ù‡Ø§...</div></td></tr>`;
+    return;
+  }
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="8"><div class="mr-state-row is-empty"><span class="material-icons-round">summarize</span><strong>Ø¨Ø±Ø¢ÙˆØ±Ø¯ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª</strong><small>Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­ Ø±Ø§ Ø§Ø² Ø¯Ú©Ù…Ù‡ Ø¨Ø§Ù„Ø§ Ø«Ø¨Øª Ú©Ù†ÛŒØ¯.</small></div></td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map((row) => {
+    const status = upper(row.status_code);
+    return `
+      <tr class="mr-list-row" data-me-row data-id="${esc(row.id)}">
+        <td data-label="Ø´Ù…Ø§Ø±Ù‡"><strong class="mono">${esc(row.estimate_no)}</strong><small>${esc(row.contract_number || "")}</small></td>
+        <td data-label="Ù¾Ø±ÙˆÚ˜Ù‡">${esc(row.project_code || "-")}</td>
+        <td data-label="Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±">${esc(row.organization_name || "-")}</td>
+        <td data-label="ÙˆØ¶Ø¹ÛŒØª"><span class="mr-status-badge ${statusClass(status)}">${esc(ESTIMATE_STATUS_LABELS[status] || status)}</span></td>
+        <td data-label="Ø¢ÛŒØªÙ…">${esc(row.item_count || 0)}</td>
+        <td data-label="ØªØ§Ø±ÛŒØ®">${esc(formatDay(row.estimate_date))}</td>
+        <td data-label="Ù…Ø´Ø§ÙˆØ±">${esc(row.approver_org_name || "-")}</td>
+        <td data-label="Ø¹Ù…Ù„ÛŒØ§Øª">${estimateActionMenu(row, moduleKey)}</td>
+      </tr>
+    `;
+  }).join("");
+}
+async function loadEstimateRows(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<void> {
+  await ensureCatalog(key, moduleKey, deps);
+  state[key].estimateLoading = true;
+  renderEstimateRows(root, key, moduleKey);
+  const params = new URLSearchParams();
+  params.set("module_key", normalize(moduleKey));
+  params.set("limit", "200");
+  const body = await fetchJson(deps, `/api/v1/material-estimates/list?${params.toString()}`);
+  state[key].estimateRows = asArray(body.data);
+  state[key].estimateLoading = false;
+  renderEstimateRows(root, key, moduleKey);
+}
 function renderShell(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps, catalog: any): void {
   if (root.dataset.mrReady === "1") return;
   root.dataset.mrReady = "1";
@@ -343,15 +432,39 @@ function renderShell(root: HTMLElement, key: string, moduleKey: string, deps: Ma
       <section class="mr-hero">
         <div class="mr-hero-copy">
           <span class="mr-eyebrow">گردش مصالح پیمانکار</span>
-          <h3><span class="material-icons-round">inventory_2</span> درخواست مصالح</h3>
+          <h3><span class="material-icons-round">inventory_2</span> مدیریت مصالح</h3>
           <p>ثبت درخواست خروج مصالح به پیمانکار یا تایید ورود مصالح پیمانکار به انبار کارفرما.</p>
         </div>
         <div class="mr-hero-actions">
-          ${canCreate ? `<button type="button" class="btn btn-primary" data-mr-action="new"><span class="material-icons-round">add</span> درخواست جدید</button>` : ""}
           <button type="button" class="btn" data-mr-action="reload"><span class="material-icons-round">refresh</span> به روزرسانی</button>
         </div>
       </section>
 
+      <nav class="mr-main-tabs" data-mr-main-tabs>
+        <button type="button" class="mr-main-tab" data-mr-main-tab="estimates"><span class="material-icons-round">summarize</span> Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</button>
+        <button type="button" class="mr-main-tab is-active" data-mr-main-tab="requests"><span class="material-icons-round">inventory_2</span> Ø¯Ø±Ø®ÙˆØ§Ø³Øª Ù…ØµØ§Ù„Ø­</button>
+      </nav>
+
+      <section class="mr-main-panel" data-mr-main-panel="estimates">
+        <section class="mr-table-card">
+          <div class="mr-table-head">
+            <div><strong>Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</strong><small>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø± Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ø±Ø§ Ø«Ø¨Øª Ù…ÛŒâ€ŒÚ©Ù†Ø¯ Ùˆ Ù…Ø´Ø§ÙˆØ± Ù…Ù‚Ø¯Ø§Ø± ØªØ§ÛŒÛŒØ¯ÛŒ Ø±Ø§ Ø¨Ø±Ø±Ø³ÛŒ Ù…ÛŒâ€ŒÚ©Ù†Ø¯.</small></div>
+            <div>${canCreate ? `<button type="button" class="btn btn-primary" data-me-action="new"><span class="material-icons-round">add</span> Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</button>` : ""}</div>
+          </div>
+          <div class="mr-table-wrap">
+            <table class="mr-table">
+              <thead>
+                <tr>
+                  <th>Ø´Ù…Ø§Ø±Ù‡</th><th>Ù¾Ø±ÙˆÚ˜Ù‡</th><th>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</th><th>ÙˆØ¶Ø¹ÛŒØª</th><th>Ø¢ÛŒØªÙ…</th><th>ØªØ§Ø±ÛŒØ®</th><th>Ù…Ø´Ø§ÙˆØ±</th><th>Ø¹Ù…Ù„ÛŒØ§Øª</th>
+                </tr>
+              </thead>
+              <tbody data-me-tbody><tr><td colspan="8"><div class="mr-state-row"><span class="material-icons-round">sync</span>Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ...</div></td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section class="mr-main-panel is-active" data-mr-main-panel="requests">
       <section class="mr-toolbar-card">
         <div class="mr-filter-toolbar">
           <label class="mr-search-field"><span class="material-icons-round">search</span><input class="form-control" data-mr-filter="q" placeholder="جستجو در شماره، توضیح، محل مصرف..."></label>
@@ -382,6 +495,7 @@ function renderShell(root: HTMLElement, key: string, moduleKey: string, deps: Ma
       <section class="mr-table-card">
         <div class="mr-table-head">
           <div><strong>فهرست درخواست‌ها</strong><small>برای مشاهده جزئیات روی ردیف کلیک کنید.</small></div>
+          <div>${canCreate ? `<button type="button" class="btn btn-primary" data-mr-action="new"><span class="material-icons-round">add</span> درخواست جدید مصالح</button>` : ""}</div>
         </div>
         <div class="mr-table-wrap">
           <table class="mr-table">
@@ -393,6 +507,7 @@ function renderShell(root: HTMLElement, key: string, moduleKey: string, deps: Ma
             <tbody data-mr-tbody><tr><td colspan="9"><div class="mr-state-row"><span class="material-icons-round">sync</span>در حال بارگذاری...</div></td></tr></tbody>
           </table>
         </div>
+      </section>
       </section>
       <div class="mr-drawer-host" data-mr-drawer></div>
     </div>
@@ -427,6 +542,11 @@ function materialRowsForFilters(catalog: any, category: unknown, mainGroup: unkn
 function materialLabel(row: any): string {
   return String(row?.label || row?.code || "").trim();
 }
+function materialByCode(catalog: any, code: unknown): any | null {
+  const needle = upper(code);
+  if (!needle) return null;
+  return asArray(catalog.material_catalog).find((material) => upper(material?.code) === needle) || null;
+}
 function materialOptionValue(row: any): string {
   const label = materialLabel(row);
   const code = String(row?.code || "").trim();
@@ -445,7 +565,7 @@ function materialDatalistOptions(rows: any[]): string {
 function materialDisplayValue(catalog: any, item: any): string {
   const code = upper(item?.material_code);
   if (!code) return "";
-  const row = asArray(catalog.material_catalog).find((material) => upper(material?.code) === code);
+  const row = materialByCode(catalog, code);
   return materialLabel(row) || String(item?.material_code || "");
 }
 function materialComboHtml(catalog: any, item: any, editable: boolean, rowScope: string): string {
@@ -477,17 +597,19 @@ function renderItemRows(items: any[], catalog: any, editable: boolean, reviewabl
     const result = upper(item?.review_result_code);
     const rowScope = String(rowId || `new-${index + 1}`);
     const needById = `mr-need-by-${safeDomId(stateKey)}-${safeDomId(rowScope)}`;
+    const unitValue = item?.unit || materialByCode(catalog, item?.material_code)?.unit || "";
     return `
       <tr data-mr-item-row data-item-id="${esc(rowId)}">
         <td class="mr-row-num">${index + 1}</td>
         <td>${materialCategorySelectHtml(catalog, item, editable)}</td>
         <td>${materialMainGroupSelectHtml(catalog, item, editable)}</td>
         <td class="mr-material-cell">${materialComboHtml(catalog, item, editable, rowScope)}</td>
-        <td class="mr-spec-cell"><textarea class="form-control mr-spec-textarea" rows="2" data-mr-item-field="technical_specs" ${editable ? "" : "readonly"}>${esc(item?.technical_specs)}</textarea></td>
-        <td><input class="form-control" data-mr-item-field="unit" value="${esc(item?.unit)}" readonly></td>
+        <td class="mr-spec-cell"><textarea class="form-control mr-spec-textarea" rows="2" data-mr-item-field="technical_specs" ${editable ? "" : "readonly"}>${esc(item?.technical_specs)}</textarea>${item?.estimate_warning?.message ? `<small class="mr-estimate-warning"><span class="material-icons-round">warning</span>${esc(item.estimate_warning.message)}</small>` : item?.estimate_reference ? `<small class="mr-estimate-reference">Ø¨Ø±Ø¢ÙˆØ±Ø¯: ${esc(item.estimate_reference.approved_estimate_quantity ?? "-")} Â· Ù…Ø§Ù†Ø¯Ù‡: ${esc(item.estimate_reference.estimated_remaining_quantity ?? "-")}</small>` : ""}</td>
+        <td class="mr-unit-cell"><input class="form-control mr-unit-input" data-mr-item-field="unit" value="${esc(unitValue)}" readonly></td>
         <td class="mr-qty-cell"><input class="form-control mr-qty-input" type="number" step="0.001" data-mr-item-field="requested_quantity" value="${esc(item?.requested_quantity)}" ${editable ? "" : "readonly"}></td>
         <td class="mr-date-cell"><input id="${esc(needById)}" class="form-control" type="date" data-mr-item-field="need_by_date" value="${esc(String(item?.need_by_date || "").slice(0, 10))}" ${editable ? "" : "readonly"}></td>
-        <td>${projectBlockSelectHtml(catalog, projectCode, item?.usage_location, editable)}</td>
+        <td>${projectBlockSelectHtml(catalog, projectCode, item?.usage_block, editable)}</td>
+        <td>${projectLocationSelectHtml(catalog, projectCode, item?.usage_location, editable)}</td>
         <td>${projectFloorSelectHtml(catalog, projectCode, item?.work_package, editable)}</td>
         <td>
           ${reviewable ? `
@@ -504,7 +626,221 @@ function renderItemRows(items: any[], catalog: any, editable: boolean, reviewabl
     `;
   }).join("");
 }
-function drawerActions(status: string, editable: boolean, reviewable: boolean, hasId: boolean): string {
+function defaultEstimate(moduleKey: string, deps: MaterialRequestsUiDeps): any {
+  const catalog = state[keyOf(moduleKey, "material-requests")]?.catalog || {};
+  const userOrgId = getUserOrgId(deps);
+  const organization = asArray(catalog.organizations).find((row) => Number(row?.id || 0) === userOrgId) || asArray(catalog.organizations)[0] || {};
+  const approver = asArray(catalog.approver_organizations)[0] || {};
+  return {
+    status_code: "DRAFT",
+    priority: "NORMAL",
+    project_code: asArray(catalog.projects)[0]?.code || "",
+    organization_id: organization?.id || userOrgId || "",
+    approver_org_id: approver?.approver_org_id || approver?.organization_id || "",
+    items: [{ sort_order: 0, estimated_quantity: 0 }],
+  };
+}
+function renderEstimateItemRows(items: any[], catalog: any, editable: boolean, reviewable: boolean, projectCode: unknown, stateKey: string): string {
+  const rows = asArray(items).length ? asArray(items) : [{}];
+  return rows.map((item, index) => {
+    const rowId = item?.id || "";
+    const rowScope = String(rowId || `estimate-new-${index + 1}`);
+    const needById = `me-need-by-${safeDomId(stateKey)}-${safeDomId(rowScope)}`;
+    const unitValue = item?.unit || materialByCode(catalog, item?.material_code)?.unit || "";
+    return `
+      <tr data-me-item-row data-mr-item-row data-item-id="${esc(rowId)}">
+        <td class="mr-row-num">${index + 1}</td>
+        <td>${materialCategorySelectHtml(catalog, item, editable)}</td>
+        <td>${materialMainGroupSelectHtml(catalog, item, editable)}</td>
+        <td class="mr-material-cell">${materialComboHtml(catalog, item, editable, rowScope)}</td>
+        <td class="mr-spec-cell"><textarea class="form-control mr-spec-textarea" rows="2" data-mr-item-field="technical_specs" ${editable ? "" : "readonly"}>${esc(item?.technical_specs)}</textarea></td>
+        <td class="mr-unit-cell"><input class="form-control mr-unit-input" data-mr-item-field="unit" value="${esc(unitValue)}" readonly></td>
+        <td class="mr-qty-cell"><input class="form-control mr-qty-input" type="number" step="0.001" data-me-item-field="estimated_quantity" value="${esc(item?.estimated_quantity)}" ${editable ? "" : "readonly"}></td>
+        <td class="mr-date-cell"><input id="${esc(needById)}" class="form-control" type="date" data-mr-item-field="need_by_date" value="${esc(String(item?.need_by_date || "").slice(0, 10))}" ${editable ? "" : "readonly"}></td>
+        <td>${projectBlockSelectHtml(catalog, projectCode, item?.usage_block, editable)}</td>
+        <td>${projectLocationSelectHtml(catalog, projectCode, item?.usage_location, editable)}</td>
+        <td>${projectFloorSelectHtml(catalog, projectCode, item?.work_package, editable)}</td>
+        <td class="mr-qty-cell"><input class="form-control mr-qty-input" type="number" step="0.001" data-me-review-field="approved_quantity" value="${esc(item?.approved_quantity ?? item?.estimated_quantity ?? "")}" ${reviewable ? "" : "readonly"}></td>
+        <td class="mr-review-note-cell"><textarea class="form-control mr-review-note-textarea" rows="2" data-me-review-field="review_note" ${reviewable ? "" : "readonly"}>${esc(item?.review_note)}</textarea></td>
+        <td>${editable ? `<button type="button" class="mr-icon-btn is-danger" data-me-action="delete-item" title="Ø­Ø°Ù Ø±Ø¯ÛŒÙ"><span class="material-icons-round">delete</span></button>` : ""}</td>
+      </tr>
+    `;
+  }).join("");
+}
+function estimateDrawerActions(mode: string, moduleKey: string, status: string, editable: boolean, reviewable: boolean, hasId: boolean): string {
+  const normalizedMode = normalize(mode) || "detail";
+  const canContractorEdit = hasId && normalizedMode === "detail" && isContractor(moduleKey) && ["DRAFT", "RETURNED"].includes(status);
+  const canConsultantReview = hasId && normalizedMode === "detail" && isConsultant(moduleKey) && status === "SUBMITTED";
+  if (normalizedMode === "detail") {
+    return `
+      ${hasId ? `<button type="button" class="btn" data-me-action="print"><span class="material-icons-round">print</span> چاپ</button>` : ""}
+      ${canContractorEdit ? `<button type="button" class="btn btn-primary" data-me-action="edit"><span class="material-icons-round">edit</span> ÙˆÛŒØ±Ø§ÛŒØ´</button>` : ""}
+      ${canConsultantReview ? `<button type="button" class="btn btn-primary" data-me-action="review"><span class="material-icons-round">rate_review</span> Ø¨Ø±Ø±Ø³ÛŒ / ØªØ§ÛŒÛŒØ¯</button>` : ""}
+    `;
+  }
+  return `
+    ${hasId ? `<button type="button" class="btn" data-me-action="print"><span class="material-icons-round">print</span> چاپ</button>` : ""}
+    ${editable ? `<button type="button" class="btn btn-primary" data-me-action="save"><span class="material-icons-round">save</span> Ø°Ø®ÛŒØ±Ù‡</button>` : ""}
+    ${editable ? `<button type="button" class="btn btn-primary" data-me-action="submit"><span class="material-icons-round">send</span> Ø§Ø±Ø³Ø§Ù„</button>` : ""}
+    ${reviewable ? `<button type="button" class="btn" data-me-action="return"><span class="material-icons-round">reply</span> Ø¨Ø±Ú¯Ø´Øª</button>` : ""}
+    ${reviewable ? `<button type="button" class="btn btn-primary" data-me-action="approve"><span class="material-icons-round">verified</span> ØªØ§ÛŒÛŒØ¯</button>` : ""}
+  `;
+}
+function renderEstimateReadonly(catalog: any, data: any): string {
+  const rows = asArray(data?.items);
+  return `
+    <div class="mr-detail-view" data-me-readonly-detail>
+      <section class="mr-detail-summary">
+        <div>
+          <span class="mr-kind-badge">Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</span>
+          <h4>${esc(data?.estimate_no || "Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ")}</h4>
+          <p>${esc(ESTIMATE_STATUS_LABELS[upper(data?.status_code)] || data?.status_code || "-")} Â· ${esc(data?.project_code || "-")}</p>
+        </div>
+        <div class="mr-detail-summary-meta">
+          <span><b>${esc(data?.organization_name || "-")}</b> Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</span>
+          <span><b>${esc(formatDay(data?.estimate_date))}</b> ØªØ§Ø±ÛŒØ®</span>
+          <span><b>${esc(rows.length)}</b> Ø¢ÛŒØªÙ…</span>
+        </div>
+      </section>
+      ${detailNoteHtml("ØªÙˆØ¶ÛŒØ­Ø§Øª Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±", data?.contractor_note)}
+      ${detailNoteHtml("ØªÙˆØ¶ÛŒØ­Ø§Øª Ù…Ø´Ø§ÙˆØ±", data?.reviewer_note)}
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ø¨Ø±Ø¢ÙˆØ±Ø¯</strong></div>
+        <div class="mr-detail-items">
+          <table>
+            <thead><tr><th>#</th><th>Ø±Ø´ØªÙ‡</th><th>Ú¯Ø±ÙˆÙ‡ Ø§ØµÙ„ÛŒ</th><th>Ù…ØµØ§Ù„Ø­</th><th>Ù…Ø´Ø®ØµØ§Øª</th><th>ÙˆØ§Ø­Ø¯</th><th>Ù…Ù‚Ø¯Ø§Ø± Ø¨Ø±Ø¢ÙˆØ±Ø¯ÛŒ</th><th>Ù…Ù‚Ø¯Ø§Ø± ØªØ§ÛŒÛŒØ¯ÛŒ</th><th>Ù…Ø­Ù„ Ù…ØµØ±Ù</th><th>Ù†Ø¸Ø±</th></tr></thead>
+            <tbody>
+              ${rows.map((item, index) => `
+                <tr>
+                  <td class="mr-row-num">${index + 1}</td>
+                  <td>${esc(displayValue(item?.category))}</td>
+                  <td>${esc(displayValue(item?.main_group))}</td>
+                  <td><strong>${esc(detailMaterialLabel(catalog, item))}</strong><small>${esc(displayValue(item?.material_code, ""))}</small></td>
+                  <td>${esc(displayValue(item?.technical_specs))}</td>
+                  <td>${esc(displayValue(item?.unit))}</td>
+                  <td>${esc(displayValue(item?.estimated_quantity))}</td>
+                  <td>${esc(displayValue(item?.approved_quantity))}</td>
+                  <td>${esc([item?.usage_block, item?.usage_location, item?.work_package].map((part) => displayValue(part, "")).filter(Boolean).join(" / ") || "-")}</td>
+                  <td>${esc(displayValue(item?.review_note))}</td>
+                </tr>
+              `).join("") || `<tr><td colspan="10"><div class="mr-state-row is-empty">Ø¢ÛŒØªÙ…ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div></td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>Ú¯Ø±Ø¯Ø´ Ùˆ Ù†Ø¸Ø±Ø§Øª</strong></div>
+        <div class="mr-timeline-grid">
+          <div data-me-timeline class="mr-list-state">Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Ú¯Ø±Ø¯Ø´...</div>
+          <div data-me-comments class="mr-list-state">Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Ú©Ø§Ù…Ù†Øªâ€ŒÙ‡Ø§...</div>
+        </div>
+      </section>
+    </div>
+  `;
+}
+function renderEstimateForm(catalog: any, data: any, editable: boolean, reviewable: boolean, deps: MaterialRequestsUiDeps, key: string): string {
+  const organizationId = data?.organization_id || getUserOrgId(deps) || "";
+  return `
+    <section class="mr-form-section is-wide">
+      <div class="mr-section-head"><strong>Ù…Ø´Ø®ØµØ§Øª Ø¨Ø±Ø¢ÙˆØ±Ø¯</strong></div>
+      <div class="mr-field-grid">
+        <label class="mr-field">Ø§ÙˆÙ„ÙˆÛŒØª<select class="form-control" data-me-field="priority" ${editable ? "" : "disabled"}>${["LOW", "NORMAL", "HIGH", "URGENT"].map((code) => `<option value="${code}"${upper(data?.priority || "NORMAL") === code ? " selected" : ""}>${esc(PRIORITY_LABELS[code])}</option>`).join("")}</select></label>
+        <label class="mr-field">Ù¾Ø±ÙˆÚ˜Ù‡<select class="form-control" data-me-field="project_code" ${editable ? "" : "disabled"}>${optionHtml(catalog.projects, "code", "name", data?.project_code)}</select></label>
+        <label class="mr-field">Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±<select class="form-control" data-me-field="organization_id" ${editable ? "" : "disabled"}>${optionHtml(catalog.organizations, "id", "name", organizationId)}</select></label>
+        <label class="mr-field">Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯<select class="form-control" data-me-field="organization_contract_id" ${editable ? "" : "disabled"}>${contractOptionHtml(catalog.contracts, data?.organization_contract_id, organizationId)}</select></label>
+        <label class="mr-field">Ù…Ø´Ø§ÙˆØ± ØªØ§ÛŒÛŒØ¯Ú©Ù†Ù†Ø¯Ù‡<select class="form-control" data-me-field="approver_org_id" ${editable ? "" : "disabled"}>${optionHtml(catalog.approver_organizations, "approver_org_id", "name", data?.approver_org_id, "Ù…Ø³ÛŒØ± ØªØ§ÛŒÛŒØ¯...")}</select></label>
+      </div>
+    </section>
+    <section class="mr-form-section is-wide">
+      <div class="mr-section-head"><strong>ØªÙˆØ¶ÛŒØ­Ø§Øª Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</strong></div>
+      <textarea class="form-control" rows="3" data-me-field="contractor_note" ${editable ? "" : "readonly"}>${esc(data?.contractor_note)}</textarea>
+    </section>
+    <section class="mr-form-section is-wide">
+      <div class="mr-section-head"><strong>Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§ÛŒ Ø¨Ø±Ø¢ÙˆØ±Ø¯</strong>${editable ? `<button type="button" class="btn" data-me-action="add-item"><span class="material-icons-round">add</span> Ø§ÙØ²ÙˆØ¯Ù† Ø±Ø¯ÛŒÙ</button>` : ""}</div>
+      <div class="mr-items-scroll">
+        <table class="mr-items-table">
+          <thead><tr><th>#</th><th>Ø±Ø´ØªÙ‡</th><th>Ú¯Ø±ÙˆÙ‡ Ø§ØµÙ„ÛŒ</th><th>Ù…ØµØ§Ù„Ø­</th><th>Ù…Ø´Ø®ØµØ§Øª</th><th>ÙˆØ§Ø­Ø¯</th><th>Ù…Ù‚Ø¯Ø§Ø± Ø¨Ø±Ø¢ÙˆØ±Ø¯ÛŒ</th><th>ØªØ§Ø±ÛŒØ® Ù†ÛŒØ§Ø²</th><th>Ø¨Ù„ÙˆÚ©</th><th>Ù…Ø­Ù„</th><th>Ø·Ø¨Ù‚Ù‡</th><th>Ù…Ù‚Ø¯Ø§Ø± ØªØ§ÛŒÛŒØ¯ÛŒ</th><th>Ù†Ø¸Ø± Ù…Ø´Ø§ÙˆØ±</th><th></th></tr></thead>
+          <tbody data-me-items>${renderEstimateItemRows(data?.items, catalog, editable, reviewable, data?.project_code, key)}</tbody>
+        </table>
+      </div>
+    </section>
+    ${reviewable ? `<section class="mr-form-section is-wide"><div class="mr-section-head"><strong>ØªÙˆØ¶ÛŒØ­Ø§Øª Ù…Ø´Ø§ÙˆØ±</strong></div><textarea class="form-control" rows="3" data-me-reviewer-note>${esc(data?.reviewer_note)}</textarea><textarea class="form-control" rows="2" data-me-return-note placeholder="ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ø¨Ø±Ú¯Ø´Øª"></textarea></section>` : ""}
+  `;
+}
+function renderEstimateDrawer(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps, mode: string, data: any): void {
+  const catalog = state[key]?.catalog || {};
+  const drawer = q(root, "[data-mr-drawer]");
+  if (!drawer) return;
+  state[key].estimateCurrent = data || {};
+  state[key].estimateMode = mode;
+  const drawerMode = normalize(mode) || "detail";
+  const status = upper(data?.status_code || "DRAFT");
+  const editable = isContractor(moduleKey) && ["new", "edit"].includes(drawerMode) && ["DRAFT", "RETURNED"].includes(status);
+  const reviewable = isConsultant(moduleKey) && drawerMode === "review" && status === "SUBMITTED";
+  drawer.innerHTML = `
+    <aside class="mr-drawer is-open is-${esc(drawerMode)}" role="dialog" aria-modal="true" aria-label="Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­">
+      <div class="mr-drawer-backdrop" data-mr-action="close"></div>
+      <section class="mr-drawer-panel">
+        <header class="mr-drawer-header">
+          <button type="button" class="mr-icon-btn" data-mr-action="close" title="Ø¨Ø³ØªÙ†"><span class="material-icons-round">close</span></button>
+          <div class="mr-drawer-title">
+            <span class="mr-kind-badge">Ø¨Ø±Ø¢ÙˆØ±Ø¯</span>
+            <div><h3>${esc(data?.estimate_no || "Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­")}</h3><p>${esc(ESTIMATE_STATUS_LABELS[status] || status)} Â· ${esc(data?.project_code || "Ø¨Ø¯ÙˆÙ† Ù¾Ø±ÙˆÚ˜Ù‡")}</p></div>
+          </div>
+          <div class="mr-drawer-header-actions">${estimateDrawerActions(drawerMode, moduleKey, status, editable, reviewable, Boolean(data?.id))}</div>
+        </header>
+        <div class="mr-drawer-body">
+          ${drawerMode === "detail" ? renderEstimateReadonly(catalog, data) : renderEstimateForm(catalog, data, editable, reviewable, deps, key)}
+        </div>
+        <footer class="mr-drawer-footer">
+          <div class="mr-footer-meta">${esc(data?.estimate_no || "Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ø°Ø®ÛŒØ±Ù‡ Ù†Ø´Ø¯Ù‡")} Â· Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</div>
+          <div class="mr-footer-actions">${estimateDrawerActions(drawerMode, moduleKey, status, editable, reviewable, Boolean(data?.id))}</div>
+        </footer>
+      </section>
+    </aside>
+  `;
+  document.body.classList.add("mr-drawer-open");
+  if (drawerMode !== "detail") {
+    syncProjectScopedItemFields(root, key);
+    ensureDrawerShamsiInputs(root, key);
+  }
+  if (data?.id) void loadEstimateExtras(root, key, deps, Number(data.id));
+}
+function drawerActions(mode: string, moduleKey: string, status: string, editable: boolean, reviewable: boolean, hasId: boolean, kind = "", reviewResult = ""): string {
+  const normalizedMode = normalize(mode) || "detail";
+  const canContractorEdit = hasId && normalizedMode === "detail" && isContractor(moduleKey) && ["DRAFT", "RETURNED"].includes(status);
+  const canConsultantReview = hasId && normalizedMode === "detail" && isConsultant(moduleKey) && status === "SUBMITTED";
+  const canContractorReceipt = hasId && normalizedMode === "detail" && isContractor(moduleKey) && upper(kind) === "ISSUE_TO_CONTRACTOR" && ["RESPONDED", "RECEIPT_RETURNED"].includes(status) && upper(reviewResult) !== "REJECTED";
+  const canConsultantReceiptReview = hasId && normalizedMode === "detail" && isConsultant(moduleKey) && upper(kind) === "ISSUE_TO_CONTRACTOR" && status === "RECEIPT_SUBMITTED";
+  if (normalizedMode === "detail") {
+    return `
+      ${hasId ? `<button type="button" class="btn" data-mr-action="print"><span class="material-icons-round">print</span> چاپ</button>` : ""}
+      ${canContractorEdit ? `<button type="button" class="btn btn-primary" data-mr-action="edit"><span class="material-icons-round">edit</span> ویرایش</button>` : ""}
+      ${canConsultantReview ? `<button type="button" class="btn btn-primary" data-mr-action="review"><span class="material-icons-round">rate_review</span> بررسی / پاسخ</button>` : ""}
+      ${canContractorReceipt ? `<button type="button" class="btn btn-primary" data-mr-action="receipt"><span class="material-icons-round">inventory</span> ثبت مقدار دریافتی</button>` : ""}
+      ${canConsultantReceiptReview ? `<button type="button" class="btn btn-primary" data-mr-action="receipt-review"><span class="material-icons-round">fact_check</span> تایید دریافت نهایی</button>` : ""}
+      ${status === "RESPONDED" && !canContractorReceipt ? `<span class="mr-readonly-note"><span class="material-icons-round">lock</span> پاسخ داده شده و فقط خواندنی است</span>` : ""}
+      ${status === "RECEIPT_CONFIRMED" ? `<span class="mr-readonly-note"><span class="material-icons-round">lock</span> دریافت نهایی تایید شده است</span>` : ""}
+    `;
+  }
+  if (normalizedMode === "receipt") {
+    const canEditReceipt = isContractor(moduleKey) && upper(kind) === "ISSUE_TO_CONTRACTOR" && ["RESPONDED", "RECEIPT_RETURNED"].includes(status) && upper(reviewResult) !== "REJECTED";
+    return `
+      ${hasId ? `<button type="button" class="btn" data-mr-action="print"><span class="material-icons-round">print</span> چاپ</button>` : ""}
+      ${canEditReceipt ? `<button type="button" class="btn btn-primary" data-mr-action="receipt-save"><span class="material-icons-round">save</span> ذخیره دریافتی</button>` : ""}
+      ${canEditReceipt ? `<button type="button" class="btn btn-primary" data-mr-action="receipt-submit"><span class="material-icons-round">send</span> ارسال دریافتی</button>` : ""}
+      ${!canEditReceipt ? `<span class="mr-readonly-note"><span class="material-icons-round">lock</span> دریافت فقط خواندنی است</span>` : ""}
+    `;
+  }
+  if (normalizedMode === "receipt-review") {
+    const canReviewReceipt = isConsultant(moduleKey) && upper(kind) === "ISSUE_TO_CONTRACTOR" && status === "RECEIPT_SUBMITTED";
+    return `
+      ${hasId ? `<button type="button" class="btn" data-mr-action="print"><span class="material-icons-round">print</span> چاپ</button>` : ""}
+      ${canReviewReceipt ? `<button type="button" class="btn" data-mr-action="receipt-return"><span class="material-icons-round">assignment_return</span> برگشت اصلاح دریافت</button>` : ""}
+      ${canReviewReceipt ? `<button type="button" class="btn btn-primary" data-mr-action="receipt-confirm"><span class="material-icons-round">verified</span> تایید دریافت نهایی</button>` : ""}
+      ${!canReviewReceipt ? `<span class="mr-readonly-note"><span class="material-icons-round">lock</span> بررسی دریافت فقط در وضعیت ارسال دریافت فعال است</span>` : ""}
+    `;
+  }
   return `
     ${hasId ? `<button type="button" class="btn" data-mr-action="print"><span class="material-icons-round">print</span> چاپ</button>` : ""}
     ${editable ? `<button type="button" class="btn btn-primary" data-mr-action="save"><span class="material-icons-round">save</span> ذخیره</button>` : ""}
@@ -537,13 +873,13 @@ function renderHeaderTab(catalog: any, data: any, editable: boolean, organizatio
           </label>
         </div>
         <input type="hidden" data-mr-field="request_kind" value="${esc(kind)}">
+        <input type="hidden" data-mr-field="discipline_code" value="${esc(data?.discipline_code || "")}">
       </section>
       <section class="mr-form-section is-wide">
         <div class="mr-section-head"><strong>مشخصات پایه</strong></div>
         <div class="mr-field-grid">
           <label class="mr-field">اولویت<select class="form-control" data-mr-field="priority" ${editable ? "" : "disabled"}>${["LOW", "NORMAL", "HIGH", "URGENT"].map((code) => `<option value="${code}"${upper(data?.priority || "NORMAL") === code ? " selected" : ""}>${esc(PRIORITY_LABELS[code])}</option>`).join("")}</select></label>
           <label class="mr-field">پروژه<select class="form-control" data-mr-field="project_code" ${editable ? "" : "disabled"}>${optionHtml(catalog.projects, "code", "name", data?.project_code)}</select></label>
-          <label class="mr-field">دیسپلین<select class="form-control" data-mr-field="discipline_code" ${editable ? "" : "disabled"}>${optionHtml(catalog.disciplines, "code", "name", data?.discipline_code, "بدون دیسپلین")}</select></label>
           <label class="mr-field">پیمانکار<select class="form-control" data-mr-field="organization_id" ${editable ? "" : "disabled"}>${optionHtml(catalog.organizations, "id", "name", organizationId)}</select></label>
           <label class="mr-field">قرارداد<select class="form-control" data-mr-field="organization_contract_id" ${editable ? "" : "disabled"}>${contractOptionHtml(catalog.contracts, data?.organization_contract_id, organizationId)}</select></label>
           <label class="mr-field">مشاور تاییدکننده<select class="form-control" data-mr-field="approver_org_id" ${editable ? "" : "disabled"}>${optionHtml(catalog.approver_organizations, "approver_org_id", "name", data?.approver_org_id, "مسیر تایید...")}</select></label>
@@ -568,11 +904,212 @@ function renderItemsTab(catalog: any, data: any, editable: boolean, reviewable: 
       </div>
       <div class="mr-items-scroll">
         <table class="mr-items-table">
-          <thead><tr><th>#</th><th>رشته</th><th>گروه اصلی</th><th>مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار درخواستی</th><th>تاریخ نیاز</th><th>بلوک مصرف</th><th>طبقه مصرف</th><th>نتیجه</th><th>مقدار تاییدی</th><th>نظر ردیف</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>رشته</th><th>گروه اصلی</th><th>مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار درخواستی</th><th>تاریخ نیاز</th><th>بلوک مصرف</th><th>محل مصرف</th><th>طبقه مصرف</th><th>نتیجه</th><th>مقدار تاییدی</th><th>نظر ردیف</th><th></th></tr></thead>
           <tbody data-mr-items>${renderItemRows(data?.items, catalog, editable, reviewable, data?.project_code, String(data?.id || "draft"))}</tbody>
         </table>
       </div>
     </section>
+  `;
+}
+function isReceiptEligible(item: any): boolean {
+  return ["APPROVED", "APPROVED_AS_NOTED"].includes(upper(item?.review_result_code));
+}
+function receiptDeltaValue(item: any): number | null {
+  const received = maybeNumber(item?.received_quantity);
+  const approved = maybeNumber(item?.approved_quantity);
+  if (received === null || approved === null) return null;
+  const delta = received - approved;
+  return Math.abs(delta) < 0.0000001 ? 0 : delta;
+}
+function receiptDeltaHtml(item: any): string {
+  const warning = item?.receipt_warning?.message;
+  const delta = item?.receipt_delta_quantity ?? receiptDeltaValue(item);
+  const text = delta === null || delta === undefined ? "-" : String(delta);
+  const tone = Number(delta || 0) > 0 ? "is-warning" : Number(delta || 0) < 0 ? "is-muted" : "is-ok";
+  return `
+    <span class="mr-receipt-delta ${tone}">${esc(text)}</span>
+    ${warning ? `<small class="mr-estimate-warning"><span class="material-icons-round">warning</span>${esc(warning)}</small>` : ""}
+  `;
+}
+function renderReceiptRows(catalog: any, data: any, editable: boolean): string {
+  const rows = asArray(data?.items);
+  if (!rows.length) {
+    return `<tr><td colspan="10"><div class="mr-state-row is-empty"><span class="material-icons-round">inventory_2</span>آیتمی ثبت نشده است.</div></td></tr>`;
+  }
+  return rows.map((item, index) => {
+    const eligible = isReceiptEligible(item);
+    return `
+      <tr data-mr-receipt-row data-item-id="${esc(item?.id || "")}" class="${eligible ? "" : "is-disabled"}">
+        <td class="mr-row-num">${index + 1}</td>
+        <td><strong>${esc(detailMaterialLabel(catalog, item))}</strong><small>${esc(displayValue(item?.material_code, ""))}</small></td>
+        <td>${esc(displayValue(item?.technical_specs))}</td>
+        <td>${esc(displayValue(item?.unit))}</td>
+        <td>${esc(displayValue(item?.requested_quantity))}</td>
+        <td>${esc(displayValue(item?.approved_quantity))}</td>
+        <td><span class="mr-status-badge ${statusClass(item?.review_result_code)}">${esc(REVIEW_LABELS[upper(item?.review_result_code)] || item?.review_result_label || "-")}</span></td>
+        <td>
+          ${eligible ? `<input class="form-control mr-qty-input" type="number" step="0.001" data-mr-receipt-field="received_quantity" value="${esc(item?.received_quantity)}" ${editable ? "" : "readonly"}>` : `<span class="mr-muted">رد شده</span>`}
+        </td>
+        <td>${receiptDeltaHtml(item)}</td>
+        <td>
+          ${eligible ? `<textarea class="form-control mr-review-note-textarea" rows="2" data-mr-receipt-field="received_note" ${editable ? "" : "readonly"}>${esc(item?.received_note)}</textarea>` : `<span class="mr-muted">-</span>`}
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+function renderReceiptForm(catalog: any, data: any, editable: boolean, reviewMode = false): string {
+  return `
+    <div class="mr-section-grid mr-receipt-form" data-mr-receipt-form>
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head">
+          <div><strong>${reviewMode ? "بررسی دریافت از انبار" : "ثبت مقدار دریافتی از انبار"}</strong><small>مقدار دریافتی واقعی می‌تواند کمتر یا بیشتر از مقدار تایید شده باشد؛ اختلاف در گزارش ثبت می‌شود.</small></div>
+        </div>
+        <div class="mr-items-scroll">
+          <table class="mr-items-table mr-receipt-table">
+            <thead><tr><th>#</th><th>مصالح</th><th>مشخصات</th><th>واحد</th><th>درخواستی</th><th>تاییدی</th><th>نتیجه</th><th>دریافتی واقعی</th><th>اختلاف</th><th>توضیح دریافتی</th></tr></thead>
+            <tbody>${renderReceiptRows(catalog, data, editable)}</tbody>
+          </table>
+        </div>
+      </section>
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>توضیحات دریافت</strong></div>
+        <textarea class="form-control" rows="3" data-mr-receipt-note ${editable ? "" : "readonly"}>${esc(data?.receipt_note)}</textarea>
+        ${data?.receipt_review_note ? `<div class="mr-inline-note"><strong>نظر مشاور درباره دریافت:</strong> ${esc(data.receipt_review_note)}</div>` : ""}
+        ${reviewMode ? `<textarea class="form-control" rows="2" data-mr-receipt-review-note placeholder="یادداشت تایید یا برگشت دریافت"></textarea>` : ""}
+      </section>
+    </div>
+  `;
+}
+function displayValue(value: unknown, fallback = "-"): string {
+  const text = String(value ?? "").trim();
+  return text || fallback;
+}
+function contractSummary(data: any): string {
+  return [data?.contract_number, data?.contract_subject, data?.contract_block].map(displayValue).filter((part) => part !== "-").join(" - ") || "-";
+}
+function detailFieldHtml(label: string, value: unknown, icon = "info"): string {
+  return `
+    <div class="mr-detail-field">
+      <span class="material-icons-round">${esc(icon)}</span>
+      <small>${esc(label)}</small>
+      <strong>${esc(displayValue(value))}</strong>
+    </div>
+  `;
+}
+function detailNoteHtml(title: string, value: unknown): string {
+  const text = displayValue(value, "");
+  return `
+    <section class="mr-form-section is-wide mr-detail-note ${text ? "" : "is-empty"}">
+      <div class="mr-section-head"><strong>${esc(title)}</strong></div>
+      <p>${esc(text || "موردی ثبت نشده است.")}</p>
+    </section>
+  `;
+}
+function detailMaterialLabel(catalog: any, item: any): string {
+  return materialDisplayValue(catalog, item) || displayValue(item?.material_code);
+}
+function renderReadonlyItems(catalog: any, data: any): string {
+  const rows = asArray(data?.items);
+  if (!rows.length) {
+    return `<div class="mr-state-row is-empty"><span class="material-icons-round">inventory_2</span>آیتمی ثبت نشده است.</div>`;
+  }
+  return `
+    <div class="mr-detail-items">
+      <table>
+        <thead>
+          <tr><th>#</th><th>رشته</th><th>گروه اصلی</th><th>مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار درخواستی</th><th>مقدار تاییدی</th><th>مقدار دریافتی</th><th>اختلاف</th><th>تاریخ نیاز</th><th>بلوک / محل / طبقه مصرف</th><th>نتیجه</th><th>نظر ردیف</th></tr>
+        </thead>
+        <tbody>
+          ${rows.map((item, index) => {
+            const result = upper(item?.review_result_code);
+            const location = [item?.usage_block, item?.usage_location, item?.work_package].map((part) => displayValue(part, "")).filter(Boolean).join(" / ") || "-";
+            return `
+              <tr>
+                <td class="mr-row-num">${index + 1}</td>
+                <td>${esc(displayValue(item?.category))}</td>
+                <td>${esc(displayValue(item?.main_group))}</td>
+                <td><strong>${esc(detailMaterialLabel(catalog, item))}</strong><small>${esc(displayValue(item?.material_code, ""))}</small></td>
+                <td>${esc(displayValue(item?.technical_specs))}${item?.estimate_warning?.message ? `<small class="mr-estimate-warning"><span class="material-icons-round">warning</span>${esc(item.estimate_warning.message)}</small>` : item?.estimate_reference ? `<small class="mr-estimate-reference">Ø¨Ø±Ø¢ÙˆØ±Ø¯: ${esc(item.estimate_reference.approved_estimate_quantity ?? "-")} Â· Ù…Ø§Ù†Ø¯Ù‡: ${esc(item.estimate_reference.estimated_remaining_quantity ?? "-")}</small>` : ""}</td>
+                <td>${esc(displayValue(item?.unit))}</td>
+                <td>${esc(displayValue(item?.requested_quantity))}</td>
+                <td>${esc(displayValue(item?.approved_quantity))}</td>
+                <td>${esc(displayValue(item?.received_quantity))}</td>
+                <td>${receiptDeltaHtml(item)}</td>
+                <td>${esc(formatDay(item?.need_by_date))}</td>
+                <td>${esc(location)}</td>
+                <td><span class="mr-status-badge ${statusClass(result)}">${esc(REVIEW_LABELS[result] || item?.review_result_label || "-")}</span></td>
+                <td>${esc(displayValue(item?.review_note || item?.received_note))}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+function renderReadonlyDetail(catalog: any, data: any, moduleKey: string): string {
+  const kind = upper(data?.request_kind || "ISSUE_TO_CONTRACTOR");
+  const status = upper(data?.status_code || "DRAFT");
+  return `
+    <div class="mr-detail-view" data-mr-readonly-detail data-module="${esc(normalize(moduleKey))}">
+      <section class="mr-detail-summary">
+        <div>
+          <span class="mr-kind-badge ${kindClass(kind)}">${esc(REQUEST_KIND_SHORT[kind] || kind)}</span>
+          <h4>${esc(data?.request_no || "درخواست مصالح")}</h4>
+          <p>${esc(REQUEST_KIND_LABELS[kind] || kind)} · ${esc(labelFrom(catalog.statuses, status, STATUS_LABELS))}</p>
+        </div>
+        <div class="mr-detail-summary-meta">
+          <span><b>${esc(displayValue(data?.project_code))}</b> پروژه</span>
+          <span><b>${esc(formatDay(data?.request_date))}</b> تاریخ درخواست</span>
+          <span><b>${esc(displayValue(data?.item_count || asArray(data?.items).length || 0))}</b> آیتم</span>
+        </div>
+      </section>
+
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>خلاصه مشخصات</strong></div>
+        <div class="mr-detail-grid">
+          ${detailFieldHtml("وضعیت", labelFrom(catalog.statuses, status, STATUS_LABELS), "verified")}
+          ${detailFieldHtml("اولویت", PRIORITY_LABELS[upper(data?.priority || "NORMAL")] || data?.priority, "flag")}
+          ${detailFieldHtml("پروژه", data?.project_code, "business")}
+          ${detailFieldHtml("پیمانکار", data?.organization_name, "engineering")}
+          ${detailFieldHtml("قرارداد", contractSummary(data), "description")}
+          ${detailFieldHtml("مشاور تاییدکننده", data?.approver_org_name, "how_to_reg")}
+        </div>
+      </section>
+
+      ${detailNoteHtml("توضیحات پیمانکار", data?.contractor_note)}
+      ${detailNoteHtml("توضیحات مشاور", data?.reviewer_note)}
+      ${data?.receipt_note || data?.receipt_review_note || ["RECEIPT_SUBMITTED", "RECEIPT_RETURNED", "RECEIPT_CONFIRMED"].includes(status) ? `
+        ${detailNoteHtml("توضیحات دریافت از انبار", data?.receipt_note)}
+        ${detailNoteHtml("نظر مشاور درباره دریافت", data?.receipt_review_note)}
+      ` : ""}
+
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>آیتم‌ها</strong><small>نمای خواندنی بدون کنترل‌های فرم</small></div>
+        ${renderReadonlyItems(catalog, data)}
+      </section>
+
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>چک لیست پیوست‌ها</strong></div>
+        <div class="mr-check-grid mr-detail-checks">
+          ${ATTACHMENT_CHECKS.map(([code, label]) => `<span class="${asArray(data?.attachment_checks).includes(code) ? "is-checked" : ""}"><i class="material-icons-round">${asArray(data?.attachment_checks).includes(code) ? "check_circle" : "radio_button_unchecked"}</i>${esc(label)}</span>`).join("")}
+        </div>
+      </section>
+
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>پیوست‌ها</strong></div>
+        <div data-mr-attachments class="mr-list-state">در حال بارگذاری فایل‌ها...</div>
+      </section>
+
+      <section class="mr-form-section is-wide">
+        <div class="mr-section-head"><strong>گردش و نظرات</strong></div>
+        <div class="mr-timeline-grid">
+          <div data-mr-timeline class="mr-list-state">در حال بارگذاری گردش...</div>
+          <div data-mr-comments class="mr-list-state">در حال بارگذاری کامنت‌ها...</div>
+        </div>
+      </section>
+    </div>
   `;
 }
 function renderAttachmentsTab(data: any, editable: boolean, status: string): string {
@@ -626,15 +1163,19 @@ function renderDrawer(root: HTMLElement, key: string, moduleKey: string, deps: M
   state.currentKey = key;
   state[key].current = data || {};
   state[key].drawerMode = mode;
-  state[key].activeDrawerTab = state[key].activeDrawerTab || "header";
+  const drawerMode = normalize(mode) || "detail";
+  state[key].activeDrawerTab = drawerMode === "review" ? (state[key].activeDrawerTab || "items") : (state[key].activeDrawerTab || "header");
   const activeTab = state[key].activeDrawerTab;
   const status = upper(data?.status_code || "DRAFT");
   const kind = upper(data?.request_kind || "ISSUE_TO_CONTRACTOR");
+  const reviewResult = upper(data?.review_result_code);
   const editable = isContractor(moduleKey) && ["new", "edit"].includes(mode) && ["DRAFT", "RETURNED"].includes(status);
-  const reviewable = isConsultant(moduleKey) && status === "SUBMITTED";
+  const reviewable = isConsultant(moduleKey) && drawerMode === "review" && status === "SUBMITTED";
+  const receiptEditable = isContractor(moduleKey) && drawerMode === "receipt" && kind === "ISSUE_TO_CONTRACTOR" && ["RESPONDED", "RECEIPT_RETURNED"].includes(status) && reviewResult !== "REJECTED";
+  const receiptReviewable = isConsultant(moduleKey) && drawerMode === "receipt-review" && kind === "ISSUE_TO_CONTRACTOR" && status === "RECEIPT_SUBMITTED";
   const organizationId = data?.organization_id || getUserOrgId(deps) || "";
   drawer.innerHTML = `
-    <aside class="mr-drawer is-open" role="dialog" aria-modal="true" aria-label="فرم درخواست مصالح">
+    <aside class="mr-drawer is-open is-${esc(drawerMode)}" role="dialog" aria-modal="true" aria-label="فرم درخواست مصالح">
       <div class="mr-drawer-backdrop" data-mr-action="close"></div>
       <section class="mr-drawer-panel">
         <header class="mr-drawer-header">
@@ -643,26 +1184,30 @@ function renderDrawer(root: HTMLElement, key: string, moduleKey: string, deps: M
             <span class="mr-kind-badge ${kindClass(kind)}">${esc(REQUEST_KIND_SHORT[kind] || kind)}</span>
             <div><h3>${esc(data?.request_no || "درخواست مصالح جدید")}</h3><p>${esc(labelFrom(catalog.statuses, status, STATUS_LABELS))} · ${esc(data?.project_code || "بدون پروژه")}</p></div>
           </div>
-          <div class="mr-drawer-header-actions">${drawerActions(status, editable, reviewable, Boolean(data?.id))}</div>
+          <div class="mr-drawer-header-actions">${drawerActions(drawerMode, moduleKey, status, editable, reviewable, Boolean(data?.id), kind, reviewResult)}</div>
         </header>
-        <nav class="mr-drawer-tabs">${renderDrawerTabs(activeTab)}</nav>
+        ${["detail", "receipt", "receipt-review"].includes(drawerMode) ? "" : `<nav class="mr-drawer-tabs">${renderDrawerTabs(activeTab)}</nav>`}
         <div class="mr-drawer-body">
-          <div class="mr-tab-panel ${activeTab === "header" ? "is-active" : ""}" data-mr-tab-panel="header">${renderHeaderTab(catalog, data, editable, organizationId, kind)}</div>
-          <div class="mr-tab-panel ${activeTab === "items" ? "is-active" : ""}" data-mr-tab-panel="items">${renderItemsTab(catalog, data, editable, reviewable)}</div>
-          <div class="mr-tab-panel ${activeTab === "attachments" ? "is-active" : ""}" data-mr-tab-panel="attachments">${renderAttachmentsTab(data, editable, status)}</div>
-          <div class="mr-tab-panel ${activeTab === "timeline" ? "is-active" : ""}" data-mr-tab-panel="timeline">${renderTimelineTab(data, reviewable, status)}</div>
+          ${drawerMode === "detail" ? renderReadonlyDetail(catalog, data, moduleKey) : drawerMode === "receipt" ? renderReceiptForm(catalog, data, receiptEditable, false) : drawerMode === "receipt-review" ? renderReceiptForm(catalog, data, false, true) : `
+            <div class="mr-tab-panel ${activeTab === "header" ? "is-active" : ""}" data-mr-tab-panel="header">${renderHeaderTab(catalog, data, editable, organizationId, kind)}</div>
+            <div class="mr-tab-panel ${activeTab === "items" ? "is-active" : ""}" data-mr-tab-panel="items">${renderItemsTab(catalog, data, editable, reviewable)}</div>
+            <div class="mr-tab-panel ${activeTab === "attachments" ? "is-active" : ""}" data-mr-tab-panel="attachments">${renderAttachmentsTab(data, editable, status)}</div>
+            <div class="mr-tab-panel ${activeTab === "timeline" ? "is-active" : ""}" data-mr-tab-panel="timeline">${renderTimelineTab(data, reviewable, status)}</div>
+          `}
         </div>
         <footer class="mr-drawer-footer">
           <div class="mr-footer-meta">${esc(data?.request_no || "درخواست ذخیره نشده")} · ${esc(REQUEST_KIND_LABELS[kind] || kind)}</div>
-          <div class="mr-footer-actions">${drawerActions(status, editable, reviewable, Boolean(data?.id))}</div>
+          <div class="mr-footer-actions">${drawerActions(drawerMode, moduleKey, status, editable, reviewable, Boolean(data?.id), kind, reviewResult)}</div>
         </footer>
       </section>
     </aside>
   `;
   document.body.classList.add("mr-drawer-open");
-  updateKindHints(root);
-  syncProjectScopedItemFields(root, key);
-  ensureDrawerShamsiInputs(root, key);
+  if (!["detail", "receipt", "receipt-review"].includes(drawerMode)) {
+    updateKindHints(root);
+    syncProjectScopedItemFields(root, key);
+    ensureDrawerShamsiInputs(root, key);
+  }
   if (data?.id) void loadDetailExtras(root, key, deps, Number(data.id));
 }
 function closeDrawer(root: HTMLElement): void {
@@ -700,6 +1245,7 @@ function collectItems(root: HTMLElement): any[] {
       unit: value(row, "[data-mr-item-field='unit']"),
       requested_quantity: maybeNumber(value(row, "[data-mr-item-field='requested_quantity']")),
       need_by_date: toDateTime(value(row, "[data-mr-item-field='need_by_date']")),
+      usage_block: value(row, "[data-mr-item-field='usage_block']"),
       usage_location: value(row, "[data-mr-item-field='usage_location']"),
       work_package: value(row, "[data-mr-item-field='work_package']"),
       sort_order: index,
@@ -713,6 +1259,7 @@ function collectItems(root: HTMLElement): any[] {
     item.unit ||
     Number(item.requested_quantity || 0) > 0 ||
     item.need_by_date ||
+    item.usage_block ||
     item.usage_location ||
     item.work_package
   ));
@@ -745,6 +1292,139 @@ function collectReviewItems(root: HTMLElement): any[] {
     review_note: value(row, "[data-mr-review-field='review_note']"),
   }));
 }
+function collectReceiptItems(root: HTMLElement): any[] {
+  return qa(root, "[data-mr-receipt-row]").map((row, index) => ({
+    id: maybeNumber(row.dataset.itemId),
+    sort_order: index,
+    received_quantity: maybeNumber(value(row, "[data-mr-receipt-field='received_quantity']")),
+    received_note: value(row, "[data-mr-receipt-field='received_note']"),
+  }));
+}
+function collectReceiptPayload(root: HTMLElement): any {
+  return {
+    receipt_note: value(root, "[data-mr-receipt-note]"),
+    items: collectReceiptItems(root),
+  };
+}
+function collectEstimateItems(root: HTMLElement): any[] {
+  return qa(root, "[data-me-item-row]").map((row, index) => ({
+    id: maybeNumber(row.dataset.itemId),
+    material_code: value(row, "[data-mr-item-field='material_code']"),
+    category: value(row, "[data-mr-item-field='category']"),
+    main_group: value(row, "[data-mr-item-field='main_group']"),
+    technical_specs: value(row, "[data-mr-item-field='technical_specs']"),
+    unit: value(row, "[data-mr-item-field='unit']"),
+    estimated_quantity: maybeNumber(value(row, "[data-me-item-field='estimated_quantity']")),
+    need_by_date: toDateTime(value(row, "[data-mr-item-field='need_by_date']")),
+    usage_block: value(row, "[data-mr-item-field='usage_block']"),
+    usage_location: value(row, "[data-mr-item-field='usage_location']"),
+    work_package: value(row, "[data-mr-item-field='work_package']"),
+    sort_order: index,
+  })).filter((item) => (
+    item.material_code ||
+    item.category ||
+    item.main_group ||
+    item.technical_specs ||
+    item.unit ||
+    Number(item.estimated_quantity || 0) > 0 ||
+    item.need_by_date ||
+    item.usage_block ||
+    item.usage_location ||
+    item.work_package
+  ));
+}
+function collectEstimatePayload(root: HTMLElement, deps: MaterialRequestsUiDeps): any {
+  const organizationId = maybeNumber(value(root, "[data-me-field='organization_id']")) || getUserOrgId(deps);
+  return {
+    priority: upper(value(root, "[data-me-field='priority']")) || "NORMAL",
+    project_code: value(root, "[data-me-field='project_code']"),
+    organization_id: organizationId,
+    organization_contract_id: maybeNumber(value(root, "[data-me-field='organization_contract_id']")),
+    approver_org_id: maybeNumber(value(root, "[data-me-field='approver_org_id']")),
+    contractor_note: value(root, "[data-me-field='contractor_note']"),
+    items: collectEstimateItems(root),
+  };
+}
+function collectEstimateReviewItems(root: HTMLElement): any[] {
+  return qa(root, "[data-me-item-row]").map((row, index) => ({
+    id: maybeNumber(row.dataset.itemId),
+    sort_order: index,
+    approved_quantity: maybeNumber(value(row, "[data-me-review-field='approved_quantity']")),
+    review_note: value(row, "[data-me-review-field='review_note']"),
+  }));
+}
+async function openEstimateDrawer(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps, mode: string, id?: number): Promise<void> {
+  await ensureCatalog(key, moduleKey, deps);
+  let data = defaultEstimate(moduleKey, deps);
+  if (id) {
+    const body = await fetchJson(deps, `/api/v1/material-estimates/${id}`);
+    data = body.data || {};
+  }
+  renderEstimateDrawer(root, key, moduleKey, deps, mode, data);
+}
+async function saveEstimateCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<any> {
+  if (!validateMaterialSelections(root, key, deps)) return null;
+  const current = state[key]?.estimateCurrent || {};
+  const payload = collectEstimatePayload(root, deps);
+  const id = Number(current?.id || 0);
+  const url = id ? `/api/v1/material-estimates/${id}` : "/api/v1/material-estimates/create";
+  const method = id ? "PUT" : "POST";
+  const body = await fetchJson(deps, url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  state[key].estimateCurrent = body.data || {};
+  deps.showToast("Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­ Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯.", "success");
+  await loadEstimateRows(root, key, moduleKey, deps);
+  renderEstimateDrawer(root, key, moduleKey, deps, "edit", state[key].estimateCurrent);
+  return state[key].estimateCurrent;
+}
+async function submitEstimateCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps, id?: number): Promise<void> {
+  let targetId = Number(id || state[key]?.estimateCurrent?.id || 0);
+  if (!targetId) {
+    const saved = await saveEstimateCurrent(root, key, moduleKey, deps);
+    targetId = Number(saved?.id || 0);
+  }
+  if (!targetId) return;
+  await fetchJson(deps, `/api/v1/material-estimates/${targetId}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note: "" }),
+  });
+  deps.showToast("Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ø¨Ø±Ø§ÛŒ Ù…Ø´Ø§ÙˆØ± Ø§Ø±Ø³Ø§Ù„ Ø´Ø¯.", "success");
+  await loadEstimateRows(root, key, moduleKey, deps);
+  await openEstimateDrawer(root, key, moduleKey, deps, "detail", targetId);
+}
+async function approveEstimateCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<void> {
+  const id = Number(state[key]?.estimateCurrent?.id || 0);
+  if (!id) return;
+  await fetchJson(deps, `/api/v1/material-estimates/${id}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reviewer_note: value(root, "[data-me-reviewer-note]"), items: collectEstimateReviewItems(root) }),
+  });
+  deps.showToast("Ø¨Ø±Ø¢ÙˆØ±Ø¯ ØªØ§ÛŒÛŒØ¯ Ø´Ø¯.", "success");
+  await loadEstimateRows(root, key, moduleKey, deps);
+  await openEstimateDrawer(root, key, moduleKey, deps, "detail", id);
+}
+async function returnEstimateCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<void> {
+  const id = Number(state[key]?.estimateCurrent?.id || 0);
+  if (!id) return;
+  const note = value(root, "[data-me-return-note]") || window.prompt("ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ø¨Ø±Ú¯Ø´Øª Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:") || "";
+  if (!note.trim()) {
+    deps.showToast("ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ø¨Ø±Ú¯Ø´Øª Ø§Ù„Ø²Ø§Ù…ÛŒ Ø§Ø³Øª.", "error");
+    return;
+  }
+  await fetchJson(deps, `/api/v1/material-estimates/${id}/return`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note }),
+  });
+  deps.showToast("Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ø¨Ù‡ Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø± Ø¨Ø±Ú¯Ø´Øª Ø´Ø¯.", "success");
+  await loadEstimateRows(root, key, moduleKey, deps);
+  await openEstimateDrawer(root, key, moduleKey, deps, "detail", id);
+}
 async function openDrawer(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps, mode: string, id?: number): Promise<void> {
   await ensureCatalog(key, moduleKey, deps);
   let data = defaultRequest(moduleKey, deps);
@@ -752,8 +1432,7 @@ async function openDrawer(root: HTMLElement, key: string, moduleKey: string, dep
     const body = await fetchJson(deps, `/api/v1/material-requests/${id}`);
     data = body.data || {};
   }
-  if (mode === "detail" && isContractor(moduleKey) && ["DRAFT", "RETURNED"].includes(upper(data.status_code))) mode = "edit";
-  state[key].activeDrawerTab = "header";
+  state[key].activeDrawerTab = normalize(mode) === "review" ? "items" : "header";
   renderDrawer(root, key, moduleKey, deps, mode, data);
 }
 async function saveCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<any> {
@@ -820,6 +1499,61 @@ async function returnCurrent(root: HTMLElement, key: string, moduleKey: string, 
   await loadRows(root, key, moduleKey, deps);
   await openDrawer(root, key, moduleKey, deps, "detail", id);
 }
+async function saveReceiptCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<any> {
+  const id = Number(state[key]?.current?.id || 0);
+  if (!id) return null;
+  const body = await fetchJson(deps, `/api/v1/material-requests/${id}/receipt/save`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(collectReceiptPayload(root)),
+  });
+  state[key].current = body.data || {};
+  deps.showToast("مقدارهای دریافتی ذخیره شد.", "success");
+  await loadRows(root, key, moduleKey, deps);
+  renderDrawer(root, key, moduleKey, deps, "receipt", state[key].current);
+  return state[key].current;
+}
+async function submitReceiptCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<void> {
+  const id = Number(state[key]?.current?.id || 0);
+  if (!id) return;
+  await fetchJson(deps, `/api/v1/material-requests/${id}/receipt/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(collectReceiptPayload(root)),
+  });
+  deps.showToast("دریافت مصالح برای تایید نهایی ارسال شد.", "success");
+  await loadRows(root, key, moduleKey, deps);
+  await openDrawer(root, key, moduleKey, deps, "detail", id);
+}
+async function returnReceiptCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<void> {
+  const id = Number(state[key]?.current?.id || 0);
+  if (!id) return;
+  const note = value(root, "[data-mr-receipt-review-note]") || window.prompt("یادداشت برگشت اصلاح دریافت را وارد کنید:") || "";
+  if (!note.trim()) {
+    deps.showToast("یادداشت برگشت اصلاح دریافت الزامی است.", "error");
+    return;
+  }
+  await fetchJson(deps, `/api/v1/material-requests/${id}/receipt/return`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note }),
+  });
+  deps.showToast("دریافت برای اصلاح به پیمانکار برگشت شد.", "success");
+  await loadRows(root, key, moduleKey, deps);
+  await openDrawer(root, key, moduleKey, deps, "detail", id);
+}
+async function confirmReceiptCurrent(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): Promise<void> {
+  const id = Number(state[key]?.current?.id || 0);
+  if (!id) return;
+  await fetchJson(deps, `/api/v1/material-requests/${id}/receipt/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note: value(root, "[data-mr-receipt-review-note]") }),
+  });
+  deps.showToast("دریافت نهایی مصالح تایید شد.", "success");
+  await loadRows(root, key, moduleKey, deps);
+  await openDrawer(root, key, moduleKey, deps, "detail", id);
+}
 async function openPrintPreview(deps: MaterialRequestsUiDeps, id: number): Promise<void> {
   if (!id) return;
   const popup = window.open("", "_blank", "width=1100,height=900");
@@ -837,6 +1571,29 @@ async function openPrintPreview(deps: MaterialRequestsUiDeps, id: number): Promi
     popup.document.write(`<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خطا در چاپ</title></head><body style="font-family:Tahoma,Arial,sans-serif;padding:24px"><pre style="white-space:pre-wrap">${esc(html || "خطا در بارگذاری پیش‌نمایش چاپ")}</pre></body></html>`);
     popup.document.close();
     throw new Error("پیش‌نمایش چاپ بارگذاری نشد.");
+  }
+  popup.document.open();
+  popup.document.write(html);
+  popup.document.close();
+  popup.focus();
+}
+async function openEstimatePrintPreview(deps: MaterialRequestsUiDeps, id: number): Promise<void> {
+  if (!id) return;
+  const popup = window.open("", "_blank", "width=1100,height=900");
+  if (!popup) {
+    deps.showToast("مرورگر اجازه باز کردن پنجره چاپ را نداد.", "error");
+    return;
+  }
+  popup.document.open();
+  popup.document.write("<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>پیش‌نمایش چاپ برآورد</title></head><body style=\"font-family:Tahoma,Arial,sans-serif;padding:24px\">در حال بارگذاری پیش‌نمایش چاپ برآورد...</body></html>");
+  popup.document.close();
+  const response = await deps.fetch(`/api/v1/material-estimates/${id}/print-preview`);
+  const html = await response.text();
+  if (!response.ok) {
+    popup.document.open();
+    popup.document.write(`<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خطا در چاپ برآورد</title></head><body style="font-family:Tahoma,Arial,sans-serif;padding:24px"><pre style="white-space:pre-wrap">${esc(html || "خطا در بارگذاری پیش‌نمایش چاپ برآورد")}</pre></body></html>`);
+    popup.document.close();
+    throw new Error("پیش‌نمایش چاپ برآورد بارگذاری نشد.");
   }
   popup.document.open();
   popup.document.write(html);
@@ -863,6 +1620,7 @@ async function loadDetailExtras(root: HTMLElement, key: string, deps: MaterialRe
   }
   const attachmentsHost = q(root, "[data-mr-attachments]");
   if (attachmentsHost) {
+    const canDelete = normalize(state[key]?.drawerMode) !== "detail" && upper(state[key]?.current?.status_code) !== "RESPONDED";
     attachmentsHost.innerHTML = asArray(attachments.data).map((row) => `
       <div class="mr-list-row-soft">
         <strong>${esc(row.file_name)}</strong>
@@ -870,10 +1628,28 @@ async function loadDetailExtras(root: HTMLElement, key: string, deps: MaterialRe
         <div class="mr-row-inline-actions">
           <a class="btn btn-sm" href="${esc(row.download_url)}" target="_blank" rel="noopener"><span class="material-icons-round">download</span></a>
           <a class="btn btn-sm" href="${esc(row.preview_url)}" target="_blank" rel="noopener"><span class="material-icons-round">visibility</span></a>
-          ${upper(state[key]?.current?.status_code) !== "RESPONDED" ? `<button type="button" class="btn btn-sm" data-mr-action="delete-attachment" data-attachment-id="${esc(row.id)}"><span class="material-icons-round">delete</span></button>` : ""}
+          ${canDelete ? `<button type="button" class="btn btn-sm" data-mr-action="delete-attachment" data-attachment-id="${esc(row.id)}"><span class="material-icons-round">delete</span></button>` : ""}
         </div>
       </div>
     `).join("") || `<div class="mr-list-state">فایلی بارگذاری نشده است.</div>`;
+  }
+}
+async function loadEstimateExtras(root: HTMLElement, key: string, deps: MaterialRequestsUiDeps, id: number): Promise<void> {
+  const [timeline, comments] = await Promise.all([
+    fetchJson(deps, `/api/v1/material-estimates/${id}/timeline`).catch(() => ({ data: [] })),
+    fetchJson(deps, `/api/v1/material-estimates/${id}/comments`).catch(() => ({ data: [] })),
+  ]);
+  const timelineHost = q(root, "[data-me-timeline]");
+  if (timelineHost) {
+    timelineHost.innerHTML = asArray(timeline.data).map((row) => `
+      <div class="mr-list-row-soft"><strong>${esc(ESTIMATE_STATUS_LABELS[upper(row.to_status)] || row.to_status || "-")}</strong><span>${esc(formatDay(row.changed_at))}</span><p>${esc(row.note || "")}</p></div>
+    `).join("") || `<div class="mr-list-state">Ú¯Ø±Ø¯Ø´ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
+  }
+  const commentsHost = q(root, "[data-me-comments]");
+  if (commentsHost) {
+    commentsHost.innerHTML = asArray(comments.data).map((row) => `
+      <div class="mr-list-row-soft"><strong>${esc(row.created_by_name || "Ú©Ø§Ø±Ø¨Ø±")}</strong><span>${esc(formatDay(row.created_at))}</span><p>${esc(row.comment_text || "")}</p></div>
+    `).join("") || `<div class="mr-list-state">Ú©Ø§Ù…Ù†ØªÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
   }
 }
 async function uploadAttachment(root: HTMLElement, key: string, deps: MaterialRequestsUiDeps): Promise<void> {
@@ -918,6 +1694,15 @@ function addItemRow(root: HTMLElement, key: string): void {
   const currentRows = collectItems(root);
   currentRows.push({ sort_order: currentRows.length, requested_quantity: 0 });
   tbody.innerHTML = renderItemRows(currentRows, catalog, true, false, value(root, "[data-mr-field='project_code']"), key);
+  ensureDrawerShamsiInputs(root, key);
+}
+function addEstimateItemRow(root: HTMLElement, key: string): void {
+  const catalog = state[key]?.catalog || {};
+  const tbody = q(root, "[data-me-items]");
+  if (!tbody) return;
+  const currentRows = collectEstimateItems(root);
+  currentRows.push({ sort_order: currentRows.length, estimated_quantity: 0 });
+  tbody.innerHTML = renderEstimateItemRows(currentRows, catalog, true, false, value(root, "[data-me-field='project_code']"), key);
   ensureDrawerShamsiInputs(root, key);
 }
 function materialRowsForItem(catalog: any, itemRow: HTMLElement | null): any[] {
@@ -979,6 +1764,7 @@ function itemRowHasMeaningfulInput(row: HTMLElement): boolean {
     "[data-mr-item-field='technical_specs']",
     "[data-mr-item-field='unit']",
     "[data-mr-item-field='need_by_date']",
+    "[data-mr-item-field='usage_block']",
     "[data-mr-item-field='usage_location']",
     "[data-mr-item-field='work_package']",
   ];
@@ -1026,13 +1812,22 @@ function validateMaterialSelections(root: HTMLElement, key: string, deps: Materi
   }
   return true;
 }
+function syncItemUnitFromCatalog(catalog: any, row: HTMLElement, selectedMaterial?: any): void {
+  const unitInput = q(row, "[data-mr-item-field='unit']") as HTMLInputElement | null;
+  if (!unitInput) return;
+  const code = value(row, "[data-mr-item-field='material_code']");
+  const material = selectedMaterial || materialByCode(catalog, code);
+  unitInput.value = String(material?.unit || "");
+}
 function syncMaterialTitleDatalist(root: HTMLElement, key: string, row: HTMLElement): void {
+  const catalog = state[key]?.catalog || {};
   const titleInput = q(row, "[data-mr-material-title]") as HTMLInputElement | null;
   const listId = String(titleInput?.getAttribute("list") || "");
   const datalist = listId ? document.getElementById(listId) : null;
   if (datalist instanceof HTMLDataListElement) {
-    datalist.innerHTML = materialDatalistOptions(materialRowsForItem(state[key]?.catalog || {}, row));
+    datalist.innerHTML = materialDatalistOptions(materialRowsForItem(catalog, row));
   }
+  syncItemUnitFromCatalog(catalog, row);
 }
 function ensureDrawerShamsiInputs(root: HTMLElement, key: string): void {
   const ids = qa(root, "[data-mr-item-field='need_by_date']")
@@ -1046,13 +1841,21 @@ function syncProjectScopedItemFields(root: HTMLElement, key: string): void {
   const catalog = state[key]?.catalog || {};
   const projectCode = value(root, "[data-mr-field='project_code']");
   qa(root, "[data-mr-item-row]").forEach((row) => {
-    const blockSelect = q(row, "[data-mr-item-field='usage_location']") as HTMLSelectElement | null;
+    const blockSelect = q(row, "[data-mr-item-field='usage_block']") as HTMLSelectElement | null;
     if (blockSelect) {
       const current = blockSelect.value;
       blockSelect.innerHTML = projectBlockSelectHtml(catalog, projectCode, current, !blockSelect.disabled)
         .replace(/^<select[^>]*>/, "")
         .replace(/<\/select>$/, "");
       if (current && !Array.from(blockSelect.options).some((option) => option.value === current)) blockSelect.value = "";
+    }
+    const locationSelect = q(row, "[data-mr-item-field='usage_location']") as HTMLSelectElement | null;
+    if (locationSelect) {
+      const current = locationSelect.value;
+      locationSelect.innerHTML = projectLocationSelectHtml(catalog, projectCode, current, !locationSelect.disabled)
+        .replace(/^<select[^>]*>/, "")
+        .replace(/<\/select>$/, "");
+      if (current && !Array.from(locationSelect.options).some((option) => option.value === current)) locationSelect.value = "";
     }
     const floorSelect = q(row, "[data-mr-item-field='work_package']") as HTMLSelectElement | null;
     if (floorSelect) {
@@ -1077,20 +1880,21 @@ function updateItemMainGroupOptions(root: HTMLElement, key: string, row: HTMLEle
 function updateMaterialFromCatalog(root: HTMLElement, key: string, input: HTMLInputElement, selectedMaterial?: any): void {
   const material = selectedMaterial || materialMatchForInput(root, key, input, false);
   if (!material) return;
+  const catalog = state[key]?.catalog || {};
   const row = input.closest("[data-mr-item-row]") as HTMLElement | null;
   if (!row) return;
   const materialCode = q(row, "[data-mr-item-field='material_code']") as HTMLInputElement | null;
   if (materialCode) materialCode.value = String(material.code || "");
   input.value = materialLabel(material);
   input.title = [material.code, materialLabel(material)].filter(Boolean).join(" - ");
-  const unit = q(row, "[data-mr-item-field='unit']") as HTMLInputElement | null;
   const category = q(row, "[data-mr-item-field='category']") as HTMLInputElement | null;
   const mainGroup = q(row, "[data-mr-item-field='main_group']") as HTMLInputElement | null;
-  if (unit) unit.value = String(material.unit || "");
+  syncItemUnitFromCatalog(catalog, row, material);
   if (category && material.category) category.value = String(material.category || "");
   updateItemMainGroupOptions(root, key, row);
   if (mainGroup && material.main_group) mainGroup.value = String(material.main_group || "");
   syncMaterialTitleDatalist(root, key, row);
+  syncItemUnitFromCatalog(catalog, row, material);
 }
 function clearFilters(root: HTMLElement): void {
   qa(root, "[data-mr-filter]").forEach((el) => {
@@ -1100,6 +1904,59 @@ function clearFilters(root: HTMLElement): void {
 function bindRoot(root: HTMLElement, key: string, moduleKey: string, deps: MaterialRequestsUiDeps): void {
   if (root.dataset.mrBound === "1") return;
   root.dataset.mrBound = "1";
+  root.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    const mainTab = target?.closest?.("[data-mr-main-tab]") as HTMLElement | null;
+    if (mainTab) {
+      event.preventDefault();
+      const tab = String(mainTab.dataset.mrMainTab || "requests");
+      qa(root, "[data-mr-main-tab]").forEach((node) => node.classList.toggle("is-active", node === mainTab));
+      qa(root, "[data-mr-main-panel]").forEach((node) => node.classList.toggle("is-active", String(node.getAttribute("data-mr-main-panel") || "") === tab));
+      return;
+    }
+    const row = target?.closest?.("[data-me-row]") as HTMLElement | null;
+    const actionEl = target?.closest?.("[data-me-action]") as HTMLElement | null;
+    if (!actionEl && row?.dataset.id) {
+      void openEstimateDrawer(root, key, moduleKey, deps, "detail", Number(row.dataset.id));
+      return;
+    }
+    if (!actionEl) return;
+    const action = String(actionEl.dataset.meAction || "");
+    const id = maybeNumber(actionEl.dataset.id);
+    event.preventDefault();
+    Promise.resolve().then(async () => {
+      if (action === "toggle-row-menu") {
+        const menu = actionEl.closest("[data-me-row-menu]");
+        if (menu) {
+          const open = !menu.classList.contains("is-open");
+          qa(root, "[data-me-row-menu]").forEach((node) => node.classList.remove("is-open"));
+          menu.classList.toggle("is-open", open);
+          actionEl.setAttribute("aria-expanded", open ? "true" : "false");
+        }
+        return null;
+      }
+      if (action === "new") return openEstimateDrawer(root, key, moduleKey, deps, "new");
+      if (action === "detail") return openEstimateDrawer(root, key, moduleKey, deps, "detail", id || undefined);
+      if (action === "edit") return openEstimateDrawer(root, key, moduleKey, deps, "edit", id || Number(state[key]?.estimateCurrent?.id || 0) || undefined);
+      if (action === "review") return openEstimateDrawer(root, key, moduleKey, deps, "review", id || Number(state[key]?.estimateCurrent?.id || 0) || undefined);
+      if (action === "print") {
+        const targetId = Number(id || state[key]?.estimateCurrent?.id || 0);
+        if (targetId) return openEstimatePrintPreview(deps, targetId);
+        return null;
+      }
+      if (action === "save") return saveEstimateCurrent(root, key, moduleKey, deps);
+      if (action === "submit") return submitEstimateCurrent(root, key, moduleKey, deps);
+      if (action === "submit-row") return submitEstimateCurrent(root, key, moduleKey, deps, id || undefined);
+      if (action === "approve") return approveEstimateCurrent(root, key, moduleKey, deps);
+      if (action === "return") return returnEstimateCurrent(root, key, moduleKey, deps);
+      if (action === "add-item") return addEstimateItemRow(root, key);
+      if (action === "delete-item") {
+        actionEl.closest("[data-me-item-row]")?.remove();
+        return null;
+      }
+      return null;
+    }).catch((error) => deps.showToast(error?.message || "Ø®Ø·Ø§ Ø¯Ø± Ø¹Ù…Ù„ÛŒØ§Øª Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ù…ØµØ§Ù„Ø­", "error"));
+  });
   root.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
     const row = target?.closest?.("[data-mr-row]") as HTMLElement | null;
@@ -1137,14 +1994,25 @@ function bindRoot(root: HTMLElement, key: string, moduleKey: string, deps: Mater
       }
       if (action === "new") return openDrawer(root, key, moduleKey, deps, "new");
       if (action === "detail") return openDrawer(root, key, moduleKey, deps, "detail", id || undefined);
-      if (action === "edit") return openDrawer(root, key, moduleKey, deps, "edit", id || undefined);
-      if (action === "reload" || action === "run") return loadRows(root, key, moduleKey, deps);
+      if (action === "edit") return openDrawer(root, key, moduleKey, deps, "edit", id || Number(state[key]?.current?.id || 0) || undefined);
+      if (action === "review") return openDrawer(root, key, moduleKey, deps, "review", id || Number(state[key]?.current?.id || 0) || undefined);
+      if (action === "receipt") return openDrawer(root, key, moduleKey, deps, "receipt", id || Number(state[key]?.current?.id || 0) || undefined);
+      if (action === "receipt-review") return openDrawer(root, key, moduleKey, deps, "receipt-review", id || Number(state[key]?.current?.id || 0) || undefined);
+      if (action === "reload" || action === "run") {
+        await loadRows(root, key, moduleKey, deps);
+        await loadEstimateRows(root, key, moduleKey, deps);
+        return null;
+      }
       if (action === "close") return closeDrawer(root);
       if (action === "save") return saveCurrent(root, key, moduleKey, deps);
       if (action === "submit") return submitCurrent(root, key, moduleKey, deps);
       if (action === "submit-row") return submitCurrent(root, key, moduleKey, deps, id || undefined);
       if (action === "respond") return respondCurrent(root, key, moduleKey, deps);
       if (action === "return") return returnCurrent(root, key, moduleKey, deps);
+      if (action === "receipt-save") return saveReceiptCurrent(root, key, moduleKey, deps);
+      if (action === "receipt-submit") return submitReceiptCurrent(root, key, moduleKey, deps);
+      if (action === "receipt-return") return returnReceiptCurrent(root, key, moduleKey, deps);
+      if (action === "receipt-confirm") return confirmReceiptCurrent(root, key, moduleKey, deps);
       if (action === "print") {
         const targetId = Number(id || state[key]?.current?.id || 0);
         if (targetId) return openPrintPreview(deps, targetId);
@@ -1187,7 +2055,15 @@ function bindRoot(root: HTMLElement, key: string, moduleKey: string, deps: Mater
       const select = q(root, "[data-mr-field='organization_contract_id']") as HTMLSelectElement | null;
       if (select) select.innerHTML = contractOptionHtml(catalog.contracts, "", value(root, "[data-mr-field='organization_id']"));
     }
+    if (target?.matches?.("[data-me-field='organization_id']")) {
+      const catalog = state[key]?.catalog || {};
+      const select = q(root, "[data-me-field='organization_contract_id']") as HTMLSelectElement | null;
+      if (select) select.innerHTML = contractOptionHtml(catalog.contracts, "", value(root, "[data-me-field='organization_id']"));
+    }
     if (target?.matches?.("[data-mr-field='project_code']")) {
+      syncProjectScopedItemFields(root, key);
+    }
+    if (target?.matches?.("[data-me-field='project_code']")) {
       syncProjectScopedItemFields(root, key);
     }
     if (target?.matches?.("[data-mr-item-field='category']")) {
@@ -1236,7 +2112,10 @@ async function mount(moduleKey: string, tabKey: string, deps: MaterialRequestsUi
   const catalog = await ensureCatalog(key, moduleKey, deps);
   renderShell(root, key, moduleKey, deps, catalog);
   bindRoot(root, key, moduleKey, deps);
-  await loadRows(root, key, moduleKey, deps);
+  await Promise.all([
+    loadRows(root, key, moduleKey, deps),
+    loadEstimateRows(root, key, moduleKey, deps),
+  ]);
   return true;
 }
 

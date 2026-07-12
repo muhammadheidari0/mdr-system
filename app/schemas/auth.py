@@ -87,6 +87,7 @@ class UserCreate(BaseModel):
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = None
+    password: Optional[str] = None
     role: Optional[Role] = None
     organization_id: Optional[int] = None
     organization_role: Optional[OrganizationRole] = None

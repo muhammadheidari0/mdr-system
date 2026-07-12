@@ -1,6 +1,6 @@
 import type { FormMode } from "./site_logs_sections";
 
-export type SiteLogFormEditGroup = "base" | "claimed" | "verified" | "note";
+export type SiteLogFormEditGroup = "base" | "claimed" | "verified" | "pms" | "note";
 
 export interface SiteLogBoardCapabilities {
   canCreate: boolean;
@@ -10,6 +10,7 @@ export interface SiteLogBoardCapabilities {
 
 const SITE_LOG_GENERAL_INFO_CONTROL_PREFIXES = [
   "sl-form-project",
+  "sl-form-contract-block",
   "sl-form-organization",
   "sl-form-contract-subject",
   "sl-form-log-type",
@@ -45,8 +46,9 @@ export function canEditSiteLogField(
   capabilities: Pick<SiteLogBoardCapabilities, "canCreate" | "canVerify">
 ): boolean {
   if (mode === "detail") return false;
-  if (mode === "verify") return capabilities.canVerify && (group === "verified" || group === "note");
+  if (mode === "verify") return capabilities.canVerify && (group === "verified" || group === "pms" || group === "note");
   if (group === "verified" && !capabilities.canVerify) return false;
+  if (group === "pms") return capabilities.canCreate || capabilities.canVerify;
   return capabilities.canCreate || capabilities.canVerify;
 }
 

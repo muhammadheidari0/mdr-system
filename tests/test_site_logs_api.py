@@ -8,7 +8,17 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.db.models import Block, CommItem, OrganizationContract, PermitQcPermit, TechDetail
+from app.db.models import (
+    Block,
+    CommItem,
+    OrganizationContract,
+    PermitQcPermit,
+    SiteLogActivityCatalog,
+    SiteLogActivityPmsMapping,
+    SiteLogActivityPmsStep,
+    SiteLogPmsTemplate,
+    TechDetail,
+)
 from app.db.session import SessionLocal
 from app.main import app
 from tests.site_logs_helpers import (
@@ -28,6 +38,7 @@ def _create_draft(
     discipline_code: str | None,
     organization_id: int,
     organization_contract_id: int | None = None,
+    contract_block: str | None = None,
     include_rows: bool = True,
     work_status: str = "ACTIVE",
     log_date: datetime | None = None,
@@ -37,6 +48,7 @@ def _create_draft(
         "project_code": project_code,
         "organization_id": int(organization_id),
         "organization_contract_id": organization_contract_id,
+        "contract_block": contract_block,
         "log_date": (log_date or datetime.utcnow()).strftime("%Y-%m-%dT00:00:00"),
         "work_status": work_status,
         "shift": "DAY",
@@ -50,6 +62,7 @@ def _create_draft(
                 {
                     "role_code": "FOREMAN",
                     "role_label": "Foreman",
+                    "work_block": "Block M",
                     "work_location": "Zone M",
                     "work_floor": "B1",
                     "claimed_count": 4,
@@ -65,6 +78,7 @@ def _create_draft(
                 {
                     "equipment_code": "CRN",
                     "equipment_label": "Crane",
+                    "work_block": "Block A",
                     "work_location": "Zone A",
                     "work_floor": "L2",
                     "claimed_count": 2,
@@ -81,7 +95,7 @@ def _create_draft(
                 {
                     "activity_code": "CV-101",
                     "activity_title": "Foundation concrete",
-                    "location": "B-Block",
+                    "block": "Block B",
                     "floor": "B2",
                     "unit": "Ton",
                     "personnel_count": 12,
@@ -101,6 +115,7 @@ def _create_draft(
                 {
                     "material_code": "MT-22",
                     "title": "A3 Size 20 rebar",
+                    "consumption_block": "Block B",
                     "consumption_location": "Slab B",
                     "consumption_floor": "B3",
                     "unit": "Ton",
@@ -152,17 +167,22 @@ def _create_draft(
     assert str(data.get("qc_summary_note") or "").startswith("QC follow-up")
     if include_rows:
         manpower_rows = data.get("manpower_rows") or []
+        assert manpower_rows[0].get("work_block") == "Block M"
         assert manpower_rows[0].get("work_location") == "Zone M"
         assert manpower_rows[0].get("work_floor") == "B1"
         equipment_rows = data.get("equipment_rows") or []
         assert len(equipment_rows) == 1
         assert int(equipment_rows[0].get("claimed_count") or 0) == 2
+        assert equipment_rows[0].get("work_block") == "Block A"
         assert equipment_rows[0].get("work_location") == "Zone A"
         assert equipment_rows[0].get("work_floor") == "L2"
         activity_rows = data.get("activity_rows") or []
+        assert activity_rows[0].get("block") == "Block B"
+        assert activity_rows[0].get("location") in (None, "")
         assert activity_rows[0].get("floor") == "B2"
         material_rows = data.get("material_rows") or []
         assert len(material_rows) == 1
+        assert material_rows[0].get("consumption_block") == "Block B"
         assert material_rows[0].get("consumption_location") == "Slab B"
         assert material_rows[0].get("consumption_floor") == "B3"
         assert len(data.get("issue_rows") or []) == 1
@@ -193,6 +213,22 @@ def _ensure_contract(project_code: str, organization_id: int) -> OrganizationCon
         db.refresh(contract)
         db.refresh(block)
         return contract
+
+
+def _ensure_block_name(project_code: str, name: str) -> str:
+    with SessionLocal() as db:
+        code = f"B{uuid4().hex[:4].upper()}"
+        block = Block(
+            project_code=project_code,
+            code=code,
+            name_e=name,
+            name_p=name,
+            sort_order=20,
+            is_active=True,
+        )
+        db.add(block)
+        db.commit()
+        return name
 
 
 def _seed_qc_sources(
@@ -369,6 +405,7 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
     organization_id = int(contractor.get("organization_id") or 0)
     log_date = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     contract = _ensure_contract(project_code, organization_id)
+    report_block_name = _ensure_block_name(project_code, "Report Block")
     _seed_qc_sources(
         project_code=project_code,
         discipline_code=discipline_code,
@@ -382,6 +419,7 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
         discipline_code=None,
         organization_id=organization_id,
         organization_contract_id=int(contract.id),
+        contract_block=report_block_name,
         include_rows=True,
     )
     draft_id = int(draft.get("id") or 0)
@@ -389,6 +427,7 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
     assert int(draft.get("organization_contract_id") or 0) == int(contract.id)
     assert str(draft.get("contract_number") or "") == str(contract.contract_number)
     assert str(draft.get("contract_subject") or "") == str(contract.subject)
+    assert str(draft.get("contract_block") or "") == report_block_name
     assert int(draft.get("qc_test_count") or 0) >= 1
     assert int(draft.get("qc_inspection_count") or 0) >= 1
     assert int(draft.get("qc_open_ncr_count") or 0) >= 1
@@ -401,6 +440,7 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
     assert int(draft_data.get("organization_contract_id") or 0) == int(contract.id)
     assert draft_data.get("contract_number") == contract.contract_number
     assert draft_data.get("contract_subject") == contract.subject
+    assert draft_data.get("contract_block") == report_block_name
     assert draft_data.get("activity_rows", [{}])[0].get("today_quantity") == 4.8
     assert draft_data.get("activity_rows", [{}])[0].get("personnel_count") == 12
     assert draft_data.get("material_rows", [{}])[0].get("material_code") == "MT-22"
@@ -412,7 +452,13 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
 
     runtime_catalog = client.get("/api/v1/site-logs/catalog", headers=contractor_headers)  # type: ignore[arg-type]
     assert runtime_catalog.status_code == 200, runtime_catalog.text
-    material_catalog = runtime_catalog.json().get("material_catalog") or []
+    runtime_catalog_body = runtime_catalog.json()
+    blocks_catalog = runtime_catalog_body.get("blocks") or []
+    assert any(
+        item.get("project_code") == project_code and item.get("name") == report_block_name
+        for item in blocks_catalog
+    )
+    material_catalog = runtime_catalog_body.get("material_catalog") or []
     assert any(item.get("code") == "MT-22" and item.get("label") == "A3 Size 20 rebar" and item.get("unit") == "Ton" for item in material_catalog)
 
     pdf_res = client.get(f"/api/v1/site-logs/{draft_id}/pdf", headers=contractor_headers)  # type: ignore[arg-type]
@@ -714,6 +760,296 @@ def test_site_logs_api_core_workflow_and_guards() -> None:
     assert contractor_update_after_verify.status_code == 409, contractor_update_after_verify.text
 
 
+def test_site_log_rejects_duplicate_activity_codes_in_one_report() -> None:
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="site_activity_duplicate",
+        organization_role="manager",
+    )
+    contractor_headers = contractor["headers"]  # type: ignore[assignment]
+    organization_id = int(contractor.get("organization_id") or 0)
+    contract = _ensure_contract(project_code, organization_id)
+    duplicate_code = f"DUP-{uuid4().hex[:5].upper()}"
+
+    payload = {
+        "log_type": "DAILY",
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": organization_id,
+        "organization_contract_id": int(contract.id),
+        "log_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+        "work_status": "ACTIVE",
+        "shift": "DAY",
+        "weather": "CLEAR",
+        "current_work_summary": "Duplicate activity code check",
+        "next_plan_summary": "Resolve duplicate activity code",
+        "activity_rows": [
+            {
+                "activity_code": duplicate_code,
+                "activity_title": "First duplicate activity",
+                "today_quantity": 1,
+                "sort_order": 0,
+            },
+            {
+                "activity_code": duplicate_code.lower(),
+                "activity_title": "Second duplicate activity",
+                "today_quantity": 2,
+                "sort_order": 1,
+            },
+        ],
+    }
+
+    duplicate_res = client.post(
+        "/api/v1/site-logs/create",
+        json=payload,
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+
+    assert duplicate_res.status_code == 400, duplicate_res.text
+    assert duplicate_code in duplicate_res.text
+    assert "تکراری" in duplicate_res.text
+
+
+def test_site_log_rejects_activity_scope_mismatch_for_catalog_code() -> None:
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="site_activity_scope",
+        organization_role="manager",
+    )
+    contractor_headers = contractor["headers"]  # type: ignore[assignment]
+    organization_id = int(contractor.get("organization_id") or 0)
+    contract = _ensure_contract(project_code, organization_id)
+    activity_code = f"SCOPE-{uuid4().hex[:5].upper()}"
+    with SessionLocal() as db:
+        block = Block(
+            project_code=project_code,
+            code=f"S{uuid4().hex[:3].upper()}",
+            name_e="Scope Block",
+            name_p="Scope Block",
+            sort_order=30,
+            is_active=True,
+        )
+        db.add(block)
+        db.flush()
+        catalog = SiteLogActivityCatalog(
+            project_code=project_code,
+            activity_code=activity_code,
+            activity_title="Scoped catalog activity",
+            floor="L16",
+            default_location=block.code,
+            default_unit="m2",
+            sort_order=10,
+            is_active=True,
+        )
+        db.add(catalog)
+        db.commit()
+        db.refresh(catalog)
+        catalog_id = int(catalog.id)
+
+    base_payload = {
+        "log_type": "DAILY",
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": organization_id,
+        "organization_contract_id": int(contract.id),
+        "log_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+        "work_status": "ACTIVE",
+        "shift": "DAY",
+        "weather": "CLEAR",
+        "current_work_summary": "Activity scope check",
+        "next_plan_summary": "Keep activity scope consistent",
+        "activity_rows": [
+            {
+                "activity_code": activity_code,
+                "activity_title": "Scoped catalog activity",
+                "source_system": "CATALOG",
+                "external_ref": f"site_log_activity_catalog:{catalog_id}",
+                "block": "Scope Block",
+                "floor": "L16",
+                "unit": "m2",
+                "today_quantity": 1,
+                "sort_order": 0,
+            }
+        ],
+    }
+
+    wrong_floor_payload = {
+        **base_payload,
+        "activity_rows": [{**base_payload["activity_rows"][0], "floor": "L17"}],
+    }
+    wrong_floor = client.post("/api/v1/site-logs/create", json=wrong_floor_payload, headers=contractor_headers)  # type: ignore[arg-type]
+    assert wrong_floor.status_code == 400, wrong_floor.text
+    assert "طبقه" in wrong_floor.text
+
+    wrong_block_payload = {
+        **base_payload,
+        "activity_rows": [{**base_payload["activity_rows"][0], "block": "Other Block"}],
+    }
+    wrong_block = client.post("/api/v1/site-logs/create", json=wrong_block_payload, headers=contractor_headers)  # type: ignore[arg-type]
+    assert wrong_block.status_code == 400, wrong_block.text
+    assert "بلوک" in wrong_block.text
+
+    valid = client.post("/api/v1/site-logs/create", json=base_payload, headers=contractor_headers)  # type: ignore[arg-type]
+    assert valid.status_code == 200, valid.text
+    saved = valid.json().get("data", {})
+    assert (saved.get("activity_rows") or [{}])[0].get("block") == "Scope Block"
+    assert (saved.get("activity_rows") or [{}])[0].get("floor") == "L16"
+
+
+def test_site_log_update_refreshes_stale_activity_pms_mapping_from_current_catalog() -> None:
+    admin = admin_headers(client)
+    project_code, discipline_code = ensure_project_discipline(client, admin)
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix="site_activity_pms_refresh",
+        organization_role="manager",
+    )
+    contractor_headers = contractor["headers"]  # type: ignore[assignment]
+    organization_id = int(contractor.get("organization_id") or 0)
+    contract = _ensure_contract(project_code, organization_id)
+    activity_code = f"PMS-{uuid4().hex[:5].upper()}"
+    template_code = f"PMS-TPL-{uuid4().hex[:5].upper()}"
+    step_code = "WALL01"
+
+    with SessionLocal() as db:
+        block = Block(
+            project_code=project_code,
+            code=f"P{uuid4().hex[:3].upper()}",
+            name_e="PMS Block",
+            name_p="PMS Block",
+            sort_order=40,
+            is_active=True,
+        )
+        db.add(block)
+        db.flush()
+        catalog = SiteLogActivityCatalog(
+            project_code=project_code,
+            activity_code=activity_code,
+            activity_title="PMS refresh activity",
+            floor="L16",
+            default_location=block.code,
+            default_unit="m2",
+            sort_order=20,
+            is_active=True,
+        )
+        db.add(catalog)
+        db.flush()
+        template = SiteLogPmsTemplate(
+            code=template_code,
+            title="Updated wall PMS",
+            version=2,
+            sort_order=10,
+            is_active=True,
+        )
+        db.add(template)
+        db.flush()
+        mapping = SiteLogActivityPmsMapping(
+            activity_catalog_id=int(catalog.id),
+            template_id=int(template.id),
+            template_code=template.code,
+            template_title=template.title,
+            snapshot_version=int(template.version or 1),
+        )
+        db.add(mapping)
+        db.flush()
+        db.add(
+            SiteLogActivityPmsStep(
+                mapping_id=int(mapping.id),
+                step_code=step_code,
+                step_title="Updated first wall step",
+                weight_pct=5,
+                sort_order=10,
+                is_active=True,
+            )
+        )
+        db.commit()
+        catalog_id = int(catalog.id)
+        mapping_id = int(mapping.id)
+
+    draft = _create_draft(
+        contractor_headers,  # type: ignore[arg-type]
+        project_code=project_code,
+        discipline_code=discipline_code,
+        organization_id=organization_id,
+        organization_contract_id=int(contract.id),
+        include_rows=False,
+    )
+    log_id = int(draft.get("id") or 0)
+    stale_mapping_id = mapping_id + 1_000_000
+    payload = {
+        "log_type": "DAILY",
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "organization_id": organization_id,
+        "organization_contract_id": int(contract.id),
+        "log_date": datetime.utcnow().strftime("%Y-%m-%dT00:00:00"),
+        "work_status": "ACTIVE",
+        "shift": "DAY",
+        "weather": "CLEAR",
+        "current_work_summary": "Refresh stale PMS mapping",
+        "next_plan_summary": "Keep selected PMS after save",
+        "activity_rows": [
+            {
+                "activity_code": activity_code,
+                "activity_title": "PMS refresh activity",
+                "source_system": "CATALOG",
+                "external_ref": f"site_log_activity_catalog:{catalog_id}",
+                "block": "PMS Block",
+                "floor": "L16",
+                "unit": "m2",
+                "today_quantity": 1,
+                "cumulative_quantity": 1,
+                "pms_mapping_id": stale_mapping_id,
+                "pms_step_code": step_code,
+                "supervisor_pms_step_code": "OLDSTEP",
+                "sort_order": 0,
+            }
+        ],
+        "manpower_rows": [],
+        "equipment_rows": [],
+        "material_rows": [],
+        "issue_rows": [],
+        "attachment_rows": [],
+    }
+
+    update_res = client.put(
+        f"/api/v1/site-logs/{log_id}",
+        json=payload,
+        headers=contractor_headers,  # type: ignore[arg-type]
+    )
+    assert update_res.status_code == 200, update_res.text
+    updated_row = (update_res.json().get("data", {}).get("activity_rows") or [{}])[0]
+    assert int(updated_row.get("pms_mapping_id") or 0) == mapping_id
+    assert updated_row.get("pms_template_code") == template_code
+    assert updated_row.get("pms_step_code") == step_code
+    assert updated_row.get("pms_step_title") == "Updated first wall step"
+    assert float(updated_row.get("pms_step_weight_pct") or 0) == 5
+    assert updated_row.get("supervisor_pms_step_code") is None
+
+    reload_res = client.get(f"/api/v1/site-logs/{log_id}", headers=contractor_headers)  # type: ignore[arg-type]
+    assert reload_res.status_code == 200, reload_res.text
+    reloaded_row = (reload_res.json().get("data", {}).get("activity_rows") or [{}])[0]
+    assert int(reloaded_row.get("pms_mapping_id") or 0) == mapping_id
+    assert reloaded_row.get("pms_step_code") == step_code
+    assert reloaded_row.get("supervisor_pms_step_code") is None
+
+
 def test_site_log_cumulative_snapshot_uses_previous_matching_rows() -> None:
     admin = admin_headers(client)
     project_code, discipline_code = ensure_project_discipline(client, admin)
@@ -756,8 +1092,8 @@ def test_site_log_cumulative_snapshot_uses_previous_matching_rows() -> None:
     )
     assert snapshot_res.status_code == 200, snapshot_res.text
     snapshot = snapshot_res.json()
-    activity_key = "CV-101||B-BLOCK|B2|TON"
-    material_key = "MT-22|SLAB B|B3|TON"
+    activity_key = "CV-101|BLOCK B|B2"
+    material_key = "MT-22|BLOCK B|SLAB B|B3|TON"
     assert snapshot.get("activity", {}).get(activity_key, {}).get("previous_cumulative_quantity") == 18.2
     assert snapshot.get("activity", {}).get(activity_key, {}).get("last_log_id") == first_id
     assert snapshot.get("material", {}).get(material_key, {}).get("previous_cumulative_quantity") == 18.2

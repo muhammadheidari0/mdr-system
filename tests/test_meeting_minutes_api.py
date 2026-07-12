@@ -132,8 +132,30 @@ def test_meeting_minutes_crud_resolutions_attachments_and_filters() -> None:
     assert download.status_code == 200, download.text
     assert b"meeting minutes" in download.content
 
+    persian_upload = client.post(
+        f"/api/v1/meeting-minutes/{minute_id}/attachments/upload",
+        data={"file_kind": "attachment"},
+        files={"file": ("صورتجلسه فارسی.pdf", BytesIO(b"%PDF-1.4\npersian meeting minutes\n%%EOF"), "application/pdf")},
+        headers=admin,
+    )
+    assert persian_upload.status_code == 200, persian_upload.text
+    persian_attachment_id = int((persian_upload.json().get("data") or {}).get("id") or 0)
+    assert persian_attachment_id > 0
+    persian_download = client.get(
+        f"/api/v1/meeting-minutes/attachments/{persian_attachment_id}/download",
+        headers=admin,
+    )
+    assert persian_download.status_code == 200, persian_download.text
+    assert b"persian meeting minutes" in persian_download.content
+    assert "filename*=UTF-8''" in (persian_download.headers.get("content-disposition") or "")
+
     delete_attachment = client.delete(f"/api/v1/meeting-minutes/attachments/{attachment_id}", headers=admin)
     assert delete_attachment.status_code == 200, delete_attachment.text
+    delete_persian_attachment = client.delete(
+        f"/api/v1/meeting-minutes/attachments/{persian_attachment_id}",
+        headers=admin,
+    )
+    assert delete_persian_attachment.status_code == 200, delete_persian_attachment.text
     attachments_after_delete = client.get(f"/api/v1/meeting-minutes/{minute_id}/attachments", headers=admin)
     assert attachments_after_delete.status_code == 200, attachments_after_delete.text
     assert attachments_after_delete.json().get("data") == []

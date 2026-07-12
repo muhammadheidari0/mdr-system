@@ -201,6 +201,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ai-chat/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Ai Chat Status */
+        get: operations["get_ai_chat_status_api_v1_ai_chat_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai-chat/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Ai Chat Message */
+        post: operations["post_ai_chat_message_api_v1_ai_chat_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/overview": {
         parameters: {
             query?: never;
@@ -1216,6 +1250,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/site-log-catalogs/material/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Site Log Material Catalog Template */
+        get: operations["download_site_log_material_catalog_template_api_v1_settings_site_log_catalogs_material_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/site-log-catalogs/material/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Site Log Material Catalog */
+        post: operations["import_site_log_material_catalog_api_v1_settings_site_log_catalogs_material_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/site-log-catalogs/location/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Site Log Location Catalog Template */
+        get: operations["download_site_log_location_catalog_template_api_v1_settings_site_log_catalogs_location_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/site-log-catalogs/location/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Site Log Location Catalog */
+        post: operations["import_site_log_location_catalog_api_v1_settings_site_log_catalogs_location_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/site-log-catalogs/delete": {
         parameters: {
             query?: never;
@@ -1227,6 +1329,108 @@ export interface paths {
         put?: never;
         /** Delete Site Log Catalog */
         post: operations["delete_site_log_catalog_api_v1_settings_site_log_catalogs_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Payment Contract Items */
+        get: operations["list_payment_contract_items_api_v1_settings_payment_contract_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items/upsert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upsert Payment Contract Item */
+        post: operations["upsert_payment_contract_item_api_v1_settings_payment_contract_items_upsert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete Payment Contract Item */
+        post: operations["delete_payment_contract_item_api_v1_settings_payment_contract_items_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Payment Contract Items Template */
+        get: operations["download_payment_contract_items_template_api_v1_settings_payment_contract_items_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Payment Contract Items */
+        get: operations["export_payment_contract_items_api_v1_settings_payment_contract_items_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Payment Contract Items */
+        post: operations["import_payment_contract_items_api_v1_settings_payment_contract_items_import_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1250,6 +1454,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/site-log-activity-catalog/ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Site Log Activity Catalog Ids */
+        get: operations["get_site_log_activity_catalog_ids_api_v1_settings_site_log_activity_catalog_ids_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/site-log-activity-catalog/upsert": {
         parameters: {
             query?: never;
@@ -1261,6 +1482,40 @@ export interface paths {
         put?: never;
         /** Upsert Site Log Activity Catalog */
         post: operations["upsert_site_log_activity_catalog_api_v1_settings_site_log_activity_catalog_upsert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/site-log-activity-catalog/bulk-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bulk Update Site Log Activity Catalog */
+        post: operations["bulk_update_site_log_activity_catalog_api_v1_settings_site_log_activity_catalog_bulk_update_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/site-log-activity-catalog/boq/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete Site Log Activity Catalog Boq */
+        post: operations["delete_site_log_activity_catalog_boq_api_v1_settings_site_log_activity_catalog_boq_delete_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3177,6 +3432,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/transmittal/item/{transmittal_id}/signed-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Signed Transmittal File */
+        post: operations["upload_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_post"];
+        /** Delete Signed Transmittal File */
+        delete: operations["delete_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transmittal/item/{transmittal_id}/signed-file/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Signed Transmittal File */
+        get: operations["download_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transmittal/item/{transmittal_id}/signed-file/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Signed Transmittal File */
+        get: operations["preview_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/transmittal/item/{transmittal_id}/issue": {
         parameters: {
             query?: never;
@@ -3237,6 +3544,23 @@ export interface paths {
         };
         /** Download Cover Sheet */
         get: operations["download_cover_sheet_api_v1_transmittal__transmittal_id__download_cover_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transmittal/{transmittal_id}/download-package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Transmittal Package */
+        get: operations["download_transmittal_package_api_v1_transmittal__transmittal_id__download_package_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3411,16 +3735,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Users
-         * @description لیست تمام کاربران (فقط ادمین)
-         */
+        /** List Users */
         get: operations["list_users_api_v1_users__get"];
         put?: never;
-        /**
-         * Create User
-         * @description ایجاد کاربر جدید (فقط ادمین)
-         */
+        /** Create User */
         post: operations["create_user_api_v1_users__post"];
         delete?: never;
         options?: never;
@@ -3435,42 +3753,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Users Paged
-         * @description لیست صفحه‌بندی‌شده کاربران با قابلیت جستجو و فیلتر (فقط ادمین)
-         */
+        /** List Users Paged */
         get: operations["list_users_paged_api_v1_users_paged_get"];
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/users/{user_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get User
-         * @description دریافت اطلاعات کاربر مشخص (فقط ادمین)
-         */
-        get: operations["get_user_api_v1_users__user_id__get"];
-        /**
-         * Update User
-         * @description ویرایش اطلاعات کاربر (فقط ادمین)
-         */
-        put: operations["update_user_api_v1_users__user_id__put"];
-        post?: never;
-        /**
-         * Delete User
-         * @description حذف کاربر (فقط ادمین)
-         */
-        delete: operations["delete_user_api_v1_users__user_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3488,6 +3775,25 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get User */
+        get: operations["get_user_api_v1_users__user_id__get"];
+        /** Update User */
+        put: operations["update_user_api_v1_users__user_id__put"];
+        post?: never;
+        /** Delete User */
+        delete: operations["delete_user_api_v1_users__user_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3561,6 +3867,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/correspondence/reports/table.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Correspondence Table Csv */
+        get: operations["report_correspondence_table_csv_api_v1_correspondence_reports_table_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/correspondence/suggestions": {
         parameters: {
             query?: never;
@@ -3570,6 +3893,23 @@ export interface paths {
         };
         /** Suggest Correspondence */
         get: operations["suggest_correspondence_api_v1_correspondence_suggestions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/correspondence/relations/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Suggest Relation Targets */
+        get: operations["suggest_relation_targets_api_v1_correspondence_relations_suggestions_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4217,6 +4557,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/comm-items/{item_id}/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Respond Comm Item */
+        post: operations["respond_comm_item_api_v1_comm_items__item_id__respond_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/comm-items/{item_id}/timeline": {
         parameters: {
             query?: never;
@@ -4554,6 +4911,625 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/material-estimates/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalog */
+        get: operations["catalog_api_v1_material_estimates_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Estimates */
+        get: operations["list_estimates_api_v1_material_estimates_list_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/reports/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Estimate Summary */
+        get: operations["report_estimate_summary_api_v1_material_estimates_reports_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/reports/summary.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Estimate Summary Csv */
+        get: operations["report_estimate_summary_csv_api_v1_material_estimates_reports_summary_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Estimate */
+        post: operations["create_estimate_api_v1_material_estimates_create_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Estimate */
+        get: operations["get_estimate_api_v1_material_estimates__estimate_id__get"];
+        /** Update Estimate */
+        put: operations["update_estimate_api_v1_material_estimates__estimate_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/print-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Print Preview */
+        get: operations["print_preview_api_v1_material_estimates__estimate_id__print_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit Estimate */
+        post: operations["submit_estimate_api_v1_material_estimates__estimate_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Return Estimate */
+        post: operations["return_estimate_api_v1_material_estimates__estimate_id__return_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Estimate */
+        post: operations["approve_estimate_api_v1_material_estimates__estimate_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Timeline */
+        get: operations["timeline_api_v1_material_estimates__estimate_id__timeline_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Comments */
+        get: operations["list_comments_api_v1_material_estimates__estimate_id__comments_get"];
+        put?: never;
+        /** Create Comment */
+        post: operations["create_comment_api_v1_material_estimates__estimate_id__comments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/{estimate_id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Attachments */
+        get: operations["list_attachments_api_v1_material_estimates__estimate_id__attachments_get"];
+        put?: never;
+        /** Upload Attachment */
+        post: operations["upload_attachment_api_v1_material_estimates__estimate_id__attachments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/attachments/{attachment_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Attachment */
+        get: operations["download_attachment_api_v1_material_estimates_attachments__attachment_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-estimates/attachments/{attachment_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Attachment */
+        get: operations["preview_attachment_api_v1_material_estimates_attachments__attachment_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalog */
+        get: operations["catalog_api_v1_material_requests_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Requests */
+        get: operations["list_requests_api_v1_material_requests_list_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/list-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Request Items */
+        get: operations["list_request_items_api_v1_material_requests_list_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/reports/items.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Request Items Csv */
+        get: operations["report_request_items_csv_api_v1_material_requests_reports_items_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/reports/balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Material Balance */
+        get: operations["report_material_balance_api_v1_material_requests_reports_balance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/reports/balance.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Material Balance Csv */
+        get: operations["report_material_balance_csv_api_v1_material_requests_reports_balance_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Request */
+        post: operations["create_request_api_v1_material_requests_create_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Request */
+        get: operations["get_request_api_v1_material_requests__request_id__get"];
+        /** Update Request */
+        put: operations["update_request_api_v1_material_requests__request_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit Request */
+        post: operations["submit_request_api_v1_material_requests__request_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Return Request */
+        post: operations["return_request_api_v1_material_requests__request_id__return_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Respond Request */
+        post: operations["respond_request_api_v1_material_requests__request_id__respond_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/receipt/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Receipt */
+        post: operations["save_receipt_api_v1_material_requests__request_id__receipt_save_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/receipt/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit Receipt */
+        post: operations["submit_receipt_api_v1_material_requests__request_id__receipt_submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/receipt/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Return Receipt */
+        post: operations["return_receipt_api_v1_material_requests__request_id__receipt_return_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/receipt/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Receipt */
+        post: operations["confirm_receipt_api_v1_material_requests__request_id__receipt_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Timeline */
+        get: operations["timeline_api_v1_material_requests__request_id__timeline_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Comments */
+        get: operations["list_comments_api_v1_material_requests__request_id__comments_get"];
+        put?: never;
+        /** Create Comment */
+        post: operations["create_comment_api_v1_material_requests__request_id__comments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Attachments */
+        get: operations["list_attachments_api_v1_material_requests__request_id__attachments_get"];
+        put?: never;
+        /** Upload Attachment */
+        post: operations["upload_attachment_api_v1_material_requests__request_id__attachments_post"];
+        /** Delete Attachment */
+        delete: operations["delete_attachment_api_v1_material_requests__request_id__attachments_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/attachments/{attachment_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Attachment */
+        get: operations["download_attachment_api_v1_material_requests_attachments__attachment_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/attachments/{attachment_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Attachment */
+        get: operations["preview_attachment_api_v1_material_requests_attachments__attachment_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/material-requests/{request_id}/print-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Print Preview */
+        get: operations["print_preview_api_v1_material_requests__request_id__print_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/permit-qc/catalog": {
         parameters: {
             query?: never;
@@ -4623,6 +5599,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/permit-qc/{permit_id}/print-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Print Preview */
+        get: operations["permit_qc_print_preview_api_v1_permit_qc__permit_id__print_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/permit-qc/{permit_id}/submit": {
         parameters: {
             query?: never;
@@ -4634,23 +5627,6 @@ export interface paths {
         put?: never;
         /** Permit Qc Submit */
         post: operations["permit_qc_submit_api_v1_permit_qc__permit_id__submit_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/permit-qc/{permit_id}/resubmit": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Permit Qc Resubmit */
-        post: operations["permit_qc_resubmit_api_v1_permit_qc__permit_id__resubmit_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4674,6 +5650,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/permit-qc/{permit_id}/contractor-qc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Contractor Qc */
+        post: operations["permit_qc_contractor_qc_api_v1_permit_qc__permit_id__contractor_qc_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/{permit_id}/request-inspection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Request Inspection */
+        post: operations["permit_qc_request_inspection_api_v1_permit_qc__permit_id__request_inspection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/{permit_id}/sync-station-documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Sync Station Documents */
+        post: operations["permit_qc_sync_station_documents_api_v1_permit_qc__permit_id__sync_station_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/{permit_id}/sync-station-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Sync Station Checks */
+        post: operations["permit_qc_sync_station_checks_api_v1_permit_qc__permit_id__sync_station_checks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/permit-qc/{permit_id}/review": {
         parameters: {
             query?: never;
@@ -4685,6 +5729,23 @@ export interface paths {
         put?: never;
         /** Permit Qc Review */
         post: operations["permit_qc_review_api_v1_permit_qc__permit_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/{permit_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Reject */
+        post: operations["permit_qc_reject_api_v1_permit_qc__permit_id__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4738,6 +5799,159 @@ export interface paths {
         get: operations["permit_qc_timeline_api_v1_permit_qc__permit_id__timeline_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/assignment-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Assignment Preview */
+        get: operations["permit_qc_assignment_preview_api_v1_permit_qc_assignment_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/topics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Topics List */
+        get: operations["permit_qc_topics_list_api_v1_permit_qc_topics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/topics/upsert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Topics Upsert */
+        post: operations["permit_qc_topics_upsert_api_v1_permit_qc_topics_upsert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/control-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Control Items List */
+        get: operations["permit_qc_control_items_list_api_v1_permit_qc_control_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/control-items/upsert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Control Items Upsert */
+        post: operations["permit_qc_control_items_upsert_api_v1_permit_qc_control_items_upsert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/document-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Document Catalog List */
+        get: operations["permit_qc_document_catalog_list_api_v1_permit_qc_document_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/document-catalog/upsert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Document Catalog Upsert */
+        post: operations["permit_qc_document_catalog_upsert_api_v1_permit_qc_document_catalog_upsert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/template-assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Template Assignments List */
+        get: operations["permit_qc_template_assignments_list_api_v1_permit_qc_template_assignments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/permit-qc/template-assignments/upsert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Template Assignments Upsert */
+        post: operations["permit_qc_template_assignments_upsert_api_v1_permit_qc_template_assignments_upsert_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4812,6 +6026,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/permit-qc/templates/{template_id}/station-documents/upsert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Permit Qc Templates Station Document Upsert */
+        post: operations["permit_qc_templates_station_document_upsert_api_v1_permit_qc_templates__template_id__station_documents_upsert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/permit-qc/templates/{template_id}/activate": {
         parameters: {
             query?: never;
@@ -4823,6 +6054,109 @@ export interface paths {
         put?: never;
         /** Permit Qc Templates Activate */
         post: operations["permit_qc_templates_activate_api_v1_permit_qc_templates__template_id__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payment-statements/hub": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Statement Hub */
+        get: operations["payment_statement_hub_api_v1_payment_statements_hub_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payment-statements/eligible-lines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Statement Eligible Lines */
+        get: operations["payment_statement_eligible_lines_api_v1_payment_statements_eligible_lines_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payment-statements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Statement List */
+        get: operations["payment_statement_list_api_v1_payment_statements_get"];
+        put?: never;
+        /** Payment Statement Create */
+        post: operations["payment_statement_create_api_v1_payment_statements_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payment-statements/{statement_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Statement Detail */
+        get: operations["payment_statement_detail_api_v1_payment_statements__statement_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payment-statements/{statement_id}/transition": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Payment Statement Transition */
+        post: operations["payment_statement_transition_api_v1_payment_statements__statement_id__transition_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payment-statements/{statement_id}.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Statement Csv */
+        get: operations["payment_statement_csv_api_v1_payment_statements__statement_id__csv_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4863,6 +6197,23 @@ export interface paths {
         patch: operations["patch_measurement_api_v1_project_control_activity_measurements__row_id__patch"];
         trace?: never;
     };
+    "/api/v1/project-control/activity-measurements/{row_id}/qc-feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Activity Qc Feedback */
+        patch: operations["patch_activity_qc_feedback_api_v1_project_control_activity_measurements__row_id__qc_feedback_patch"];
+        trace?: never;
+    };
     "/api/v1/project-control/activity-measurements/{row_id}/transition": {
         parameters: {
             query?: never;
@@ -4889,6 +6240,108 @@ export interface paths {
         };
         /** Export Measurements Csv */
         get: operations["export_measurements_csv_api_v1_project_control_activity_measurements_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-control/payment-work-activities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Work Activities Endpoint */
+        get: operations["payment_work_activities_endpoint_api_v1_project_control_payment_work_activities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-control/payment-work-activities/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Work Activities Summary Endpoint */
+        get: operations["payment_work_activities_summary_endpoint_api_v1_project_control_payment_work_activities_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-control/payment-work-activities/{row_id}/boq": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Work Activity Boq Endpoint */
+        get: operations["payment_work_activity_boq_endpoint_api_v1_project_control_payment_work_activities__row_id__boq_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-control/payment-work-activities/{row_id}/boq/{payment_contract_item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Payment Work Boq Measurement */
+        patch: operations["patch_payment_work_boq_measurement_api_v1_project_control_payment_work_activities__row_id__boq__payment_contract_item_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/project-control/payment-work-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Work Report Endpoint */
+        get: operations["payment_work_report_endpoint_api_v1_project_control_payment_work_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-control/payment-work-report.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Payment Work Report Csv */
+        get: operations["export_payment_work_report_csv_api_v1_project_control_payment_work_report_csv_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4957,6 +6410,23 @@ export interface paths {
         };
         /** Qc Snapshot */
         get: operations["qc_snapshot_api_v1_site_logs_qc_snapshot_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/site-logs/cumulative-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Cumulative Snapshot */
+        get: operations["cumulative_snapshot_api_v1_site_logs_cumulative_snapshot_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5147,6 +6617,23 @@ export interface paths {
         put?: never;
         /** Verify Log */
         post: operations["verify_log_api_v1_site_logs__log_id__verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/site-logs/{log_id}/review-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Review Draft */
+        post: operations["save_review_draft_api_v1_site_logs__log_id__review_draft_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5570,8 +7057,12 @@ export interface components {
             claimed_progress_pct?: number | null;
             /** Verified Progress Pct */
             verified_progress_pct?: number | null;
+            /** Block */
+            block?: string | null;
             /** Location */
             location?: string | null;
+            /** Floor */
+            floor?: string | null;
             /** Unit */
             unit?: string | null;
             /** Personnel Count */
@@ -5590,6 +7081,12 @@ export interface components {
             pms_step_title?: string | null;
             /** Pms Step Weight Pct */
             pms_step_weight_pct?: number | null;
+            /** Supervisor Pms Step Code */
+            supervisor_pms_step_code?: string | null;
+            /** Supervisor Pms Step Title */
+            supervisor_pms_step_title?: string | null;
+            /** Supervisor Pms Step Weight Pct */
+            supervisor_pms_step_weight_pct?: number | null;
             /** Today Quantity */
             today_quantity?: number | null;
             /** Cumulative Quantity */
@@ -5617,8 +7114,14 @@ export interface components {
             supervisor_today_quantity?: number | null;
             /** Supervisor Cumulative Quantity */
             supervisor_cumulative_quantity?: number | null;
+            /** Specialist Approved Quantity */
+            specialist_approved_quantity?: number | null;
+            /** Supervisor Approved Quantity */
+            supervisor_approved_quantity?: number | null;
             /** Supervisor Unit */
             supervisor_unit?: string | null;
+            /** Supervisor Pms Step Code */
+            supervisor_pms_step_code?: string | null;
             /** Verified Progress Pct */
             verified_progress_pct?: number | null;
             /** Qc Status */
@@ -5627,6 +7130,34 @@ export interface components {
             qc_note?: string | null;
             /** Note */
             note?: string | null;
+        };
+        /** ActivityQcFeedbackIn */
+        ActivityQcFeedbackIn: {
+            /** Permit Station Id */
+            permit_station_id: number;
+            /** Status Code */
+            status_code: string;
+            /** Note */
+            note?: string | null;
+        };
+        /** AiChatMessageIn */
+        AiChatMessageIn: {
+            /** Message */
+            message: string;
+            /** Conversation Id */
+            conversation_id?: string | null;
+        };
+        /** AiChatMessageOut */
+        AiChatMessageOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Reply */
+            reply: string;
+            /** Conversation Id */
+            conversation_id?: string | null;
         };
         /** ArchiveFilePublicShareCreateIn */
         ArchiveFilePublicShareCreateIn: {
@@ -5794,6 +7325,20 @@ export interface components {
              */
             files: string[];
         };
+        /** Body_import_payment_contract_items_api_v1_settings_payment_contract_items_import_post */
+        Body_import_payment_contract_items_api_v1_settings_payment_contract_items_import_post: {
+            /** Project Code */
+            project_code: string;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+        };
         /** Body_import_site_log_activity_catalog_api_v1_settings_site_log_activity_catalog_import_post */
         Body_import_site_log_activity_catalog_api_v1_settings_site_log_activity_catalog_import_post: {
             /** Project Code */
@@ -5807,6 +7352,32 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /** Body_import_site_log_location_catalog_api_v1_settings_site_log_catalogs_location_import_post */
+        Body_import_site_log_location_catalog_api_v1_settings_site_log_catalogs_location_import_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /**
+             * Overwrite Existing
+             * @default false
+             */
+            overwrite_existing: boolean;
+        };
+        /** Body_import_site_log_material_catalog_api_v1_settings_site_log_catalogs_material_import_post */
+        Body_import_site_log_material_catalog_api_v1_settings_site_log_catalogs_material_import_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /**
+             * Overwrite Existing
+             * @default false
+             */
+            overwrite_existing: boolean;
         };
         /** Body_import_site_log_pms_mappings_api_v1_settings_site_log_pms_mappings_import_post */
         Body_import_site_log_pms_mappings_api_v1_settings_site_log_pms_mappings_import_post: {
@@ -5880,6 +7451,10 @@ export interface components {
             file_kind: string;
             /** Note */
             note?: string | null;
+            /** Station Id */
+            station_id?: number | null;
+            /** Station Document Id */
+            station_document_id?: number | null;
         };
         /** Body_register_and_upload_api_v1_archive_register_and_upload_post */
         Body_register_and_upload_api_v1_archive_register_and_upload_post: {
@@ -5922,6 +7497,10 @@ export interface components {
             subject_e?: string | null;
             /** Subject P */
             subject_p?: string | null;
+            /** Preparer Org Id */
+            preparer_org_id?: number | null;
+            /** Preparer Org Code */
+            preparer_org_code?: string | null;
         };
         /** Body_register_and_upload_dual_api_v1_archive_register_and_upload_dual_post */
         Body_register_and_upload_dual_api_v1_archive_register_and_upload_dual_post: {
@@ -5930,11 +7509,10 @@ export interface components {
              * Format: binary
              */
             pdf_file: string;
-            /**
-             * Native File
-             * Format: binary
-             */
-            native_file: string;
+            /** Native File */
+            native_file?: string | null;
+            /** Native Files */
+            native_files?: string[] | null;
             /** Revision */
             revision: string;
             /**
@@ -5964,6 +7542,10 @@ export interface components {
             subject_e?: string | null;
             /** Subject P */
             subject_p?: string | null;
+            /** Preparer Org Id */
+            preparer_org_id?: number | null;
+            /** Preparer Org Code */
+            preparer_org_code?: string | null;
         };
         /** Body_register_document_only_api_v1_archive_register_document_post */
         Body_register_document_only_api_v1_archive_register_document_post: {
@@ -5987,6 +7569,10 @@ export interface components {
             subject_e?: string | null;
             /** Subject P */
             subject_p?: string | null;
+            /** Preparer Org Id */
+            preparer_org_id?: number | null;
+            /** Preparer Org Code */
+            preparer_org_code?: string | null;
         };
         /** Body_replace_archive_file_api_v1_archive_files__file_id__replace_post */
         Body_replace_archive_file_api_v1_archive_files__file_id__replace_post: {
@@ -5997,6 +7583,36 @@ export interface components {
             file: string;
             /** Status */
             status?: string | null;
+        };
+        /** Body_upload_attachment_api_v1_material_estimates__estimate_id__attachments_post */
+        Body_upload_attachment_api_v1_material_estimates__estimate_id__attachments_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /**
+             * File Kind
+             * @default attachment
+             */
+            file_kind: string;
+            /** Note */
+            note?: string | null;
+        };
+        /** Body_upload_attachment_api_v1_material_requests__request_id__attachments_post */
+        Body_upload_attachment_api_v1_material_requests__request_id__attachments_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /**
+             * File Kind
+             * @default attachment
+             */
+            file_kind: string;
+            /** Note */
+            note?: string | null;
         };
         /** Body_upload_attachment_api_v1_site_logs__log_id__attachments_post */
         Body_upload_attachment_api_v1_site_logs__log_id__attachments_post: {
@@ -6077,11 +7693,10 @@ export interface components {
              * Format: binary
              */
             pdf_file: string;
-            /**
-             * Native File
-             * Format: binary
-             */
-            native_file: string;
+            /** Native File */
+            native_file?: string | null;
+            /** Native Files */
+            native_files?: string[] | null;
         };
         /** Body_upload_file_api_v1_archive_upload_post */
         Body_upload_file_api_v1_archive_upload_post: {
@@ -6101,11 +7716,10 @@ export interface components {
             file_kind: string;
             /** Openproject Work Package Id */
             openproject_work_package_id?: number | null;
-            /**
-             * File
-             * Format: binary
-             */
-            file: string;
+            /** File */
+            file?: string | null;
+            /** Files */
+            files?: string[] | null;
         };
         /** Body_upload_meeting_attachment_api_v1_meeting_minutes__minute_id__attachments_upload_post */
         Body_upload_meeting_attachment_api_v1_meeting_minutes__minute_id__attachments_upload_post: {
@@ -6121,6 +7735,14 @@ export interface components {
             file_kind: string;
             /** Resolution Id */
             resolution_id?: number | null;
+        };
+        /** Body_upload_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_post */
+        Body_upload_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
         };
         /** Body_upload_work_instruction_attachment_api_v1_work_instructions__instruction_id__attachments_post */
         Body_upload_work_instruction_attachment_api_v1_work_instructions__instruction_id__attachments_post: {
@@ -6183,6 +7805,10 @@ export interface components {
             title: string;
             /** Short Description */
             short_description?: string | null;
+            /** Requester Name */
+            requester_name?: string | null;
+            /** Requester Phone */
+            requester_phone?: string | null;
             /** Status Code */
             status_code?: string | null;
             /**
@@ -6196,6 +7822,8 @@ export interface components {
             assignee_user_id?: number | null;
             /** Recipient Org Id */
             recipient_org_id?: number | null;
+            /** Audience Org Id */
+            audience_org_id?: number | null;
             /** Contractor Org Id */
             contractor_org_id?: number | null;
             /** Consultant Org Id */
@@ -6261,14 +7889,31 @@ export interface components {
             /** Note */
             note?: string | null;
         };
+        /** CommItemRespondIn */
+        CommItemRespondIn: {
+            /** Note */
+            note?: string | null;
+            /** Answer Text */
+            answer_text?: string | null;
+            /** Answered At */
+            answered_at?: string | null;
+            /** Rectification Method */
+            rectification_method?: string | null;
+            /** Containment Action */
+            containment_action?: string | null;
+            /** Root Cause */
+            root_cause?: string | null;
+            /** Corrective Action */
+            corrective_action?: string | null;
+            /** Preventive Action */
+            preventive_action?: string | null;
+        };
         /** CommItemTransitionIn */
         CommItemTransitionIn: {
             /** To Status Code */
             to_status_code: string;
             /** Note */
             note?: string | null;
-            /** Superseded By Item Id */
-            superseded_by_item_id?: number | null;
         };
         /** CommItemUpdateIn */
         CommItemUpdateIn: {
@@ -6284,6 +7929,10 @@ export interface components {
             title?: string | null;
             /** Short Description */
             short_description?: string | null;
+            /** Requester Name */
+            requester_name?: string | null;
+            /** Requester Phone */
+            requester_phone?: string | null;
             /** Priority */
             priority?: string | null;
             /** Response Due Date */
@@ -6292,6 +7941,8 @@ export interface components {
             assignee_user_id?: number | null;
             /** Recipient Org Id */
             recipient_org_id?: number | null;
+            /** Audience Org Id */
+            audience_org_id?: number | null;
             /** Contractor Org Id */
             contractor_org_id?: number | null;
             /** Consultant Org Id */
@@ -6426,6 +8077,8 @@ export interface components {
             discipline_code?: string | null;
             /** Tag Id */
             tag_id?: number | null;
+            /** Tag Ids */
+            tag_ids?: number[] | null;
             /**
              * Doc Type
              * @default Letter
@@ -6570,6 +8223,8 @@ export interface components {
             discipline_code?: string | null;
             /** Tag Id */
             tag_id?: number | null;
+            /** Tag Ids */
+            tag_ids?: number[] | null;
             /** Doc Type */
             doc_type?: string | null;
             /** Direction */
@@ -6774,8 +8429,12 @@ export interface components {
             equipment_code?: string | null;
             /** Equipment Label */
             equipment_label?: string | null;
+            /** Work Block */
+            work_block?: string | null;
             /** Work Location */
             work_location?: string | null;
+            /** Work Floor */
+            work_floor?: string | null;
             /** Claimed Count */
             claimed_count?: number | null;
             /** Claimed Status */
@@ -6832,6 +8491,10 @@ export interface components {
             status?: string | null;
             /** Note */
             note?: string | null;
+            /** Review Status */
+            review_status?: string | null;
+            /** Review Note */
+            review_note?: string | null;
             /**
              * Sort Order
              * @default 0
@@ -6898,6 +8561,12 @@ export interface components {
             role_label?: string | null;
             /** Work Section Label */
             work_section_label?: string | null;
+            /** Work Block */
+            work_block?: string | null;
+            /** Work Location */
+            work_location?: string | null;
+            /** Work Floor */
+            work_floor?: string | null;
             /** Claimed Count */
             claimed_count?: number | null;
             /** Claimed Hours */
@@ -6914,6 +8583,111 @@ export interface components {
              */
             sort_order: number | null;
         };
+        /** MaterialEstimateApproveIn */
+        MaterialEstimateApproveIn: {
+            /** Reviewer Note */
+            reviewer_note?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Items */
+            items?: components["schemas"]["MaterialEstimateApproveItemIn"][];
+        };
+        /** MaterialEstimateApproveItemIn */
+        MaterialEstimateApproveItemIn: {
+            /** Id */
+            id?: number | null;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** Approved Quantity */
+            approved_quantity?: number | null;
+            /** Review Note */
+            review_note?: string | null;
+        };
+        /** MaterialEstimateCommentIn */
+        MaterialEstimateCommentIn: {
+            /** Comment Text */
+            comment_text: string;
+            /**
+             * Comment Type
+             * @default comment
+             */
+            comment_type: string;
+        };
+        /** MaterialEstimateCreateIn */
+        MaterialEstimateCreateIn: {
+            /** Estimate Date */
+            estimate_date?: string | null;
+            /**
+             * Priority
+             * @default NORMAL
+             */
+            priority: string;
+            /** Project Code */
+            project_code: string;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Approver Org Id */
+            approver_org_id?: number | null;
+            /** Contractor Note */
+            contractor_note?: string | null;
+            /** Items */
+            items?: components["schemas"]["MaterialEstimateItemIn"][];
+        };
+        /** MaterialEstimateItemIn */
+        MaterialEstimateItemIn: {
+            /** Id */
+            id?: number | null;
+            /** Material Code */
+            material_code?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Main Group */
+            main_group?: string | null;
+            /** Technical Specs */
+            technical_specs?: string | null;
+            /** Unit */
+            unit?: string | null;
+            /** Estimated Quantity */
+            estimated_quantity?: number | null;
+            /** Approved Quantity */
+            approved_quantity?: number | null;
+            /** Need By Date */
+            need_by_date?: string | null;
+            /** Usage Block */
+            usage_block?: string | null;
+            /** Usage Location */
+            usage_location?: string | null;
+            /** Work Package */
+            work_package?: string | null;
+            /** Review Note */
+            review_note?: string | null;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** MaterialEstimateUpdateIn */
+        MaterialEstimateUpdateIn: {
+            /** Estimate Date */
+            estimate_date?: string | null;
+            /** Priority */
+            priority?: string | null;
+            /** Project Code */
+            project_code?: string | null;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Approver Org Id */
+            approver_org_id?: number | null;
+            /** Contractor Note */
+            contractor_note?: string | null;
+            /** Items */
+            items?: components["schemas"]["MaterialEstimateItemIn"][] | null;
+        };
         /** MaterialIn */
         MaterialIn: {
             /** Id */
@@ -6922,8 +8696,12 @@ export interface components {
             material_code?: string | null;
             /** Title */
             title?: string | null;
+            /** Consumption Block */
+            consumption_block?: string | null;
             /** Consumption Location */
             consumption_location?: string | null;
+            /** Consumption Floor */
+            consumption_floor?: string | null;
             /** Unit */
             unit?: string | null;
             /** Incoming Quantity */
@@ -6939,6 +8717,191 @@ export interface components {
              * @default 0
              */
             sort_order: number | null;
+        };
+        /** MaterialRequestCommentIn */
+        MaterialRequestCommentIn: {
+            /** Comment Text */
+            comment_text: string;
+            /**
+             * Comment Type
+             * @default comment
+             */
+            comment_type: string;
+        };
+        /** MaterialRequestCreateIn */
+        MaterialRequestCreateIn: {
+            /**
+             * Request Kind
+             * @default ISSUE_TO_CONTRACTOR
+             */
+            request_kind: string;
+            /** Request Date */
+            request_date?: string | null;
+            /**
+             * Priority
+             * @default NORMAL
+             */
+            priority: string;
+            /** Project Code */
+            project_code: string;
+            /** Discipline Code */
+            discipline_code?: string | null;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Approver Org Id */
+            approver_org_id?: number | null;
+            /** Recipient Org Id */
+            recipient_org_id?: number | null;
+            /** Warehouse Name */
+            warehouse_name?: string | null;
+            /** Site Block */
+            site_block?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Main Group */
+            main_group?: string | null;
+            /** Subgroup */
+            subgroup?: string | null;
+            /** Contractor Note */
+            contractor_note?: string | null;
+            /** Attachment Checks */
+            attachment_checks?: string[];
+            /** Signatures */
+            signatures?: {
+                [key: string]: unknown;
+            };
+            /** Items */
+            items?: components["schemas"]["MaterialRequestItemIn"][];
+        };
+        /** MaterialRequestItemIn */
+        MaterialRequestItemIn: {
+            /** Id */
+            id?: number | null;
+            /** Material Code */
+            material_code?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Main Group */
+            main_group?: string | null;
+            /** Subgroup */
+            subgroup?: string | null;
+            /** Standard Description */
+            standard_description?: string | null;
+            /** Technical Specs */
+            technical_specs?: string | null;
+            /** Unit */
+            unit?: string | null;
+            /** Requested Quantity */
+            requested_quantity?: number | null;
+            /** Approved Quantity */
+            approved_quantity?: number | null;
+            /** Need By Date */
+            need_by_date?: string | null;
+            /** Usage Block */
+            usage_block?: string | null;
+            /** Usage Location */
+            usage_location?: string | null;
+            /** Work Package */
+            work_package?: string | null;
+            /** Review Result Code */
+            review_result_code?: string | null;
+            /** Review Note */
+            review_note?: string | null;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** MaterialRequestReceiptDecisionIn */
+        MaterialRequestReceiptDecisionIn: {
+            /** Note */
+            note?: string | null;
+        };
+        /** MaterialRequestReceiptIn */
+        MaterialRequestReceiptIn: {
+            /** Receipt Note */
+            receipt_note?: string | null;
+            /** Items */
+            items?: components["schemas"]["MaterialRequestReceiptItemIn"][];
+        };
+        /** MaterialRequestReceiptItemIn */
+        MaterialRequestReceiptItemIn: {
+            /** Id */
+            id?: number | null;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** Received Quantity */
+            received_quantity?: number | null;
+            /** Received Note */
+            received_note?: string | null;
+        };
+        /** MaterialRequestRespondIn */
+        MaterialRequestRespondIn: {
+            /** Review Result Code */
+            review_result_code?: string | null;
+            /** Reviewer Note */
+            reviewer_note?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Items */
+            items?: components["schemas"]["MaterialRequestReviewItemIn"][];
+        };
+        /** MaterialRequestReviewItemIn */
+        MaterialRequestReviewItemIn: {
+            /** Id */
+            id?: number | null;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** Review Result Code */
+            review_result_code: string;
+            /** Approved Quantity */
+            approved_quantity?: number | null;
+            /** Review Note */
+            review_note?: string | null;
+        };
+        /** MaterialRequestUpdateIn */
+        MaterialRequestUpdateIn: {
+            /** Request Kind */
+            request_kind?: string | null;
+            /** Request Date */
+            request_date?: string | null;
+            /** Priority */
+            priority?: string | null;
+            /** Project Code */
+            project_code?: string | null;
+            /** Discipline Code */
+            discipline_code?: string | null;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Approver Org Id */
+            approver_org_id?: number | null;
+            /** Recipient Org Id */
+            recipient_org_id?: number | null;
+            /** Warehouse Name */
+            warehouse_name?: string | null;
+            /** Site Block */
+            site_block?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Main Group */
+            main_group?: string | null;
+            /** Subgroup */
+            subgroup?: string | null;
+            /** Contractor Note */
+            contractor_note?: string | null;
+            /** Attachment Checks */
+            attachment_checks?: string[] | null;
+            /** Signatures */
+            signatures?: {
+                [key: string]: unknown;
+            } | null;
+            /** Items */
+            items?: components["schemas"]["MaterialRequestItemIn"][] | null;
         };
         /** MdrCategoryDeleteIn */
         MdrCategoryDeleteIn: {
@@ -7207,6 +9170,47 @@ export interface components {
             /** Entity Id */
             entity_id: number;
         };
+        /** OrganizationApprovalRouteIn */
+        OrganizationApprovalRouteIn: {
+            /** Id */
+            id?: number | null;
+            /** Approver Org Id */
+            approver_org_id: number;
+            /** Project Code */
+            project_code?: string | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /**
+             * Applies To Permit Qc
+             * @default true
+             */
+            applies_to_permit_qc: boolean;
+            /**
+             * Applies To Site Log
+             * @default true
+             */
+            applies_to_site_log: boolean;
+            /**
+             * Applies To Comm Items
+             * @default true
+             */
+            applies_to_comm_items: boolean;
+            /**
+             * Is Default
+             * @default false
+             */
+            is_default: boolean;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
         /** OrganizationContractIn */
         OrganizationContractIn: {
             /** Id */
@@ -7215,8 +9219,12 @@ export interface components {
             contract_number?: string | null;
             /** Subject */
             subject?: string | null;
+            /** Project Code */
+            project_code?: string | null;
             /** Block Id */
             block_id?: number | null;
+            /** Block Ids */
+            block_ids?: number[] | null;
         };
         /** OrganizationDeleteIn */
         OrganizationDeleteIn: {
@@ -7250,8 +9258,12 @@ export interface components {
              * @default true
              */
             is_active: boolean;
+            /** Project Codes */
+            project_codes?: string[] | null;
             /** Contracts */
             contracts?: components["schemas"]["OrganizationContractIn"][] | null;
+            /** Approval Routes */
+            approval_routes?: components["schemas"]["OrganizationApprovalRouteIn"][] | null;
         };
         /** OrganizationRef */
         OrganizationRef: {
@@ -7317,6 +9329,89 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** PaymentContractItemDeleteIn */
+        PaymentContractItemDeleteIn: {
+            /** Id */
+            id: number;
+        };
+        /** PaymentContractItemUpsertIn */
+        PaymentContractItemUpsertIn: {
+            /** Id */
+            id?: number | null;
+            /** Project Code */
+            project_code: string;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Item Code */
+            item_code: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description?: string | null;
+            /** Unit */
+            unit?: string | null;
+            /** Contract Quantity */
+            contract_quantity?: number | null;
+            /** Unit Rate */
+            unit_rate?: number | null;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
+        };
+        /** PaymentStatementCreateIn */
+        PaymentStatementCreateIn: {
+            /** Project Code */
+            project_code?: string | null;
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Period From */
+            period_from?: string | null;
+            /** Period To */
+            period_to?: string | null;
+            /** Statement No */
+            statement_no?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Source Keys */
+            source_keys?: string[];
+            /** Filters */
+            filters?: {
+                [key: string]: unknown;
+            };
+        };
+        /** PaymentStatementTransitionIn */
+        PaymentStatementTransitionIn: {
+            /** Target */
+            target: string;
+        };
+        /** PaymentWorkBoqMeasurementUpdateIn */
+        PaymentWorkBoqMeasurementUpdateIn: {
+            /** Specialist Approved Quantity */
+            specialist_approved_quantity?: number | null;
+            /** Supervisor Approved Quantity */
+            supervisor_approved_quantity?: number | null;
+            /** Measurement Count */
+            measurement_count?: number | null;
+            /** Measurement Length */
+            measurement_length?: number | null;
+            /** Measurement Height */
+            measurement_height?: number | null;
+            /** Measurement Width */
+            measurement_width?: number | null;
+            /** Measurement Unit Weight */
+            measurement_unit_weight?: number | null;
+        };
         /** PermissionMatrixIn */
         PermissionMatrixIn: {
             /** Matrix */
@@ -7335,6 +9430,46 @@ export interface components {
                 };
             };
         };
+        /** PermitQcContractorQcIn */
+        PermitQcContractorQcIn: {
+            /** Station Id */
+            station_id: number;
+            /** Checks */
+            checks?: components["schemas"]["PermitQcReviewCheckIn"][];
+        };
+        /** PermitQcControlItemUpsertIn */
+        PermitQcControlItemUpsertIn: {
+            /** Id */
+            id?: number | null;
+            /** Code */
+            code: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description?: string | null;
+            /** Topic Code */
+            topic_code?: string | null;
+            /**
+             * Check Type
+             * @default BOOLEAN
+             */
+            check_type: string;
+            /**
+             * Is Required
+             * @default true
+             */
+            is_required: boolean;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
         /** PermitQcCreateIn */
         PermitQcCreateIn: {
             /**
@@ -7343,11 +9478,11 @@ export interface components {
              */
             module_key: string;
             /** Permit No */
-            permit_no: string;
+            permit_no?: string | null;
             /** Permit Date */
             permit_date?: string | null;
             /** Title */
-            title: string;
+            title?: string | null;
             /** Description */
             description?: string | null;
             /** Wall Name */
@@ -7359,13 +9494,62 @@ export interface components {
             /** Elevation End */
             elevation_end?: string | null;
             /** Project Code */
-            project_code: string;
+            project_code?: string | null;
             /** Discipline Code */
-            discipline_code: string;
+            discipline_code?: string | null;
+            /** Topic Code */
+            topic_code?: string | null;
+            /** Work Package */
+            work_package?: string | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Contract Number */
+            contract_number?: string | null;
+            /** Contract Subject */
+            contract_subject?: string | null;
+            /** Contract Block */
+            contract_block?: string | null;
             /** Template Id */
             template_id?: number | null;
+            /** Template Assignment Id */
+            template_assignment_id?: number | null;
+            /** Approver Org Id */
+            approver_org_id?: number | null;
             /** Consultant Org Id */
             consultant_org_id?: number | null;
+        };
+        /** PermitQcDocumentCatalogItemUpsertIn */
+        PermitQcDocumentCatalogItemUpsertIn: {
+            /** Id */
+            id?: number | null;
+            /** Code */
+            code: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** PermitQcRejectIn */
+        PermitQcRejectIn: {
+            /** Note */
+            note?: string | null;
+        };
+        /** PermitQcRequestInspectionIn */
+        PermitQcRequestInspectionIn: {
+            /** Station Id */
+            station_id: number;
+            /** Note */
+            note?: string | null;
         };
         /** PermitQcReviewCheckIn */
         PermitQcReviewCheckIn: {
@@ -7393,6 +9577,11 @@ export interface components {
             /** Checks */
             checks?: components["schemas"]["PermitQcReviewCheckIn"][];
         };
+        /** PermitQcSyncStationChecksIn */
+        PermitQcSyncStationChecksIn: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** PermitQcTemplateActivateIn */
         PermitQcTemplateActivateIn: {
             /**
@@ -7403,21 +9592,78 @@ export interface components {
             /** Is Default */
             is_default?: boolean | null;
         };
+        /** PermitQcTemplateAssignmentUpsertIn */
+        PermitQcTemplateAssignmentUpsertIn: {
+            /** Id */
+            id?: number | null;
+            /** Template Id */
+            template_id: number;
+            /** Project Code */
+            project_code?: string | null;
+            /** Discipline Code */
+            discipline_code?: string | null;
+            /** Topic Code */
+            topic_code?: string | null;
+            /** Work Package */
+            work_package?: string | null;
+            /** Contractor Org Id */
+            contractor_org_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /**
+             * Priority
+             * @default 100
+             */
+            priority: number;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
+        };
         /** PermitQcTemplateCheckUpsertIn */
         PermitQcTemplateCheckUpsertIn: {
             /** Id */
             id?: number | null;
             /** Station Id */
             station_id: number;
+            /** Control Item Id */
+            control_item_id?: number | null;
             /** Check Code */
-            check_code: string;
+            check_code?: string | null;
             /** Check Label */
-            check_label: string;
+            check_label?: string | null;
             /**
              * Check Type
              * @default BOOLEAN
              */
-            check_type: string;
+            check_type: string | null;
+            /**
+             * Is Required
+             * @default true
+             */
+            is_required: boolean;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** PermitQcTemplateStationDocumentUpsertIn */
+        PermitQcTemplateStationDocumentUpsertIn: {
+            /** Id */
+            id?: number | null;
+            /** Station Id */
+            station_id: number;
+            /** Document Code */
+            document_code?: string | null;
+            /** Document Label */
+            document_label: string;
             /**
              * Is Required
              * @default true
@@ -7442,6 +9688,8 @@ export interface components {
             station_key: string;
             /** Station Label */
             station_label: string;
+            /** Topic Code */
+            topic_code?: string | null;
             /** Organization Id */
             organization_id?: number | null;
             /**
@@ -7449,6 +9697,13 @@ export interface components {
              * @default true
              */
             is_required: boolean;
+            /**
+             * Is Hold Point
+             * @default false
+             */
+            is_hold_point: boolean;
+            /** Hold Point Note */
+            hold_point_note?: string | null;
             /**
              * Is Active
              * @default true
@@ -7474,6 +9729,8 @@ export interface components {
             project_code?: string | null;
             /** Discipline Code */
             discipline_code?: string | null;
+            /** Topic Code */
+            topic_code?: string | null;
             /**
              * Is Active
              * @default true
@@ -7484,6 +9741,31 @@ export interface components {
              * @default false
              */
             is_default: boolean;
+        };
+        /** PermitQcTopicUpsertIn */
+        PermitQcTopicUpsertIn: {
+            /** Id */
+            id?: number | null;
+            /** Code */
+            code: string;
+            /** Category Code */
+            category_code?: string | null;
+            /** Category Label */
+            category_label?: string | null;
+            /** Label */
+            label: string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+            /**
+             * Is Active
+             * @default true
+             */
+            is_active: boolean;
         };
         /** PermitQcUpdateIn */
         PermitQcUpdateIn: {
@@ -7507,8 +9789,24 @@ export interface components {
             project_code?: string | null;
             /** Discipline Code */
             discipline_code?: string | null;
+            /** Topic Code */
+            topic_code?: string | null;
+            /** Work Package */
+            work_package?: string | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Contract Number */
+            contract_number?: string | null;
+            /** Contract Subject */
+            contract_subject?: string | null;
+            /** Contract Block */
+            contract_block?: string | null;
             /** Template Id */
             template_id?: number | null;
+            /** Template Assignment Id */
+            template_assignment_id?: number | null;
+            /** Approver Org Id */
+            approver_org_id?: number | null;
             /** Consultant Org Id */
             consultant_org_id?: number | null;
         };
@@ -7577,7 +9875,7 @@ export interface components {
         /** ReturnIn */
         ReturnIn: {
             /** Note */
-            note: string;
+            note?: string | null;
         };
         /** ReviewResultIn */
         ReviewResultIn: {
@@ -7808,6 +10106,28 @@ export interface components {
             /** Errors */
             errors?: components["schemas"]["SiteLogAckErrorIn"][];
         };
+        /** SiteLogActivityBoqDeleteIn */
+        SiteLogActivityBoqDeleteIn: {
+            /** Activity Id */
+            activity_id: number;
+            /** Payment Contract Item Id */
+            payment_contract_item_id: number;
+        };
+        /** SiteLogActivityCatalogBulkUpdateIn */
+        SiteLogActivityCatalogBulkUpdateIn: {
+            /** Activity Ids */
+            activity_ids: number[];
+            /** Organization Id */
+            organization_id?: number | null;
+            /** Organization Contract Id */
+            organization_contract_id?: number | null;
+            /** Payment Contract Item Id */
+            payment_contract_item_id?: number | null;
+            /** Payment Contract Item Ids */
+            payment_contract_item_ids?: number[] | null;
+            /** Work Package */
+            work_package?: string | null;
+        };
         /** SiteLogActivityCatalogDeleteIn */
         SiteLogActivityCatalogDeleteIn: {
             /** Id */
@@ -7823,12 +10143,28 @@ export interface components {
             organization_id?: number | null;
             /** Organization Contract Id */
             organization_contract_id?: number | null;
+            /** Payment Contract Item Id */
+            payment_contract_item_id?: number | null;
             /** Activity Code */
             activity_code: string;
             /** Activity Title */
             activity_title: string;
+            /** Activity Type */
+            activity_type?: string | null;
+            /** Activity Type Code */
+            activity_type_code?: string | null;
+            /** Floor */
+            floor?: string | null;
+            /** Wbs Code */
+            wbs_code?: string | null;
+            /** Work Package */
+            work_package?: string | null;
+            /** Default Quantity */
+            default_quantity?: number | null;
             /** Default Location */
             default_location?: string | null;
+            /** Direction Location */
+            direction_location?: string | null;
             /** Default Unit */
             default_unit?: string | null;
             /**
@@ -7844,10 +10180,22 @@ export interface components {
         };
         /** SiteLogCatalogBulkItemIn */
         SiteLogCatalogBulkItemIn: {
+            /** Project Code */
+            project_code?: string | null;
             /** Code */
             code?: string | null;
             /** Label */
             label: string;
+            /** Floor Code */
+            floor_code?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Main Group */
+            main_group?: string | null;
+            /** Subgroup */
+            subgroup?: string | null;
+            /** Unit */
+            unit?: string | null;
             /** Sort Order */
             sort_order?: number | null;
             /**
@@ -7881,10 +10229,22 @@ export interface components {
             catalog_type: string;
             /** Id */
             id?: number | null;
+            /** Project Code */
+            project_code?: string | null;
             /** Code */
-            code: string;
+            code?: string | null;
             /** Label */
             label: string;
+            /** Floor Code */
+            floor_code?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Main Group */
+            main_group?: string | null;
+            /** Subgroup */
+            subgroup?: string | null;
+            /** Unit */
+            unit?: string | null;
             /**
              * Sort Order
              * @default 0
@@ -7970,7 +10330,9 @@ export interface components {
         /** SiteLogPmsMappingDeleteIn */
         SiteLogPmsMappingDeleteIn: {
             /** Activity Id */
-            activity_id: number;
+            activity_id?: number | null;
+            /** Activity Ids */
+            activity_ids?: number[];
         };
         /** SiteLogPmsMappingReapplyIn */
         SiteLogPmsMappingReapplyIn: {
@@ -8202,6 +10564,11 @@ export interface components {
             /** Token Type */
             token_type: string;
         };
+        /** TransitionNoteIn */
+        TransitionNoteIn: {
+            /** Note */
+            note?: string | null;
+        };
         /** TransmittalCreate */
         TransmittalCreate: {
             /** Project Code */
@@ -8214,6 +10581,8 @@ export interface components {
             direction?: string | null;
             /** Subject */
             subject?: string | null;
+            /** Location Zone */
+            location_zone?: string | null;
             /** Notes */
             notes?: string | null;
             /** Documents */
@@ -8246,6 +10615,8 @@ export interface components {
             receiver_label?: string | null;
             /** Subject */
             subject: string;
+            /** Location Zone */
+            location_zone?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -8259,6 +10630,10 @@ export interface components {
             voided_by?: string | null;
             /** Voided At */
             voided_at?: string | null;
+            /** Signed File */
+            signed_file?: {
+                [key: string]: unknown;
+            } | null;
             /** Documents */
             documents: components["schemas"]["TransmittalDocItem"][];
             /** Correspondence Relations */
@@ -8349,6 +10724,8 @@ export interface components {
             sender_label?: string | null;
             /** Receiver Label */
             receiver_label?: string | null;
+            /** Location Zone */
+            location_zone?: string | null;
             /** Void Reason */
             void_reason?: string | null;
             /** Voided By */
@@ -8493,6 +10870,8 @@ export interface components {
         UserUpdate: {
             /** Full Name */
             full_name?: string | null;
+            /** Password */
+            password?: string | null;
             role?: components["schemas"]["Role"] | null;
             /** Organization Id */
             organization_id?: number | null;
@@ -8519,6 +10898,8 @@ export interface components {
             equipment_rows?: components["schemas"]["EquipmentIn"][];
             /** Activity Rows */
             activity_rows?: components["schemas"]["ActivityIn"][];
+            /** Issue Rows */
+            issue_rows?: components["schemas"]["IssueIn"][];
         };
         /** WorkInstructionCommentIn */
         WorkInstructionCommentIn: {
@@ -9238,6 +11619,59 @@ export interface operations {
             };
         };
     };
+    get_ai_chat_status_api_v1_ai_chat_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    post_ai_chat_message_api_v1_ai_chat_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiChatMessageIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiChatMessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     overview_api_v1_settings_overview_get: {
         parameters: {
             query?: never;
@@ -9283,6 +11717,11 @@ export interface operations {
             query?: {
                 include_inactive?: boolean;
                 tree?: boolean;
+                page?: number | null;
+                page_size?: number | null;
+                search?: string | null;
+                org_type?: string | null;
+                status?: string | null;
             };
             header?: never;
             path?: never;
@@ -11066,6 +13505,112 @@ export interface operations {
             };
         };
     };
+    download_site_log_material_catalog_template_api_v1_settings_site_log_catalogs_material_template_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    import_site_log_material_catalog_api_v1_settings_site_log_catalogs_material_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_site_log_material_catalog_api_v1_settings_site_log_catalogs_material_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_site_log_location_catalog_template_api_v1_settings_site_log_catalogs_location_template_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    import_site_log_location_catalog_api_v1_settings_site_log_catalogs_location_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_site_log_location_catalog_api_v1_settings_site_log_catalogs_location_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_site_log_catalog_api_v1_settings_site_log_catalogs_delete_post: {
         parameters: {
             query?: never;
@@ -11099,6 +13644,197 @@ export interface operations {
             };
         };
     };
+    list_payment_contract_items_api_v1_settings_payment_contract_items_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                status?: string | null;
+                search?: string | null;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_payment_contract_item_api_v1_settings_payment_contract_items_upsert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentContractItemUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_payment_contract_item_api_v1_settings_payment_contract_items_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentContractItemDeleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_payment_contract_items_template_api_v1_settings_payment_contract_items_template_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    export_payment_contract_items_api_v1_settings_payment_contract_items_export_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                status?: string | null;
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_payment_contract_items_api_v1_settings_payment_contract_items_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_payment_contract_items_api_v1_settings_payment_contract_items_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_site_log_activity_catalog_api_v1_settings_site_log_activity_catalog_get: {
         parameters: {
             query?: {
@@ -11107,9 +13843,65 @@ export interface operations {
                 organization_contract_id?: number | null;
                 pms_status?: string | null;
                 pms_template_id?: number | null;
+                boq_status?: string | null;
                 default_unit?: string | null;
                 default_location?: string | null;
+                direction_location?: string | null;
+                floor?: string | null;
                 reference_search?: string | null;
+                work_package?: string | null;
+                search?: string | null;
+                status?: string | null;
+                page?: number | null;
+                page_size?: number | null;
+                sort_by?: string | null;
+                sort_dir?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_site_log_activity_catalog_ids_api_v1_settings_site_log_activity_catalog_ids_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                pms_status?: string | null;
+                pms_template_id?: number | null;
+                boq_status?: string | null;
+                default_unit?: string | null;
+                default_location?: string | null;
+                direction_location?: string | null;
+                floor?: string | null;
+                reference_search?: string | null;
+                work_package?: string | null;
+                search?: string | null;
+                status?: string | null;
+                sort_by?: string | null;
+                sort_dir?: string | null;
             };
             header?: never;
             path?: never;
@@ -11147,6 +13939,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SiteLogActivityCatalogUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bulk_update_site_log_activity_catalog_api_v1_settings_site_log_activity_catalog_bulk_update_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteLogActivityCatalogBulkUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_site_log_activity_catalog_boq_api_v1_settings_site_log_activity_catalog_boq_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteLogActivityBoqDeleteIn"];
             };
         };
         responses: {
@@ -11469,8 +14327,11 @@ export interface operations {
                 organization_contract_id?: number | null;
                 pms_status?: string | null;
                 pms_template_id?: number | null;
+                boq_status?: string | null;
                 default_unit?: string | null;
                 default_location?: string | null;
+                direction_location?: string | null;
+                floor?: string | null;
                 reference_search?: string | null;
             };
             header?: never;
@@ -14908,6 +17769,8 @@ export interface operations {
                 level: string;
                 subject_e?: string | null;
                 subject_p?: string | null;
+                preparer_org_id?: number | null;
+                preparer_org_code?: string | null;
             };
             header?: never;
             path?: never;
@@ -15153,6 +18016,134 @@ export interface operations {
             };
         };
     };
+    upload_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transmittal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transmittal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transmittal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_signed_transmittal_file_api_v1_transmittal_item__transmittal_id__signed_file_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transmittal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     issue_transmittal_api_v1_transmittal_item__transmittal_id__issue_post: {
         parameters: {
             query?: never;
@@ -15281,6 +18272,37 @@ export interface operations {
             };
         };
     };
+    download_transmittal_package_api_v1_transmittal__transmittal_id__download_package_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transmittal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_transmittal_stats_api_v1_transmittal_stats_summary_get: {
         parameters: {
             query?: never;
@@ -15366,6 +18388,7 @@ export interface operations {
                 limit?: number;
                 search?: string | null;
                 form_type?: string | null;
+                organization_name?: string | null;
                 project_code?: string | null;
                 discipline_code?: string | null;
                 status_code?: string | null;
@@ -15633,6 +18656,26 @@ export interface operations {
             };
         };
     };
+    list_organizations_catalog_api_v1_users_organizations_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     get_user_api_v1_users__user_id__get: {
         parameters: {
             query?: never;
@@ -15726,26 +18769,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_organizations_catalog_api_v1_users_organizations_catalog_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
         };
@@ -15875,11 +18898,86 @@ export interface operations {
             };
         };
     };
+    report_correspondence_table_csv_api_v1_correspondence_reports_table_csv_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                department_code?: string | null;
+                discipline_code?: string | null;
+                status?: string | null;
+                status_code?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                date_start?: string | null;
+                date_end?: string | null;
+                search?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     suggest_correspondence_api_v1_correspondence_suggestions_get: {
         parameters: {
             query?: {
                 q?: string | null;
                 limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suggest_relation_targets_api_v1_correspondence_relations_suggestions_get: {
+        parameters: {
+            query?: {
+                target_entity_type?: string;
+                q?: string | null;
+                limit?: number;
+                source_correspondence_id?: number | null;
             };
             header?: never;
             path?: never;
@@ -17223,7 +20321,10 @@ export interface operations {
     };
     get_comm_items_catalog_api_v1_comm_items_catalog_get: {
         parameters: {
-            query?: never;
+            query?: {
+                organization_id?: number | null;
+                project_code?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -17237,6 +20338,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -17403,6 +20513,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CommItemTransitionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    respond_comm_item_api_v1_comm_items__item_id__respond_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommItemRespondIn"];
             };
         };
         responses: {
@@ -17928,6 +21073,7 @@ export interface operations {
                 legacy_only?: boolean | null;
                 editable_only?: boolean | null;
                 overdue_only?: boolean;
+                view_scope?: string | null;
                 sort_by?: string;
                 sort_dir?: string;
             };
@@ -18420,12 +21566,1501 @@ export interface operations {
             };
         };
     };
+    catalog_api_v1_material_estimates_catalog_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_estimates_api_v1_material_estimates_list_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                project_code?: string | null;
+                organization_contract_id?: number | null;
+                q?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_estimate_summary_api_v1_material_estimates_reports_summary_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                q?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_estimate_summary_csv_api_v1_material_estimates_reports_summary_csv_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                q?: string | null;
+                search?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_estimate_api_v1_material_estimates_create_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialEstimateCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_estimate_api_v1_material_estimates__estimate_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_estimate_api_v1_material_estimates__estimate_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialEstimateUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    print_preview_api_v1_material_estimates__estimate_id__print_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_estimate_api_v1_material_estimates__estimate_id__submit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransitionNoteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    return_estimate_api_v1_material_estimates__estimate_id__return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransitionNoteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_estimate_api_v1_material_estimates__estimate_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialEstimateApproveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    timeline_api_v1_material_estimates__estimate_id__timeline_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_comments_api_v1_material_estimates__estimate_id__comments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_comment_api_v1_material_estimates__estimate_id__comments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialEstimateCommentIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_attachments_api_v1_material_estimates__estimate_id__attachments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_attachment_api_v1_material_estimates__estimate_id__attachments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                estimate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_attachment_api_v1_material_estimates__estimate_id__attachments_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_attachment_api_v1_material_estimates_attachments__attachment_id__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_attachment_api_v1_material_estimates_attachments__attachment_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    catalog_api_v1_material_requests_catalog_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_requests_api_v1_material_requests_list_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                request_kind?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                recipient_org_id?: number | null;
+                q?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_request_items_api_v1_material_requests_list_items_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                request_kind?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                recipient_org_id?: number | null;
+                q?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_request_items_csv_api_v1_material_requests_reports_items_csv_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                request_kind?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                recipient_org_id?: number | null;
+                q?: string | null;
+                search?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_material_balance_api_v1_material_requests_reports_balance_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                q?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_material_balance_csv_api_v1_material_requests_reports_balance_csv_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                status_code?: string | null;
+                project_code?: string | null;
+                organization_id?: number | null;
+                q?: string | null;
+                search?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_request_api_v1_material_requests_create_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_request_api_v1_material_requests__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_request_api_v1_material_requests__request_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_request_api_v1_material_requests__request_id__submit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransitionNoteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    return_request_api_v1_material_requests__request_id__return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransitionNoteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    respond_request_api_v1_material_requests__request_id__respond_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestRespondIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_receipt_api_v1_material_requests__request_id__receipt_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestReceiptIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_receipt_api_v1_material_requests__request_id__receipt_submit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestReceiptIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    return_receipt_api_v1_material_requests__request_id__receipt_return_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestReceiptDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_receipt_api_v1_material_requests__request_id__receipt_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestReceiptDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    timeline_api_v1_material_requests__request_id__timeline_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_comments_api_v1_material_requests__request_id__comments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_comment_api_v1_material_requests__request_id__comments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaterialRequestCommentIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_attachments_api_v1_material_requests__request_id__attachments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_attachment_api_v1_material_requests__request_id__attachments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_attachment_api_v1_material_requests__request_id__attachments_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_attachment_api_v1_material_requests__request_id__attachments_delete: {
+        parameters: {
+            query: {
+                attachment_id: number;
+            };
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_attachment_api_v1_material_requests_attachments__attachment_id__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_attachment_api_v1_material_requests_attachments__attachment_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    print_preview_api_v1_material_requests__request_id__print_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     permit_qc_catalog_api_v1_permit_qc_catalog_get: {
         parameters: {
             query: {
                 module_key: string;
                 project_code?: string | null;
                 discipline_code?: string | null;
+                work_project_code?: string | null;
+                topic_code?: string | null;
+                work_package?: string | null;
+                contractor_org_id?: number | null;
+                organization_contract_id?: number | null;
             };
             header?: never;
             path?: never;
@@ -18460,7 +23095,12 @@ export interface operations {
                 status_code?: string | null;
                 project_code?: string | null;
                 discipline_code?: string | null;
+                topic_code?: string | null;
+                work_package?: string | null;
+                contractor_org_id?: number | null;
+                organization_contract_id?: number | null;
                 permit_no?: string | null;
+                q?: string | null;
                 date_from?: string | null;
                 date_to?: string | null;
                 skip?: number;
@@ -18593,9 +23233,11 @@ export interface operations {
             };
         };
     };
-    permit_qc_submit_api_v1_permit_qc__permit_id__submit_post: {
+    permit_qc_print_preview_api_v1_permit_qc__permit_id__print_preview_get: {
         parameters: {
-            query?: never;
+            query?: {
+                module_key?: string | null;
+            };
             header?: never;
             path: {
                 permit_id: number;
@@ -18610,7 +23252,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/html": string;
                 };
             };
             /** @description Validation Error */
@@ -18624,7 +23266,7 @@ export interface operations {
             };
         };
     };
-    permit_qc_resubmit_api_v1_permit_qc__permit_id__resubmit_post: {
+    permit_qc_submit_api_v1_permit_qc__permit_id__submit_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -18688,6 +23330,146 @@ export interface operations {
             };
         };
     };
+    permit_qc_contractor_qc_api_v1_permit_qc__permit_id__contractor_qc_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcContractorQcIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_request_inspection_api_v1_permit_qc__permit_id__request_inspection_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcRequestInspectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_sync_station_documents_api_v1_permit_qc__permit_id__sync_station_documents_post: {
+        parameters: {
+            query?: {
+                module_key?: string | null;
+            };
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_sync_station_checks_api_v1_permit_qc__permit_id__sync_station_checks_post: {
+        parameters: {
+            query?: {
+                module_key?: string | null;
+            };
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PermitQcSyncStationChecksIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     permit_qc_review_api_v1_permit_qc__permit_id__review_post: {
         parameters: {
             query?: never;
@@ -18700,6 +23482,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PermitQcReviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_reject_api_v1_permit_qc__permit_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcRejectIn"];
             };
         };
         responses: {
@@ -18891,11 +23708,307 @@ export interface operations {
             };
         };
     };
+    permit_qc_assignment_preview_api_v1_permit_qc_assignment_preview_get: {
+        parameters: {
+            query?: {
+                module_key?: string;
+                project_code?: string | null;
+                discipline_code?: string | null;
+                topic_code?: string | null;
+                work_package?: string | null;
+                contractor_org_id?: number | null;
+                organization_contract_id?: number | null;
+                template_id?: number | null;
+                template_assignment_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_topics_list_api_v1_permit_qc_topics_get: {
+        parameters: {
+            query?: {
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_topics_upsert_api_v1_permit_qc_topics_upsert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcTopicUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_control_items_list_api_v1_permit_qc_control_items_get: {
+        parameters: {
+            query?: {
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_control_items_upsert_api_v1_permit_qc_control_items_upsert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcControlItemUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_document_catalog_list_api_v1_permit_qc_document_catalog_get: {
+        parameters: {
+            query?: {
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_document_catalog_upsert_api_v1_permit_qc_document_catalog_upsert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcDocumentCatalogItemUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_template_assignments_list_api_v1_permit_qc_template_assignments_get: {
+        parameters: {
+            query?: {
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_template_assignments_upsert_api_v1_permit_qc_template_assignments_upsert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcTemplateAssignmentUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     permit_qc_templates_list_api_v1_permit_qc_templates_get: {
         parameters: {
             query?: {
                 project_code?: string | null;
                 discipline_code?: string | null;
+                topic_code?: string | null;
                 include_inactive?: boolean;
             };
             header?: never;
@@ -19027,6 +24140,41 @@ export interface operations {
             };
         };
     };
+    permit_qc_templates_station_document_upsert_api_v1_permit_qc_templates__template_id__station_documents_upsert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcTemplateStationDocumentUpsertIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     permit_qc_templates_activate_api_v1_permit_qc_templates__template_id__activate_post: {
         parameters: {
             query?: never;
@@ -19062,14 +24210,254 @@ export interface operations {
             };
         };
     };
+    payment_statement_hub_api_v1_payment_statements_hub_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_statement_eligible_lines_api_v1_payment_statements_eligible_lines_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                discipline_code?: string | null;
+                organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_contract_id?: number | null;
+                payment_contract_item_id?: number | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                search?: string | null;
+                include_reserved?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_statement_list_api_v1_payment_statements_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                status_code?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_statement_create_api_v1_payment_statements_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentStatementCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_statement_detail_api_v1_payment_statements__statement_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                statement_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_statement_transition_api_v1_payment_statements__statement_id__transition_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                statement_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentStatementTransitionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_statement_csv_api_v1_payment_statements__statement_id__csv_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                statement_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_measurements_api_v1_project_control_activity_measurements_get: {
         parameters: {
             query?: {
                 project_code?: string | null;
                 discipline_code?: string | null;
                 organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_name?: string | null;
                 organization_contract_id?: number | null;
                 activity_code?: string | null;
+                work_package?: string | null;
                 pms_template_code?: string | null;
                 qc_status?: string | null;
                 measurement_status?: string | null;
@@ -19140,6 +24528,41 @@ export interface operations {
             };
         };
     };
+    patch_activity_qc_feedback_api_v1_project_control_activity_measurements__row_id__qc_feedback_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                row_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityQcFeedbackIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     transition_measurement_row_api_v1_project_control_activity_measurements__row_id__transition_post: {
         parameters: {
             query?: never;
@@ -19181,8 +24604,11 @@ export interface operations {
                 project_code?: string | null;
                 discipline_code?: string | null;
                 organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_name?: string | null;
                 organization_contract_id?: number | null;
                 activity_code?: string | null;
+                work_package?: string | null;
                 pms_template_code?: string | null;
                 qc_status?: string | null;
                 measurement_status?: string | null;
@@ -19190,6 +24616,266 @@ export interface operations {
                 date_to?: string | null;
                 search?: string | null;
                 shape?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_work_activities_endpoint_api_v1_project_control_payment_work_activities_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                discipline_code?: string | null;
+                organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_name?: string | null;
+                organization_contract_id?: number | null;
+                payment_contract_item_id?: number | null;
+                activity_code?: string | null;
+                work_package?: string | null;
+                pms_template_code?: string | null;
+                qc_status?: string | null;
+                measurement_status?: string | null;
+                quick_filter?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                search?: string | null;
+                page?: number;
+                page_size?: number;
+                include_boq_items?: boolean;
+                include_summary?: boolean;
+                include_qc?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_work_activities_summary_endpoint_api_v1_project_control_payment_work_activities_summary_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                discipline_code?: string | null;
+                organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_name?: string | null;
+                organization_contract_id?: number | null;
+                payment_contract_item_id?: number | null;
+                activity_code?: string | null;
+                work_package?: string | null;
+                pms_template_code?: string | null;
+                qc_status?: string | null;
+                measurement_status?: string | null;
+                quick_filter?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_work_activity_boq_endpoint_api_v1_project_control_payment_work_activities__row_id__boq_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                row_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_payment_work_boq_measurement_api_v1_project_control_payment_work_activities__row_id__boq__payment_contract_item_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                row_id: number;
+                payment_contract_item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentWorkBoqMeasurementUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_work_report_endpoint_api_v1_project_control_payment_work_report_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                discipline_code?: string | null;
+                organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_contract_id?: number | null;
+                organization_name?: string | null;
+                payment_contract_item_id?: number | null;
+                activity_code?: string | null;
+                work_package?: string | null;
+                pms_template_code?: string | null;
+                qc_status?: string | null;
+                measurement_status?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                search?: string | null;
+                group_by?: string | null;
+                include_empty_boq?: boolean;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_payment_work_report_csv_api_v1_project_control_payment_work_report_csv_get: {
+        parameters: {
+            query?: {
+                project_code?: string | null;
+                discipline_code?: string | null;
+                organization_id?: number | null;
+                organization_ids?: string | null;
+                organization_contract_id?: number | null;
+                organization_name?: string | null;
+                payment_contract_item_id?: number | null;
+                activity_code?: string | null;
+                work_package?: string | null;
+                pms_template_code?: string | null;
+                qc_status?: string | null;
+                measurement_status?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                search?: string | null;
+                group_by?: string | null;
+                include_empty_boq?: boolean;
             };
             header?: never;
             path?: never;
@@ -19307,6 +24993,41 @@ export interface operations {
                 project_code: string;
                 organization_id?: number | null;
                 log_date: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cumulative_snapshot_api_v1_site_logs_cumulative_snapshot_get: {
+        parameters: {
+            query: {
+                project_code: string;
+                organization_id?: number | null;
+                organization_contract_id?: number | null;
+                log_date: string;
+                exclude_log_id?: number | null;
             };
             header?: never;
             path?: never;
@@ -19577,6 +25298,7 @@ export interface operations {
                 sort_by?: string;
                 sort_dir?: string;
                 report_section?: string;
+                format?: string;
             };
             header?: never;
             path?: never;
@@ -19737,6 +25459,41 @@ export interface operations {
         };
     };
     verify_log_api_v1_site_logs__log_id__verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                log_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_review_draft_api_v1_site_logs__log_id__review_draft_post: {
         parameters: {
             query?: never;
             header?: never;

@@ -270,19 +270,29 @@ def test_regression_correspondence_tables_exist() -> None:
 def test_regression_correspondence_tags_settings_and_runtime_flow(
     admin_headers: dict[str, str],
 ) -> None:
-    from app.db.models import Correspondence, CorrespondenceDepartment, CorrespondenceTagAssignment, DocumentTag, Project
+    from app.db.models import (
+        Correspondence,
+        CorrespondenceCategory,
+        CorrespondenceDepartment,
+        CorrespondenceTagAssignment,
+        DocumentTag,
+        Project,
+    )
 
     project_code = f"CT{uuid.uuid4().hex[:6].upper()}"
     reference_no = f"{project_code}-CO-O-{uuid.uuid4().hex[:7].upper()}"
     subject = f"Regression tag flow {uuid.uuid4().hex[:6]}"
     tag_name = f"Regression Tag {uuid.uuid4().hex[:6]}"
     next_tag_name = f"Regression Tag {uuid.uuid4().hex[:6]}"
+    category_code = f"C{uuid.uuid4().hex[:6].upper()}"
+    category_name_p = "دسته تست مکاتبات"
     department_code = f"DEP{uuid.uuid4().hex[:5].upper()}"
     next_department_code = f"DEP{uuid.uuid4().hex[:5].upper()}"
     document_tag_name = f"Regression Document Tag {uuid.uuid4().hex[:6]}"
     correspondence_id: int | None = None
     tag_ids: list[int] = []
     document_tag_ids: list[int] = []
+    category_codes: list[str] = []
     department_codes: list[str] = []
 
     with Session(engine) as db:
@@ -322,6 +332,19 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
         assert document_tag_id > 0
         document_tag_ids.append(document_tag_id)
 
+        create_category = client.post(
+            "/api/v1/settings/correspondence-categories/upsert",
+            json={
+                "code": category_code,
+                "name_e": "Regression Correspondence Category",
+                "name_p": category_name_p,
+                "is_active": True,
+            },
+            headers=admin_headers,
+        )
+        assert create_category.status_code == 200, create_category.text
+        category_codes.append(category_code)
+
         for code, name in (
             (department_code, "Regression Design Department"),
             (next_department_code, "Regression Finance Department"),
@@ -346,6 +369,26 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
         assert any(int(item.get("id") or 0) == first_tag_id for item in settings_items)
         assert any(int(item.get("id") or 0) == second_tag_id for item in settings_items)
         assert all(int(item.get("id") or 0) != document_tag_id for item in settings_items)
+        first_settings_tag = next(
+            (item for item in settings_items if int(item.get("id") or 0) == first_tag_id),
+            {},
+        )
+        assert first_settings_tag.get("color") == "#22aa88"
+
+        update_tag_color = client.post(
+            "/api/v1/settings/correspondence-tags/upsert",
+            json={"id": first_tag_id, "name": tag_name, "color": "EF4444"},
+            headers=admin_headers,
+        )
+        assert update_tag_color.status_code == 200, update_tag_color.text
+        updated_settings_tags = client.get("/api/v1/settings/correspondence-tags", headers=admin_headers)
+        assert updated_settings_tags.status_code == 200, updated_settings_tags.text
+        updated_settings_items = updated_settings_tags.json().get("items") or []
+        updated_first_tag = next(
+            (item for item in updated_settings_items if int(item.get("id") or 0) == first_tag_id),
+            {},
+        )
+        assert updated_first_tag.get("color") == "#ef4444"
 
         document_tags = client.get("/api/v1/settings/document-tags", headers=admin_headers)
         assert document_tags.status_code == 200, document_tags.text
@@ -374,7 +417,7 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
             json={
                 "project_code": project_code,
                 "issuing_code": project_code,
-                "category_code": "CO",
+                "category_code": category_code,
                 "department_code": department_code,
                 "doc_type": "Correspondence",
                 "direction": "O",
@@ -384,7 +427,7 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
                 "recipient": "PMO",
                 "status": "Open",
                 "priority": "Normal",
-                "tag_id": first_tag_id,
+                "tag_ids": [first_tag_id, second_tag_id],
             },
             headers=admin_headers,
         )
@@ -394,7 +437,14 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
         assert correspondence_id > 0
         assert created_item.get("department_code") == department_code
         assert int(created_item.get("tag_id") or 0) == first_tag_id
-        assert first_tag_id in [int(value) for value in (created_item.get("tag_ids") or [])]
+        assert set(int(value) for value in (created_item.get("tag_ids") or [])) == {
+            first_tag_id,
+            second_tag_id,
+        }
+        assert {int(item.get("id") or 0) for item in (created_item.get("tags") or [])} == {
+            first_tag_id,
+            second_tag_id,
+        }
 
         update_corr = client.put(
             f"/api/v1/correspondence/{correspondence_id}",
@@ -420,6 +470,7 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
         )
         assert matched is not None
         assert matched.get("department_code") == next_department_code
+        assert matched.get("category_name_p") == category_name_p
         assert int(matched.get("tag_id") or 0) == second_tag_id
     finally:
         with Session(engine) as db:
@@ -441,6 +492,10 @@ def test_regression_correspondence_tags_settings_and_runtime_flow(
             if department_codes:
                 db.query(CorrespondenceDepartment).filter(
                     CorrespondenceDepartment.code.in_(department_codes)
+                ).delete(synchronize_session=False)
+            if category_codes:
+                db.query(CorrespondenceCategory).filter(
+                    CorrespondenceCategory.code.in_(category_codes)
                 ).delete(synchronize_session=False)
             db.query(Project).filter(Project.code == project_code).delete(
                 synchronize_session=False
@@ -1080,6 +1135,143 @@ def test_regression_archive_native_only_upload_is_listed(admin_headers: dict[str
             os.remove(native_path)
         except Exception:
             pass
+
+
+def test_regression_archive_pdf_addition_demotes_native_primary_and_blocks_duplicate_pdf(
+    admin_headers: dict[str, str],
+) -> None:
+    from app.db.models import ArchiveFile, DocumentRevision, MdrDocument, Project
+
+    project_code = f"TP{uuid.uuid4().hex[:6].upper()}"
+    doc_number = f"{project_code}-EGN{uuid.uuid4().hex[:4].upper()}01-TGEN"
+
+    created_project = False
+    doc_id: int | None = None
+    revision_id: int | None = None
+    native_file_id: int | None = None
+    pdf_file_id: int | None = None
+    file_paths: list[str] = []
+
+    with Session(engine) as db:
+        project = db.query(Project).filter(Project.code == project_code).first()
+        if not project:
+            project = Project(code=project_code, name_e=f"PDF Pair {project_code}", is_active=True)
+            db.add(project)
+            created_project = True
+
+        doc = MdrDocument(
+            doc_number=doc_number,
+            doc_title_e=f"PDF Pair Upload {project_code}",
+            subject=f"PDF Pair Upload {project_code}",
+            project_code=project_code,
+            mdr_code="E",
+            discipline_code=None,
+            package_code=None,
+            block="T",
+            level_code=None,
+        )
+        db.add(doc)
+        db.commit()
+        db.refresh(doc)
+        doc_id = int(doc.id or 0)
+
+    try:
+        native_response = client.post(
+            "/api/v1/archive/upload",
+            data={"document_id": str(doc_id), "revision": "N2", "status": "IFA", "file_kind": "native"},
+            files={"file": ("native-only.dwg", io.BytesIO(b"native-pair-content"), "application/octet-stream")},
+            headers=admin_headers,
+        )
+        assert native_response.status_code == 200, native_response.text
+        native_file_id = int(native_response.json().get("file_id") or 0)
+        assert native_file_id > 0
+
+        with Session(engine) as db:
+            native_row = db.query(ArchiveFile).filter(ArchiveFile.id == native_file_id).first()
+            assert native_row is not None
+            assert native_row.file_kind == "native"
+            assert bool(native_row.is_primary) is True
+            revision_id = int(native_row.revision_id or 0)
+            file_paths.append(native_row.stored_path)
+
+        add_pdf_response = client.post(
+            f"/api/v1/archive/revisions/{revision_id}/files",
+            data={"file_kind": "pdf", "status": "IFA"},
+            files={"file": ("paired-output.pdf", io.BytesIO(b"%PDF-1.4\npaired-output\n"), "application/pdf")},
+            headers=admin_headers,
+        )
+        assert add_pdf_response.status_code == 200, add_pdf_response.text
+        pdf_file_id = int((add_pdf_response.json().get("file") or {}).get("id") or 0)
+        assert pdf_file_id > 0
+
+        with Session(engine) as db:
+            native_row = db.query(ArchiveFile).filter(ArchiveFile.id == native_file_id).first()
+            pdf_row = db.query(ArchiveFile).filter(ArchiveFile.id == pdf_file_id).first()
+            assert native_row is not None
+            assert pdf_row is not None
+            assert native_row.file_kind == "native"
+            assert bool(native_row.is_primary) is False
+            assert pdf_row.file_kind == "pdf"
+            assert bool(pdf_row.is_primary) is True
+            file_paths.append(pdf_row.stored_path)
+
+        list_res = client.get(f"/api/v1/archive/list?project_code={project_code}&limit=200", headers=admin_headers)
+        assert list_res.status_code == 200, list_res.text
+        rows = [row for row in list_res.json().get("data", []) if int(row.get("document_id") or 0) == doc_id]
+        assert len(rows) == 1
+        assert int(rows[0].get("pdf_file_id") or 0) == pdf_file_id
+        assert int(rows[0].get("native_file_id") or 0) == native_file_id
+        assert rows[0].get("file_kind") == "pdf"
+
+        duplicate_pdf_response = client.post(
+            "/api/v1/archive/upload",
+            data={"document_id": str(doc_id), "revision": "N2", "status": "IFA", "file_kind": "pdf"},
+            files={"file": ("second-output.pdf", io.BytesIO(b"%PDF-1.4\nsecond-output\n"), "application/pdf")},
+            headers=admin_headers,
+        )
+        assert duplicate_pdf_response.status_code == 409, duplicate_pdf_response.text
+
+        with Session(engine) as db:
+            output_count = (
+                db.query(ArchiveFile)
+                .filter(
+                    ArchiveFile.revision_id == revision_id,
+                    ArchiveFile.deleted_at.is_(None),
+                    ArchiveFile.file_kind != "native",
+                )
+                .count()
+            )
+            assert output_count == 1
+    finally:
+        with Session(engine) as db:
+            if revision_id is not None:
+                files = db.query(ArchiveFile).filter(ArchiveFile.revision_id == revision_id).all()
+                for row in files:
+                    row.companion_file_id = None
+                db.flush()
+                for row in files:
+                    if row.stored_path:
+                        file_paths.append(row.stored_path)
+                    db.delete(row)
+                revision = db.query(DocumentRevision).filter(DocumentRevision.id == revision_id).first()
+                if revision:
+                    db.delete(revision)
+            if doc_id is not None:
+                doc = db.query(MdrDocument).filter(MdrDocument.id == doc_id).first()
+                if doc:
+                    db.delete(doc)
+            if created_project:
+                project = db.query(Project).filter(Project.code == project_code).first()
+                if project:
+                    db.delete(project)
+            db.commit()
+
+        for path in set(file_paths):
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
 
 
 def test_regression_permissions_scope_roundtrip(admin_headers: dict[str, str]) -> None:

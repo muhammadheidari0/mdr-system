@@ -27,6 +27,7 @@ import { createSiteLogsUiBridge } from "../lib/site_logs_ui";
 import { createMaterialRequestsUiBridge } from "../lib/material_requests_ui";
 import { createPermitQcUiBridge } from "../lib/permit_qc_ui";
 import { createProjectControlUiBridge } from "../lib/project_control_ui";
+import { createContractStatementsUiBridge } from "../lib/contract_statements_ui";
 import { createWorkInstructionsUiBridge } from "../lib/work_instructions_ui";
 import { installMojibakeRuntimeFix } from "../lib/mojibake_fix";
 
@@ -61,6 +62,7 @@ window.AppRuntime = {
   permitQcUi: createPermitQcUiBridge(),
   workInstructionsUi: createWorkInstructionsUiBridge(),
   projectControlUi: createProjectControlUiBridge(),
+  contractStatementsUi: createContractStatementsUiBridge(),
 };
 
 installMojibakeRuntimeFix();

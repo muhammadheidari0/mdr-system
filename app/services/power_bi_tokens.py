@@ -17,6 +17,15 @@ from app.db.models import PowerBiApiToken
 
 POWER_BI_TOKEN_PREFIX = "pbi_edms_"
 POWER_BI_SITE_LOG_SCOPE = "site_logs:report_read"
+POWER_BI_CORRESPONDENCE_SCOPE = "correspondence:read"
+POWER_BI_MATERIAL_REQUESTS_SCOPE = "material_requests:read"
+POWER_BI_PROJECT_CONTROL_SCOPE = "project_control:report_read"
+POWER_BI_DEFAULT_SCOPES = [
+    POWER_BI_SITE_LOG_SCOPE,
+    POWER_BI_CORRESPONDENCE_SCOPE,
+    POWER_BI_MATERIAL_REQUESTS_SCOPE,
+    POWER_BI_PROJECT_CONTROL_SCOPE,
+]
 POWER_BI_LAST_USED_THROTTLE = timedelta(minutes=5)
 
 
@@ -106,10 +115,30 @@ def _dump_list(values: Iterable[str] | None, *, upper: bool = False, lower: bool
 
 
 def _normalize_report_sections(values: Iterable[str] | None) -> list[str]:
-    allowed = {"general", "manpower", "equipment", "material", "activity"}
+    allowed = {
+        "site_general",
+        "site_manpower",
+        "site_equipment",
+        "site_material",
+        "site_activity",
+        "site_issue",
+        "comm_table",
+        "material_requests",
+        "material_estimates_summary",
+        "payment_work_report",
+    }
+    legacy_map = {
+        "general": "site_general",
+        "manpower": "site_manpower",
+        "equipment": "site_equipment",
+        "material": "site_material",
+        "activity": "site_activity",
+        "issue": "site_issue",
+    }
     out: list[str] = []
     for item in values or []:
         text = str(item or "").strip().lower()
+        text = legacy_map.get(text, text)
         if text in allowed and text not in out:
             out.append(text)
     return out
@@ -182,7 +211,7 @@ def create_power_bi_token(
         token_hash=token_hash,
         token_hint=power_bi_token_hint(raw_token),
         name=str(name or "").strip() or "Power BI",
-        scopes=json.dumps([POWER_BI_SITE_LOG_SCOPE], ensure_ascii=False),
+        scopes=json.dumps(POWER_BI_DEFAULT_SCOPES, ensure_ascii=False),
         allowed_project_codes=_dump_list(allowed_project_codes, upper=True),
         allowed_report_sections=_dump_list(sections, lower=True),
         allowed_ip_ranges=_dump_list(allowed_ip_ranges),

@@ -47,6 +47,14 @@ function statusLabel(value: unknown): string {
   return code || "-";
 }
 
+function commentTypeLabel(value: unknown): string {
+  const code = normalize(value);
+  if (code === "VERIFY") return "نظر تایید";
+  if (code === "RETURN") return "دلیل برگشت";
+  if (code === "REVIEW_DRAFT") return "پیش‌نویس نظر";
+  return "یادداشت";
+}
+
 function renderRows(
   body: HTMLElement | null,
   rows: Record<string, unknown>[],
@@ -151,17 +159,19 @@ function renderStats(moduleKey: string, rows: Record<string, unknown>[], total: 
 function renderComments(host: HTMLElement | null, rows: Record<string, unknown>[]): boolean {
   if (!(host instanceof HTMLElement)) return false;
   if (!rows.length) {
-    host.innerHTML = '<div style="color:#64748b;">یادداشتی ثبت نشده است.</div>';
+    host.innerHTML = '<div class="sl-comments-empty">یادداشتی ثبت نشده است.</div>';
     return true;
   }
   host.innerHTML = rows
     .map(
       (row) => `
-      <div class="archive-card" style="padding:10px 12px;margin-bottom:8px;">
-        <div style="font-size:0.82rem;color:#64748b;">${esc(row.created_by_name || row.created_by_id || "-")} • ${esc(
-        formatShamsiDateTime(row.created_at)
-      )}</div>
-        <div style="margin-top:6px;">${esc(row.comment_text || "")}</div>
+      <div class="sl-comment-item">
+        <div class="sl-comment-meta">
+          <span>${esc(row.created_by_name || row.created_by_id || "-")}</span>
+          <b>${esc(commentTypeLabel(row.comment_type))}</b>
+          <span>${esc(formatShamsiDateTime(row.created_at))}</span>
+        </div>
+        <div class="sl-comment-text">${esc(row.comment_text || "-")}</div>
       </div>
     `
     )

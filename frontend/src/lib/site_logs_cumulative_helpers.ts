@@ -11,8 +11,8 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function cumulativeRowKey(section: CumulativeSectionKind, row: CumulativeRow): string {
   const values =
     section === "activity"
-      ? [row.activity_code, row.pms_step_code, row.location, row.floor, row.unit]
-      : [row.material_code, row.consumption_location, row.consumption_floor, row.unit];
+      ? [row.activity_code, row.block, row.floor]
+      : [row.material_code, row.consumption_block, row.consumption_location, row.consumption_floor, row.unit];
   return values.map((item) => upper(item)).join("|");
 }
 
@@ -43,6 +43,18 @@ export function autoCumulativeValueForRow(
   return total > 0 ? formatInputNumber(total) : "";
 }
 
+export function autoActivityTodayValueForRow(
+  snapshot: CumulativeSnapshot | undefined,
+  row: CumulativeRow
+): string {
+  const cumulativeValue = toNumber(row.cumulative_quantity);
+  if (cumulativeValue === null) return "";
+  const previousValue = previousCumulativeForRow(snapshot, "activity", row);
+  const todayValue = cumulativeValue - previousValue;
+  if (todayValue < 0) return "";
+  return formatInputNumber(todayValue);
+}
+
 export function initialActivityCumulativeValueForRow(
   snapshot: CumulativeSnapshot | undefined,
   row: CumulativeRow
@@ -54,6 +66,6 @@ export function initialActivityCumulativeValueForRow(
 
 export function cumulativeTriggerFields(section: CumulativeSectionKind): string[] {
   return section === "activity"
-    ? ["activity_code", "activity_title", "pms_step_code", "location", "floor", "unit", "today_quantity"]
-    : ["material_code", "title", "consumption_location", "consumption_floor", "unit", "consumed_quantity"];
+    ? ["activity_code", "activity_title", "block", "floor", "today_quantity", "cumulative_quantity"]
+    : ["material_code", "title", "consumption_block", "consumption_location", "consumption_floor", "unit", "consumed_quantity"];
 }

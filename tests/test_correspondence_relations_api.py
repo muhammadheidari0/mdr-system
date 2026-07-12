@@ -6,7 +6,15 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from app.db.models import Discipline, DocumentRevision, MdrDocument, Project, Transmittal, TransmittalDoc
+from app.db.models import (
+    CorrespondenceAttachment,
+    Discipline,
+    DocumentRevision,
+    MdrDocument,
+    Project,
+    Transmittal,
+    TransmittalDoc,
+)
 from app.db.session import SessionLocal
 from app.main import app
 from tests.auth_helpers import get_auth_headers
@@ -76,6 +84,54 @@ def _seed_document_and_transmittal(project_code: str, discipline_code: str = "GN
         )
         db.commit()
     return document_id, doc_no, transmittal_no
+
+
+def test_correspondence_letter_upload_truncates_long_generated_filename() -> None:
+    headers = get_auth_headers(client)
+    project_code = f"UL{uuid4().hex[:6].upper()}"
+    discipline_code = "GN"
+    _ensure_context(project_code, discipline_code)
+
+    reference_no = f"{project_code}-CO-O-{uuid4().hex[:6].upper()}"
+    long_subject = "Long correspondence subject " + ("very detailed scope " * 20)
+    create_res = client.post(
+        "/api/v1/correspondence/create",
+        json={
+            "project_code": project_code,
+            "issuing_code": project_code,
+            "category_code": "CO",
+            "discipline_code": discipline_code,
+            "doc_type": "Correspondence",
+            "direction": "O",
+            "reference_no": reference_no,
+            "subject": long_subject,
+            "sender": "DCC",
+            "recipient": "Engineering",
+            "status": "Open",
+            "priority": "Normal",
+        },
+        headers=headers,
+    )
+    assert create_res.status_code == 200, create_res.text
+    correspondence_id = int((create_res.json().get("data") or {}).get("id") or 0)
+
+    upload_res = client.post(
+        f"/api/v1/correspondence/{correspondence_id}/attachments/upload",
+        data={"file_kind": "letter"},
+        files={"file": ("letter.pdf", io.BytesIO(b"%PDF-1.4\nlong-name\n%%EOF\n"), "application/pdf")},
+        headers=headers,
+    )
+    assert upload_res.status_code == 200, upload_res.text
+    attachment_id = int((upload_res.json().get("data") or {}).get("id") or 0)
+    file_name = str((upload_res.json().get("data") or {}).get("file_name") or "")
+    assert file_name.startswith(f"{reference_no}_")
+    assert len(file_name) <= 120
+
+    with SessionLocal() as db:
+        row = db.query(CorrespondenceAttachment).filter(CorrespondenceAttachment.id == attachment_id).first()
+        assert row is not None
+        assert len(str(row.file_name or "")) <= 120
+        assert len(str(row.stored_path or "")) <= 240
 
 
 def test_correspondence_typeahead_preview_and_relations() -> None:
@@ -250,6 +306,14 @@ def test_correspondence_typeahead_preview_and_relations() -> None:
     assert image_letter_direct_preview.headers.get("content-type", "").startswith("image/png")
     assert image_letter_direct_preview.content.startswith(b"\x89PNG")
 
+    list_res = client.get(f"/api/v1/correspondence/list?project_code={project_code}", headers=headers)
+    assert list_res.status_code == 200, list_res.text
+    listed = next(
+        (item for item in list_res.json().get("data") or [] if int(item.get("id") or 0) == correspondence_id),
+        {},
+    )
+    assert int(listed.get("attachments_count") or 0) == 3
+
     unsupported_preview = client.get(
         f"/api/v1/correspondence/attachments/{unsupported_id}/preview",
         headers=headers,
@@ -267,13 +331,42 @@ def test_correspondence_typeahead_preview_and_relations() -> None:
 
     update_cc = client.put(
         f"/api/v1/correspondence/{correspondence_id}",
-        json={"cc_recipients": "Procurement, QA"},
+        json={"cc_recipients": "Procurement, QA", "notes": "Hidden commissioning memo token"},
         headers=headers,
     )
     assert update_cc.status_code == 200, update_cc.text
     assert (update_cc.json().get("data") or {}).get("cc_recipients") == "Procurement, QA"
 
+    notes_search = client.get("/api/v1/correspondence/list?search=commissioning%20memo", headers=headers)
+    assert notes_search.status_code == 200, notes_search.text
+    assert any(item.get("reference_no") == reference_no for item in notes_search.json().get("data") or [])
+
+    notes_suggestions = client.get("/api/v1/correspondence/suggestions?q=commissioning%20memo", headers=headers)
+    assert notes_suggestions.status_code == 200, notes_suggestions.text
+    assert any(item.get("reference_no") == reference_no for item in notes_suggestions.json().get("items") or [])
+
     document_id, doc_no, transmittal_no = _seed_document_and_transmittal(project_code, discipline_code)
+    document_suggestions = client.get(
+        f"/api/v1/correspondence/relations/suggestions?target_entity_type=document&q={doc_no[:10]}",
+        headers=headers,
+    )
+    assert document_suggestions.status_code == 200, document_suggestions.text
+    assert any(item.get("code") == doc_no for item in document_suggestions.json().get("items") or [])
+
+    transmittal_suggestions = client.get(
+        f"/api/v1/correspondence/relations/suggestions?target_entity_type=transmittal&q={transmittal_no[:10]}",
+        headers=headers,
+    )
+    assert transmittal_suggestions.status_code == 200, transmittal_suggestions.text
+    assert any(item.get("code") == transmittal_no for item in transmittal_suggestions.json().get("items") or [])
+
+    correspondence_suggestions = client.get(
+        f"/api/v1/correspondence/relations/suggestions?target_entity_type=correspondence&q={related_reference_no[:10]}&source_correspondence_id={correspondence_id}",
+        headers=headers,
+    )
+    assert correspondence_suggestions.status_code == 200, correspondence_suggestions.text
+    assert any(item.get("code") == related_reference_no for item in correspondence_suggestions.json().get("items") or [])
+
     document_relation = client.post(
         f"/api/v1/correspondence/{correspondence_id}/relations",
         json={"target_entity_type": "document", "target_code": doc_no, "relation_type": "references"},
@@ -315,6 +408,13 @@ def test_correspondence_typeahead_preview_and_relations() -> None:
     meeting_id = int(meeting.get("id") or 0)
     meeting_no = str(meeting.get("meeting_no") or "")
     assert meeting_id > 0 and meeting_no
+    meeting_suggestions = client.get(
+        f"/api/v1/correspondence/relations/suggestions?target_entity_type=meeting_minute&q={meeting_no[:10]}",
+        headers=headers,
+    )
+    assert meeting_suggestions.status_code == 200, meeting_suggestions.text
+    assert any(item.get("code") == meeting_no for item in meeting_suggestions.json().get("items") or [])
+
     meeting_relation = client.post(
         f"/api/v1/correspondence/{correspondence_id}/relations",
         json={"target_entity_type": "meeting_minute", "target_code": meeting_no, "relation_type": "references"},

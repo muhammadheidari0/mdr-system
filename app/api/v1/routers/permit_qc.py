@@ -13,6 +13,7 @@ from app.api.dependencies import (
     enforce_organization_access,
     enforce_scope_access,
     get_db,
+    require_any_permission,
     require_permission,
 )
 from app.db.models import PermitQcPermit
@@ -38,6 +39,11 @@ from app.services.permit_qc.control_item_service import (
     serialize_control_item as _service_serialize_control_item,
     upsert_control_item as _service_upsert_control_item,
 )
+from app.services.permit_qc.document_catalog_service import (
+    list_document_catalog_items as _service_list_document_catalog_items,
+    serialize_document_catalog_item as _service_serialize_document_catalog_item,
+    upsert_document_catalog_item as _service_upsert_document_catalog_item,
+)
 from app.services.permit_qc.permit_workflow_service import (
     cancel_permit as _service_cancel_permit,
     assignment_preview as _service_assignment_preview,
@@ -49,10 +55,15 @@ from app.services.permit_qc.permit_workflow_service import (
     serialize_event as _service_serialize_event,
     serialize_permit_detail as _service_serialize_permit_detail,
     submit_permit as _service_submit_permit,
+    sync_open_station_checks_from_template as _service_sync_open_station_checks_from_template,
+    sync_open_station_documents_from_template as _service_sync_open_station_documents_from_template,
     update_permit as _service_update_permit,
 )
 from app.services.permit_qc.print_service import render_permit_qc_print_html as _service_render_permit_qc_print_html
+from app.services.permit_qc.review_service import reject_permit as _service_reject_permit
+from app.services.permit_qc.review_service import request_station_inspection as _service_request_station_inspection
 from app.services.permit_qc.review_service import review_permit as _service_review_permit
+from app.services.permit_qc.review_service import save_contractor_qc as _service_save_contractor_qc
 from app.services.permit_qc.template_service import (
     activate_template as _service_activate_template,
     get_template_detail as _service_get_template_detail,
@@ -60,6 +71,7 @@ from app.services.permit_qc.template_service import (
     serialize_template as _service_serialize_template,
     upsert_template as _service_upsert_template,
     upsert_template_check as _service_upsert_template_check,
+    upsert_template_station_document as _service_upsert_template_station_document,
     upsert_template_station as _service_upsert_template_station,
 )
 from app.services.permit_qc.topic_service import (
@@ -106,9 +118,15 @@ def _ensure_module_access(user: User, module_key: str) -> str:
         return module
     category = _permission_category(user)
     if module == "contractor" and category != "contractor":
-        raise HTTPException(status_code=403, detail="Contractor module access denied.")
+        raise HTTPException(
+            status_code=403,
+            detail="این عملیات مربوط به هاب پیمانکار است، اما کاربر فعلی دسترسی پیمانکار ندارد.",
+        )
     if module == "consultant" and category not in CONSULTANT_CATEGORIES:
-        raise HTTPException(status_code=403, detail="Consultant module access denied.")
+        raise HTTPException(
+            status_code=403,
+            detail="این عملیات مربوط به هاب مشاور/کارفرما است، اما کاربر فعلی دسترسی بررسی مشاور ندارد.",
+        )
     return module
 
 
@@ -131,26 +149,75 @@ def _effective_read_module_key(user: User, requested: str | None) -> str:
     return _ensure_module_access(user, fallback)
 
 
+def _permit_scope_access_message(exc: HTTPException, permit: PermitQcPermit) -> str:
+    detail = str(exc.detail or "")
+    project = _upper(permit.project_code) or "-"
+    if "project" in detail.lower():
+        return f"این پرمیت مربوط به پروژه «{project}» است و کاربر فعلی به این پروژه دسترسی ندارد."
+    return f"کاربر فعلی به محدوده پروژه این پرمیت دسترسی ندارد. پروژه: {project}"
+
+
+def _raise_precise_permit_scope_access(exc: HTTPException, permit: PermitQcPermit) -> None:
+    if int(getattr(exc, "status_code", 0) or 0) != 403:
+        raise exc
+    raise HTTPException(status_code=403, detail=_permit_scope_access_message(exc, permit)) from exc
+
+
+def _raise_precise_contractor_access(
+    exc: HTTPException,
+    user: User,
+    permit: PermitQcPermit,
+    target_org_id: int | None,
+) -> None:
+    if int(getattr(exc, "status_code", 0) or 0) != 403:
+        raise exc
+    if not target_org_id:
+        message = "برای این پرمیت سازمان پیمانکار ثبت نشده است؛ بنابراین از هاب پیمانکار قابل باز کردن نیست."
+    else:
+        user_org_id = int(getattr(user, "organization_id", 0) or 0)
+        suffix = f" سازمان پرمیت: {target_org_id}."
+        if user_org_id:
+            suffix = f" سازمان پرمیت: {target_org_id}، سازمان کاربر: {user_org_id}."
+        message = f"این پرمیت به سازمان پیمانکار کاربر فعلی تعلق ندارد.{suffix}"
+    raise HTTPException(status_code=403, detail=message) from exc
+
+
 def _enforce_permit_module_access(db: Session, user: User, permit: PermitQcPermit, *, module_key: str) -> str:
     module = _ensure_module_access(user, module_key)
-    enforce_scope_access(
-        db,
-        user,
-        project_code=permit.project_code,
-        discipline_code=permit.discipline_code,
-    )
+    try:
+        enforce_scope_access(
+            db,
+            user,
+            project_code=permit.project_code,
+        )
+    except HTTPException as exc:
+        _raise_precise_permit_scope_access(exc, permit)
     if _is_system_admin(user):
         return module
 
     if module == "contractor":
         target_org_id = int(permit.contractor_org_id or permit.organization_id or 0) or None
-        enforce_organization_access(db, user, organization_id=target_org_id)
+        try:
+            enforce_organization_access(db, user, organization_id=target_org_id)
+        except HTTPException as exc:
+            _raise_precise_contractor_access(exc, user, permit, target_org_id)
         return module
 
     user_org_id = int(getattr(user, "organization_id", 0) or 0)
     permit_org_id = int(permit.consultant_org_id or 0)
     if permit_org_id > 0 and user_org_id > 0 and permit_org_id != user_org_id:
-        raise HTTPException(status_code=403, detail="Consultant organization access denied.")
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "این پرمیت برای سازمان تاییدکننده دیگری ارسال شده است. "
+                f"سازمان پرمیت: {permit_org_id}، سازمان کاربر: {user_org_id}."
+            ),
+        )
+    if permit_org_id > 0 and user_org_id <= 0:
+        raise HTTPException(
+            status_code=403,
+            detail="برای کاربر فعلی سازمان تاییدکننده/مشاور مشخص نیست؛ امکان بررسی این پرمیت وجود ندارد.",
+        )
     return module
 
 
@@ -217,6 +284,24 @@ class PermitQcReviewIn(BaseModel):
     checks: list[PermitQcReviewCheckIn] = Field(default_factory=list)
 
 
+class PermitQcContractorQcIn(BaseModel):
+    station_id: int = Field(..., ge=1)
+    checks: list[PermitQcReviewCheckIn] = Field(default_factory=list)
+
+
+class PermitQcRequestInspectionIn(BaseModel):
+    station_id: int = Field(..., ge=1)
+    note: Optional[str] = None
+
+
+class PermitQcSyncStationChecksIn(BaseModel):
+    reason: Optional[str] = None
+
+
+class PermitQcRejectIn(BaseModel):
+    note: Optional[str] = None
+
+
 class PermitQcTemplateUpsertIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     code: Optional[str] = Field(default=None, max_length=64)
@@ -247,6 +332,8 @@ class PermitQcTemplateStationUpsertIn(BaseModel):
     topic_code: Optional[str] = Field(default=None, max_length=64)
     organization_id: Optional[int] = Field(default=None, ge=1)
     is_required: bool = True
+    is_hold_point: bool = False
+    hold_point_note: Optional[str] = None
     is_active: bool = True
     sort_order: int = 0
 
@@ -258,6 +345,16 @@ class PermitQcTemplateCheckUpsertIn(BaseModel):
     check_code: Optional[str] = Field(default=None, max_length=64)
     check_label: Optional[str] = Field(default=None, max_length=255)
     check_type: Optional[str] = Field(default="BOOLEAN", max_length=32)
+    is_required: bool = True
+    is_active: bool = True
+    sort_order: int = 0
+
+
+class PermitQcTemplateStationDocumentUpsertIn(BaseModel):
+    id: Optional[int] = Field(default=None, ge=1)
+    station_id: int = Field(..., ge=1)
+    document_code: Optional[str] = Field(default=None, max_length=64)
+    document_label: str = Field(..., min_length=1, max_length=255)
     is_required: bool = True
     is_active: bool = True
     sort_order: int = 0
@@ -276,6 +373,15 @@ class PermitQcControlItemUpsertIn(BaseModel):
     topic_code: Optional[str] = Field(default=None, max_length=64)
     check_type: str = Field(default="BOOLEAN", max_length=32)
     is_required: bool = True
+    is_active: bool = True
+    sort_order: int = 0
+
+
+class PermitQcDocumentCatalogItemUpsertIn(BaseModel):
+    id: Optional[int] = Field(default=None, ge=1)
+    code: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
     is_active: bool = True
     sort_order: int = 0
 
@@ -436,19 +542,6 @@ def permit_qc_submit(
     return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key="contractor")}
 
 
-@router.post("/{permit_id:int}/resubmit")
-def permit_qc_resubmit(
-    permit_id: int,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_permission("permit_qc:submit")),
-):
-    row = _service_load_permit_or_404(db, permit_id)
-    _enforce_permit_module_access(db, user, row, module_key="contractor")
-    if _upper(row.status_code) != "RETURNED":
-        raise HTTPException(status_code=409, detail="Resubmit is allowed only from RETURNED.")
-    return permit_qc_submit(permit_id=permit_id, db=db, user=user)
-
-
 @router.post("/{permit_id:int}/cancel")
 def permit_qc_cancel(
     permit_id: int,
@@ -465,6 +558,82 @@ def permit_qc_cancel(
         note=note,
     )
     return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key="contractor")}
+
+
+@router.post("/{permit_id:int}/contractor-qc")
+def permit_qc_contractor_qc(
+    permit_id: int,
+    payload: PermitQcContractorQcIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_any_permission("permit_qc:save_contractor_qc", "permit_qc:update")),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    _enforce_permit_module_access(db, user, row, module_key="contractor")
+    row = _service_save_contractor_qc(
+        db,
+        permit=row,
+        station_id=payload.station_id,
+        checks=payload.checks,
+        user_id=getattr(user, "id", None),
+    )
+    return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key="contractor")}
+
+
+@router.post("/{permit_id:int}/request-inspection")
+def permit_qc_request_inspection(
+    permit_id: int,
+    payload: PermitQcRequestInspectionIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_any_permission("permit_qc:request_inspection", "permit_qc:submit")),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    _enforce_permit_module_access(db, user, row, module_key="contractor")
+    row = _service_request_station_inspection(
+        db,
+        permit=row,
+        station_id=payload.station_id,
+        note=payload.note,
+        user_id=getattr(user, "id", None),
+    )
+    return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key="contractor")}
+
+
+@router.post("/{permit_id:int}/sync-station-documents")
+def permit_qc_sync_station_documents(
+    permit_id: int,
+    module_key: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_any_permission("permit_qc:template_manage", "permit_qc:update")),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    effective_module = _effective_read_module_key(user, module_key)
+    _enforce_permit_module_access(db, user, row, module_key=effective_module)
+    row, summary = _service_sync_open_station_documents_from_template(
+        db,
+        permit=row,
+        user_id=getattr(user, "id", None),
+    )
+    return {"ok": True, "sync": summary, "data": _service_serialize_permit_detail(db, user, row, module_key=effective_module)}
+
+
+@router.post("/{permit_id:int}/sync-station-checks")
+def permit_qc_sync_station_checks(
+    permit_id: int,
+    payload: Optional[PermitQcSyncStationChecksIn] = None,
+    module_key: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_any_permission("permit_qc:template_manage", "permit_qc:update")),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    effective_module = _effective_read_module_key(user, module_key)
+    _enforce_permit_module_access(db, user, row, module_key=effective_module)
+    row, summary = _service_sync_open_station_checks_from_template(
+        db,
+        permit=row,
+        user_id=getattr(user, "id", None),
+        reason=payload.reason if payload else None,
+    )
+    return {"ok": True, "sync": summary, "data": _service_serialize_permit_detail(db, user, row, module_key=effective_module)}
 
 
 @router.post("/{permit_id:int}/review")
@@ -490,6 +659,24 @@ def permit_qc_review(
     return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key="consultant")}
 
 
+@router.post("/{permit_id:int}/reject")
+def permit_qc_reject(
+    permit_id: int,
+    payload: PermitQcRejectIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_any_permission("permit_qc:reject", "permit_qc:review")),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    _enforce_permit_module_access(db, user, row, module_key="consultant")
+    row = _service_reject_permit(
+        db,
+        permit=row,
+        note=payload.note,
+        user_id=getattr(user, "id", None),
+    )
+    return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key="consultant")}
+
+
 @router.get("/{permit_id:int}/attachments")
 def permit_qc_list_attachments(
     permit_id: int,
@@ -510,6 +697,8 @@ def permit_qc_upload_attachment(
     file: UploadFile = File(...),
     file_kind: str = Form("attachment"),
     note: Optional[str] = Form(None),
+    station_id: Optional[int] = Form(default=None),
+    station_document_id: Optional[int] = Form(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("permit_qc:attachment_upload")),
 ):
@@ -522,6 +711,8 @@ def permit_qc_upload_attachment(
         file_kind=file_kind,
         note=note,
         uploaded_by_id=getattr(user, "id", None),
+        station_id=station_id,
+        station_document_id=station_document_id,
     )
     return {"ok": True, "data": _service_serialize_attachment(attachment)}
 
@@ -668,6 +859,37 @@ def permit_qc_control_items_upsert(
     return {"ok": True, "data": _service_serialize_control_item(row)}
 
 
+@router.get("/document-catalog")
+def permit_qc_document_catalog_list(
+    include_inactive: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("permit_qc:template_manage")),
+):
+    _ensure_consultant_template_access(user)
+    rows = _service_list_document_catalog_items(db, include_inactive=include_inactive)
+    return {"ok": True, "data": rows}
+
+
+@router.post("/document-catalog/upsert")
+def permit_qc_document_catalog_upsert(
+    payload: PermitQcDocumentCatalogItemUpsertIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("permit_qc:template_manage")),
+):
+    _ensure_consultant_template_access(user)
+    row = _service_upsert_document_catalog_item(
+        db,
+        user_id=getattr(user, "id", None),
+        item_id=payload.id,
+        code=payload.code,
+        label=payload.label,
+        description=payload.description,
+        is_active=payload.is_active,
+        sort_order=payload.sort_order,
+    )
+    return {"ok": True, "data": _service_serialize_document_catalog_item(row)}
+
+
 @router.get("/template-assignments")
 def permit_qc_template_assignments_list(
     include_inactive: bool = Query(default=False),
@@ -772,6 +994,8 @@ def permit_qc_templates_station_upsert(
         topic_code=payload.topic_code,
         organization_id=payload.organization_id,
         is_required=payload.is_required,
+        is_hold_point=payload.is_hold_point,
+        hold_point_note=payload.hold_point_note,
         is_active=payload.is_active,
         sort_order=payload.sort_order,
     )
@@ -796,6 +1020,29 @@ def permit_qc_templates_check_upsert(
         check_code=payload.check_code,
         check_label=payload.check_label,
         check_type=payload.check_type,
+        is_required=payload.is_required,
+        is_active=payload.is_active,
+        sort_order=payload.sort_order,
+    )
+    template = _service_get_template_detail(db, int(template_id))
+    return {"ok": True, "data": _service_serialize_template(template)}
+
+
+@router.post("/templates/{template_id}/station-documents/upsert")
+def permit_qc_templates_station_document_upsert(
+    template_id: int,
+    payload: PermitQcTemplateStationDocumentUpsertIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("permit_qc:template_manage")),
+):
+    _ensure_consultant_template_access(user)
+    template_id = _service_upsert_template_station_document(
+        db,
+        template_id=template_id,
+        station_id=payload.station_id,
+        document_id=payload.id,
+        document_code=payload.document_code,
+        document_label=payload.document_label,
         is_required=payload.is_required,
         is_active=payload.is_active,
         sort_order=payload.sort_order,

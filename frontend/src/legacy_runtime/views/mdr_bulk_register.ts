@@ -24,13 +24,18 @@ const MAX_FILE_SIZE_MB = 15;
     window.addEventListener('resize', () => requestAnimationFrame(postFrameHeight));
 
     // --- Auth Helper ---
-    function getAuthHeaders() {
+    function getAuthHeaders(existingHeaders = {}) {
         const token = localStorage.getItem('access_token');
         if (!token) {
             window.location.href = '/login';
             throw new Error('No access token');
         }
-        return { Authorization: `Bearer ${token}` };
+        const headers = new Headers(existingHeaders || {});
+        headers.set('Authorization', `Bearer ${token}`);
+        if (!headers.has('X-User-Activity')) {
+            headers.set('X-User-Activity', '1');
+        }
+        return headers;
     }
 
     function extractErrorMessage(response, fallback = 'Request failed') {
@@ -44,7 +49,8 @@ const MAX_FILE_SIZE_MB = 15;
     async function fetchWithAuth(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
-        const headers = { ...options.headers, ...getAuthHeaders() };
+        const headers = getAuthHeaders(options.headers);
+        window.authManager?.markActivity?.({ ping: false });
         try {
             const response = await fetch(url, { ...options, headers, signal: controller.signal });
             if (response.status === 401 || response.status === 403) {

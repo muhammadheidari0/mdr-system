@@ -5,12 +5,11 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.api.dependencies import User, apply_organization_query_filters, apply_scope_query_filters
 from app.db.models import (
     Organization,
-    OrganizationContract,
     SiteLog,
     SiteLogActivityRow,
     SiteLogEquipmentRow,
@@ -18,10 +17,12 @@ from app.db.models import (
     SiteLogManpowerRow,
     SiteLogMaterialRow,
 )
+from app.db.models import User as DbUser
 from app.services.power_bi_tokens import PowerBiReportAccess
 
 LOG_TYPES = {"DAILY", "WEEKLY", "SAFETY_INCIDENT"}
 STATUSES = {"DRAFT", "SUBMITTED", "RETURNED", "VERIFIED"}
+REPORT_SECTIONS = {"general", "manpower", "equipment", "material", "activity", "issue"}
 
 
 def _norm(value: Any) -> str:
@@ -56,6 +57,69 @@ def _normalize_status(value: str | None, default: str = "DRAFT") -> str:
     return code
 
 
+def _normalize_report_section(value: str | None) -> str:
+    section = _norm(value or "general").lower()
+    return section if section in REPORT_SECTIONS else "general"
+
+
+def _report_query_options(report_section: str | None):
+    section = _normalize_report_section(report_section)
+    options = [
+        load_only(
+            SiteLog.id,
+            SiteLog.log_no,
+            SiteLog.log_type,
+            SiteLog.project_code,
+            SiteLog.discipline_code,
+            SiteLog.organization_id,
+            SiteLog.organization_contract_id,
+            SiteLog.log_date,
+            SiteLog.work_status,
+            SiteLog.shift,
+            SiteLog.contract_number,
+            SiteLog.contract_subject,
+            SiteLog.contract_block,
+            SiteLog.qc_test_count,
+            SiteLog.qc_inspection_count,
+            SiteLog.qc_open_ncr_count,
+            SiteLog.qc_open_punch_count,
+            SiteLog.status_code,
+            SiteLog.created_at,
+            SiteLog.updated_at,
+        ),
+        selectinload(SiteLog.organization).load_only(Organization.id, Organization.name),
+    ]
+    if section == "general":
+        options.extend(
+            [
+                selectinload(SiteLog.manpower_rows),
+                selectinload(SiteLog.equipment_rows),
+                selectinload(SiteLog.activity_rows),
+                selectinload(SiteLog.issue_rows),
+                selectinload(SiteLog.attachment_rows),
+                selectinload(SiteLog.attachments),
+            ]
+        )
+    elif section == "manpower":
+        options.extend([selectinload(SiteLog.manpower_rows), selectinload(SiteLog.attachments)])
+    elif section == "equipment":
+        options.extend([selectinload(SiteLog.equipment_rows), selectinload(SiteLog.attachments)])
+    elif section == "material":
+        options.extend([selectinload(SiteLog.material_rows), selectinload(SiteLog.attachments)])
+    elif section == "activity":
+        options.extend([selectinload(SiteLog.activity_rows), selectinload(SiteLog.attachments)])
+    elif section == "issue":
+        options.extend(
+                [
+                    selectinload(SiteLog.issue_rows)
+                    .selectinload(SiteLogIssueRow.reviewed_by_user)
+                    .load_only(DbUser.id, DbUser.email, DbUser.full_name),
+                    selectinload(SiteLog.attachments),
+                ]
+            )
+    return options
+
+
 def site_log_report_query(
     db: Session,
     user: User | None,
@@ -70,18 +134,9 @@ def site_log_report_query(
     log_date_from: date | datetime | None = None,
     log_date_to: date | datetime | None = None,
     search: str | None = None,
+    report_section: str | None = None,
 ):
-    q = db.query(SiteLog).options(
-        joinedload(SiteLog.organization),
-        joinedload(SiteLog.organization_contract).joinedload(OrganizationContract.block),
-        selectinload(SiteLog.manpower_rows),
-        selectinload(SiteLog.equipment_rows),
-        selectinload(SiteLog.activity_rows),
-        selectinload(SiteLog.material_rows),
-        selectinload(SiteLog.issue_rows).selectinload(SiteLogIssueRow.reviewed_by_user),
-        selectinload(SiteLog.attachment_rows),
-        selectinload(SiteLog.attachments),
-    )
+    q = db.query(SiteLog).options(*_report_query_options(report_section))
     if user is not None:
         q = apply_scope_query_filters(q, db, user, project_column=SiteLog.project_code, discipline_column=None)
         q = apply_organization_query_filters(q, db, user, organization_column=SiteLog.organization_id)
@@ -125,6 +180,7 @@ def site_log_report_query(
                         SiteLogManpowerRow.role_code.ilike(pattern),
                         SiteLogManpowerRow.role_label.ilike(pattern),
                         SiteLogManpowerRow.work_section_label.ilike(pattern),
+                        SiteLogManpowerRow.work_block.ilike(pattern),
                         SiteLogManpowerRow.work_location.ilike(pattern),
                         SiteLogManpowerRow.work_floor.ilike(pattern),
                         SiteLogManpowerRow.note.ilike(pattern),
@@ -134,6 +190,7 @@ def site_log_report_query(
                     or_(
                         SiteLogEquipmentRow.equipment_code.ilike(pattern),
                         SiteLogEquipmentRow.equipment_label.ilike(pattern),
+                        SiteLogEquipmentRow.work_block.ilike(pattern),
                         SiteLogEquipmentRow.work_location.ilike(pattern),
                         SiteLogEquipmentRow.work_floor.ilike(pattern),
                         SiteLogEquipmentRow.claimed_status.ilike(pattern),
@@ -145,6 +202,7 @@ def site_log_report_query(
                     or_(
                         SiteLogMaterialRow.material_code.ilike(pattern),
                         SiteLogMaterialRow.title.ilike(pattern),
+                        SiteLogMaterialRow.consumption_block.ilike(pattern),
                         SiteLogMaterialRow.consumption_location.ilike(pattern),
                         SiteLogMaterialRow.consumption_floor.ilike(pattern),
                         SiteLogMaterialRow.unit.ilike(pattern),
@@ -156,7 +214,7 @@ def site_log_report_query(
                         SiteLogActivityRow.activity_code.ilike(pattern),
                         SiteLogActivityRow.activity_title.ilike(pattern),
                         SiteLogActivityRow.pms_step_title.ilike(pattern),
-                        SiteLogActivityRow.location.ilike(pattern),
+                        SiteLogActivityRow.block.ilike(pattern),
                         SiteLogActivityRow.floor.ilike(pattern),
                         SiteLogActivityRow.unit.ilike(pattern),
                         SiteLogActivityRow.activity_status.ilike(pattern),

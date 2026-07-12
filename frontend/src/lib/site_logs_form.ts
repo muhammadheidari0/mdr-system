@@ -71,6 +71,7 @@ function sanitizeManpowerRows(rows: unknown): Record<string, unknown>[] {
         role_code: upper(row.role_code) || null,
         role_label: String(row.role_label ?? "").trim() || null,
         work_section_label: String(row.work_section_label ?? "").trim() || null,
+        work_block: String(row.work_block ?? "").trim() || null,
         work_location: String(row.work_location ?? "").trim() || null,
         work_floor: String(row.work_floor ?? "").trim() || null,
         claimed_count: toInt(row.claimed_count),
@@ -84,6 +85,7 @@ function sanitizeManpowerRows(rows: unknown): Record<string, unknown>[] {
         !!out.role_code ||
         !!out.role_label ||
         !!out.work_section_label ||
+        !!out.work_block ||
         !!out.work_location ||
         !!out.work_floor ||
         out.claimed_count !== null ||
@@ -104,6 +106,7 @@ function sanitizeEquipmentRows(rows: unknown): Record<string, unknown>[] {
         id: toInt(row.id),
         equipment_code: upper(row.equipment_code) || null,
         equipment_label: String(row.equipment_label ?? "").trim() || null,
+        work_block: String(row.work_block ?? "").trim() || null,
         work_location: String(row.work_location ?? "").trim() || null,
         work_floor: String(row.work_floor ?? "").trim() || null,
         claimed_count: toInt(row.claimed_count),
@@ -118,6 +121,7 @@ function sanitizeEquipmentRows(rows: unknown): Record<string, unknown>[] {
       const meaningful =
         !!out.equipment_code ||
         !!out.equipment_label ||
+        !!out.work_block ||
         !!out.work_location ||
         !!out.work_floor ||
         out.claimed_count !== null ||
@@ -144,10 +148,21 @@ function sanitizeActivityRows(rows: unknown): Record<string, unknown>[] {
         external_ref: String(row.external_ref ?? "").trim() || null,
         claimed_progress_pct: toFloat(row.claimed_progress_pct),
         verified_progress_pct: toFloat(row.verified_progress_pct),
+        block: String(row.block ?? "").trim() || null,
         location: String(row.location ?? "").trim() || null,
         floor: String(row.floor ?? "").trim() || null,
         unit: String(row.unit ?? "").trim() || null,
         personnel_count: toInt(row.personnel_count),
+        pms_mapping_id: toInt(row.pms_mapping_id),
+        pms_template_code: upper(row.pms_template_code) || null,
+        pms_template_title: String(row.pms_template_title ?? "").trim() || null,
+        pms_template_version: toInt(row.pms_template_version),
+        pms_step_code: upper(row.pms_step_code) || null,
+        pms_step_title: String(row.pms_step_title ?? "").trim() || null,
+        pms_step_weight_pct: toFloat(row.pms_step_weight_pct),
+        supervisor_pms_step_code: upper(row.supervisor_pms_step_code) || null,
+        supervisor_pms_step_title: String(row.supervisor_pms_step_title ?? "").trim() || null,
+        supervisor_pms_step_weight_pct: toFloat(row.supervisor_pms_step_weight_pct),
         today_quantity: toFloat(row.today_quantity),
         cumulative_quantity: toFloat(row.cumulative_quantity),
         activity_status: String(row.activity_status ?? "").trim() || null,
@@ -161,12 +176,16 @@ function sanitizeActivityRows(rows: unknown): Record<string, unknown>[] {
         !!out.external_ref ||
         out.claimed_progress_pct !== null ||
         out.verified_progress_pct !== null ||
-        !!out.location ||
-        !!out.floor ||
-        !!out.unit ||
-        out.personnel_count !== null ||
-        out.today_quantity !== null ||
-        out.cumulative_quantity !== null ||
+        !!out.block ||
+          !!out.location ||
+          !!out.floor ||
+          !!out.unit ||
+          out.personnel_count !== null ||
+          out.pms_mapping_id !== null ||
+          !!out.pms_step_code ||
+          !!out.supervisor_pms_step_code ||
+          out.today_quantity !== null ||
+          out.cumulative_quantity !== null ||
         !!out.activity_status ||
         !!out.stop_reason ||
         !!out.note;
@@ -183,10 +202,11 @@ function sanitizeMaterialRows(rows: unknown): Record<string, unknown>[] {
         id: toInt(row.id),
         material_code: upper(row.material_code) || null,
         title: String(row.title ?? "").trim() || null,
+        consumption_block: String(row.consumption_block ?? "").trim() || null,
         consumption_location: String(row.consumption_location ?? "").trim() || null,
         consumption_floor: String(row.consumption_floor ?? "").trim() || null,
         unit: String(row.unit ?? "").trim() || null,
-        incoming_quantity: toFloat(row.incoming_quantity),
+        incoming_quantity: null,
         consumed_quantity: toFloat(row.consumed_quantity),
         cumulative_quantity: toFloat(row.cumulative_quantity),
         note: String(row.note ?? "").trim() || null,
@@ -195,10 +215,10 @@ function sanitizeMaterialRows(rows: unknown): Record<string, unknown>[] {
       const meaningful =
         !!out.material_code ||
         !!out.title ||
+        !!out.consumption_block ||
         !!out.consumption_location ||
         !!out.consumption_floor ||
         !!out.unit ||
-        out.incoming_quantity !== null ||
         out.consumed_quantity !== null ||
         out.cumulative_quantity !== null ||
         !!out.note;
@@ -261,6 +281,33 @@ function sanitizeAttachmentRows(rows: unknown): Record<string, unknown>[] {
     .filter((row): row is Record<string, unknown> => !!row);
 }
 
+function omitFields(row: Record<string, unknown>, fields: string[]): Record<string, unknown> {
+  const out = { ...row };
+  fields.forEach((field) => {
+    delete out[field];
+  });
+  return out;
+}
+
+function contractorManpowerRows(rows: unknown): Record<string, unknown>[] {
+  return sanitizeManpowerRows(rows).map((row) => omitFields(row, ["verified_count", "verified_hours"]));
+}
+
+function contractorEquipmentRows(rows: unknown): Record<string, unknown>[] {
+  return sanitizeEquipmentRows(rows).map((row) => omitFields(row, ["verified_count", "verified_status", "verified_hours"]));
+}
+
+function contractorActivityRows(rows: unknown): Record<string, unknown>[] {
+  return sanitizeActivityRows(rows).map((row) =>
+    omitFields(row, [
+      "verified_progress_pct",
+      "supervisor_pms_step_code",
+      "supervisor_pms_step_title",
+      "supervisor_pms_step_weight_pct",
+    ])
+  );
+}
+
 function hasAnyRows(input: Record<string, unknown>): boolean {
   return (
     sanitizeManpowerRows(input.manpower_rows).length > 0 ||
@@ -309,9 +356,9 @@ function buildCreatePayload(input: Record<string, unknown>): Record<string, unkn
     current_work_summary: String(input.current_work_summary ?? "").trim() || null,
     next_plan_summary: String(input.next_plan_summary ?? "").trim() || null,
     status_code: upper(input.status_code) || "DRAFT",
-    manpower_rows: sanitizeManpowerRows(input.manpower_rows),
-    equipment_rows: sanitizeEquipmentRows(input.equipment_rows),
-    activity_rows: sanitizeActivityRows(input.activity_rows),
+    manpower_rows: contractorManpowerRows(input.manpower_rows),
+    equipment_rows: contractorEquipmentRows(input.equipment_rows),
+    activity_rows: contractorActivityRows(input.activity_rows),
     material_rows: sanitizeMaterialRows(input.material_rows),
     issue_rows: sanitizeIssueRows(input.issue_rows),
     attachment_rows: sanitizeAttachmentRows(input.attachment_rows),
@@ -340,6 +387,11 @@ function buildVerifyPayload(input: Record<string, unknown>): Record<string, unkn
   }));
   const activity = sanitizeActivityRows(input.activity_rows).map((row) => ({
     sort_order: row.sort_order,
+    pms_mapping_id: row.pms_mapping_id,
+    pms_step_code: row.pms_step_code,
+    supervisor_pms_step_code: row.supervisor_pms_step_code,
+    supervisor_pms_step_title: row.supervisor_pms_step_title,
+    supervisor_pms_step_weight_pct: row.supervisor_pms_step_weight_pct,
     verified_progress_pct: row.verified_progress_pct,
     note: row.note,
   }));

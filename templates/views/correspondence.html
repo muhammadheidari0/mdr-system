@@ -93,6 +93,8 @@
                         <th style="width:50px;">#</th>
                         <th>شماره نامه</th>
                         <th>موضوع</th>
+                        <th>فرستنده</th>
+                        <th>گیرنده</th>
                         <th>مرجع صدور</th>
                         <th>دسته</th>
                         <th>بخش مرتبط</th>
@@ -181,7 +183,7 @@
                     </div>
                     <div>
                         <label class="form-label-sm">تگ (اختیاری)</label>
-                        <select id="corrTagInput" class="archive-search-input">
+                        <select id="corrTagInput" class="archive-search-input" multiple size="4">
                             <option value="">بدون دیسیپلین</option>
                         </select>
                     </div>
@@ -373,7 +375,8 @@
                     </div>
                     <div>
                         <label class="form-label-sm">کد مقصد</label>
-                        <input type="text" id="corrRelationTargetCodeInput" class="archive-search-input" placeholder="Doc Code / Transmittal No / Meeting No / Letter Ref">
+                        <input type="text" id="corrRelationTargetCodeInput" class="archive-search-input" list="corrRelationTargetCodeSuggestions" placeholder="Doc Code / Transmittal No / Meeting No / Letter Ref" autocomplete="off">
+                        <datalist id="corrRelationTargetCodeSuggestions"></datalist>
                     </div>
                     <div>
                         <label class="form-label-sm">نوع ارتباط</label>

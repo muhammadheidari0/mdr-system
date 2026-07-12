@@ -24,15 +24,30 @@ import {
   renderCheckDrawerTitle,
 } from "./permit_qc_check_drawer";
 import { ensureModuleState } from "./permit_qc_module_state";
-import { collectStationReviewChecks } from "./permit_qc_review_checks";
-import { createPermitQcStateBridge } from "./permit_qc_state";
+import {
+  collectStationContractorChecks,
+  collectStationReviewChecks,
+  findMissingRequiredContractorChecks,
+  findMissingRequiredReviewChecks,
+  findRejectedBooleanReviewChecks,
+} from "./permit_qc_review_checks";
+import { createPermitQcStateBridge, permitDisplayStatus } from "./permit_qc_state";
 import { TEMPLATE_STATE } from "./permit_qc_template_state";
 import {
   buildPermitListQuery,
   populatePermitCatalogFilters,
   updatePermitListMeta,
+  updatePermitListPagination,
   updatePermitQuickStats,
 } from "./permit_qc_shell_list";
+import {
+  beginPermitListRequest,
+  isCurrentPermitListRequest,
+  permitListPageCount,
+  permitListPaginationState as permitListPaginationStateForState,
+  permitListRenderSignature,
+  resetPermitListPageState,
+} from "./permit_qc_list_runtime";
 import { permitModuleShellText, renderPermitModuleShellHtml } from "./permit_qc_shell_render";
 import { renderCheckDrawerShellHtml, renderTemplateEditorDrawerHtml, renderTopicDrawerHtml } from "./permit_qc_settings_drawers";
 import {
@@ -59,10 +74,12 @@ import { handlePreviewTemplateAssignmentSettings } from "./permit_qc_settings_pr
 import { renderPermitControlItemTable, renderPermitStationTable, renderPermitTemplateTable } from "./permit_qc_settings_table";
 import {
   renderStationManagerCheckTable,
+  renderStationManagerDocumentTable,
   renderStationManagerStationTable,
   stationManagerCheckSummary,
   stationManagerTemplateSummary,
 } from "./permit_qc_station_manager";
+import { repairMojibakeText } from "./mojibake_fix";
 
 export interface PermitQcUiDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -81,12 +98,23 @@ const dataBridge = createPermitQcDataBridge();
 const formBridge = createPermitQcFormBridge();
 const stateBridge = createPermitQcStateBridge();
 
+const DEFAULT_PERMIT_PAGE_SIZE = 25;
+
 let actionsBound = false;
 let templateSettingsBound = false;
 const permitFilterTimers: Record<string, number> = {};
 
 function normalize(value: unknown): string {
   return String(value ?? "").trim().toLowerCase();
+}
+
+function displayText(value: unknown, fallback = ""): string {
+  const text = String(value ?? "").trim();
+  return repairMojibakeText(text || fallback);
+}
+
+function escDisplay(value: unknown, fallback = ""): string {
+  return stateBridge.esc(displayText(value, fallback));
 }
 
 function upper(value: unknown): string {
@@ -503,11 +531,44 @@ async function handleTemplateSettingsNavigationAction(
     renderStationManagerDrawer();
     return true;
   }
+  if (action === "new-station-document") {
+    const station = selectedStationForChecks();
+    if (!station) {
+      notifyTemplateSettings("ابتدا یک ایستگاه را انتخاب کنید.", "warning");
+      return true;
+    }
+    clearStationDocumentForm(station);
+    renderStationManagerDrawer();
+    return true;
+  }
+  if (action === "suggest-station-document") {
+    const station = selectedStationForChecks();
+    if (!station) {
+      notifyTemplateSettings("ابتدا یک ایستگاه را انتخاب کنید.", "warning");
+      return true;
+    }
+    setInputValue("pqc-station-document-id", "");
+    setInputValue("pqc-station-document-station-id", station.id || "");
+    setInputValue("pqc-station-document-code", actionEl.getAttribute("data-pqc-document-code") || "");
+    setInputValue("pqc-station-document-label", actionEl.getAttribute("data-pqc-document-label") || "");
+    setInputValue("pqc-station-document-sort", nextStationDocumentSort(station));
+    setBoolChecked("pqc-station-document-required", true);
+    setBoolChecked("pqc-station-document-active", true);
+    return true;
+  }
   if (action === "edit-station-check") {
     const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
     const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || TEMPLATE_STATE.selectedStationId || 0);
     const checkId = Number(actionEl.getAttribute("data-pqc-template-check-id") || 0);
     fillStationCheckForm(templateId, stationId, checkId);
+    renderStationManagerDrawer();
+    return true;
+  }
+  if (action === "edit-station-document") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || TEMPLATE_STATE.selectedStationId || 0);
+    const documentId = Number(actionEl.getAttribute("data-pqc-template-document-id") || 0);
+    fillStationDocumentForm(templateId, stationId, documentId);
     renderStationManagerDrawer();
     return true;
   }
@@ -518,6 +579,23 @@ async function handleTemplateSettingsNavigationAction(
   if (action === "new-control-item") {
     clearControlItemForm();
     setControlItemEditorOpen(true);
+    return true;
+  }
+  if (action === "new-document-catalog") {
+    clearDocumentCatalogForm();
+    TEMPLATE_STATE.wizardStep = "documents";
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    return true;
+  }
+  if (action === "edit-document-catalog") {
+    fillDocumentCatalogForm(
+      Number(actionEl.getAttribute("data-pqc-document-catalog-id") || 0),
+      actionEl.getAttribute("data-pqc-document-catalog-code") || ""
+    );
+    TEMPLATE_STATE.wizardStep = "documents";
+    renderTemplateSettingsViews();
+    syncWizardUi();
     return true;
   }
   if (action === "cancel-control-item-edit") {
@@ -619,6 +697,68 @@ async function handleTemplateSettingsPersistenceAction(
     notifyTemplateSettings("Ø¢ÛŒØªÙ… Ø§Ø² Template ØºÛŒØ±ÙØ¹Ø§Ù„ Ø´Ø¯.", "success");
     return true;
   }
+  if (action === "save-station-document") {
+    const templateId = Number(inputValue("pqc-station-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(inputValue("pqc-station-document-station-id") || TEMPLATE_STATE.selectedStationId || 0);
+    const documentId = Number(inputValue("pqc-station-document-id") || 0);
+    const label = inputValue("pqc-station-document-label");
+    const code = inputValue("pqc-station-document-code");
+    if (templateId <= 0 || stationId <= 0) {
+      notifyTemplateSettings("ابتدا Template و ایستگاه را انتخاب کنید.", "warning");
+      return true;
+    }
+    if (!label) {
+      notifyTemplateSettings("عنوان مدرک QC الزامی است.", "warning");
+      return true;
+    }
+    await settingsActionDeps.dataBridge.upsertTemplateStationDocument(
+      templateId,
+      {
+        id: documentId || undefined,
+        station_id: stationId,
+        document_code: code || undefined,
+        document_label: label,
+        is_required: boolChecked("pqc-station-document-required"),
+        is_active: boolChecked("pqc-station-document-active"),
+        sort_order: Number(inputValue("pqc-station-document-sort") || 0),
+      },
+      settingsActionDeps.http
+    );
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    await loadTemplates();
+    clearStationDocumentForm(findStationRow(templateId, stationId));
+    renderStationManagerDrawer();
+    notifyTemplateSettings("مدرک QC ایستگاه ذخیره شد.", "success");
+    return true;
+  }
+  if (action === "deactivate-station-document") {
+    const templateId = Number(actionEl.getAttribute("data-pqc-template-id") || TEMPLATE_STATE.selectedTemplateId || 0);
+    const stationId = Number(actionEl.getAttribute("data-pqc-template-station-id") || TEMPLATE_STATE.selectedStationId || 0);
+    const documentId = Number(actionEl.getAttribute("data-pqc-template-document-id") || 0);
+    const documentRow = findStationDocumentRow(templateId, stationId, documentId);
+    if (!documentRow) return true;
+    if (!window.confirm("این مدرک QC از Template این ایستگاه غیرفعال می‌شود. ادامه می‌دهید؟")) return true;
+    await settingsActionDeps.dataBridge.upsertTemplateStationDocument(
+      templateId,
+      {
+        id: documentId,
+        station_id: stationId,
+        document_code: documentRow.document_code,
+        document_label: documentRow.document_label,
+        is_required: documentRow.is_required !== false,
+        is_active: false,
+        sort_order: Number(documentRow.sort_order || 0),
+      },
+      settingsActionDeps.http
+    );
+    TEMPLATE_STATE.selectedTemplateId = templateId;
+    TEMPLATE_STATE.selectedStationId = stationId;
+    await loadTemplates();
+    renderStationManagerDrawer();
+    notifyTemplateSettings("مدرک QC از Template غیرفعال شد.", "success");
+    return true;
+  }
   if (action === "save-template") {
     const templateId = await handleSaveTemplateSettings({
       actionDeps: settingsActionDeps,
@@ -689,6 +829,59 @@ async function handleTemplateSettingsPersistenceAction(
     clearTopicForm();
     TEMPLATE_STATE.topicDrawerMode = "topic";
     setTopicDrawerOpen(true);
+    return true;
+  }
+  if (action === "save-document-catalog") {
+    const code = inputValue("pqc-document-catalog-code");
+    const label = inputValue("pqc-document-catalog-label");
+    if (!code || !label) {
+      notifyTemplateSettings("کد و عنوان مدرک QC الزامی است.", "warning");
+      return true;
+    }
+    await settingsActionDeps.dataBridge.upsertDocumentCatalogItem(
+      {
+        id: Number(inputValue("pqc-document-catalog-id") || 0) || undefined,
+        code,
+        label,
+        description: inputValue("pqc-document-catalog-description"),
+        is_active: boolChecked("pqc-document-catalog-active"),
+        sort_order: Number(inputValue("pqc-document-catalog-sort") || 0),
+      },
+      settingsActionDeps.http
+    );
+    await loadTemplates();
+    clearDocumentCatalogForm();
+    TEMPLATE_STATE.wizardStep = "documents";
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    notifyTemplateSettings("مدرک QC در کاتالوگ ذخیره شد.", "success");
+    return true;
+  }
+  if (action === "deactivate-document-catalog") {
+    const row =
+      TEMPLATE_STATE.documentCatalog.find(
+        (item) =>
+          Number(item.id || 0) === Number(actionEl.getAttribute("data-pqc-document-catalog-id") || 0) ||
+          upper(item.code) === upper(actionEl.getAttribute("data-pqc-document-catalog-code") || "")
+      ) || null;
+    if (!row) return true;
+    if (!window.confirm("این مدرک QC از لیست انتخاب سریع غیرفعال می‌شود. ادامه می‌دهید؟")) return true;
+    await settingsActionDeps.dataBridge.upsertDocumentCatalogItem(
+      {
+        id: Number(row.id || 0) || undefined,
+        code: row.code,
+        label: row.label,
+        description: row.description || "",
+        is_active: false,
+        sort_order: Number(row.sort_order || 0),
+      },
+      settingsActionDeps.http
+    );
+    await loadTemplates();
+    TEMPLATE_STATE.wizardStep = "documents";
+    renderTemplateSettingsViews();
+    syncWizardUi();
+    notifyTemplateSettings("مدرک QC غیرفعال شد.", "success");
     return true;
   }
   if (action === "save-control-item") {
@@ -811,7 +1004,9 @@ async function handleTemplateSettingsPersistenceAction(
       stationId,
       stationKey,
       stationLabel,
-      isRequired: boolChecked("pqc-station-required"),
+      isRequired: boolChecked("pqc-station-required") || boolChecked("pqc-station-hold-point"),
+      isHoldPoint: boolChecked("pqc-station-hold-point"),
+      holdPointNote: inputValue("pqc-station-hold-note"),
       isActive: boolChecked("pqc-station-active"),
       sortOrder: Number(inputValue("pqc-station-sort") || 0),
       notify: notifyTemplateSettings,
@@ -887,6 +1082,19 @@ function optionHtml(value: unknown, label: unknown, selectedValue: unknown = "")
   const rawValue = String(value ?? "").trim();
   const selected = rawValue && rawValue === String(selectedValue ?? "").trim() ? " selected" : "";
   return `<option value="${stateBridge.esc(rawValue)}"${selected}>${stateBridge.esc(label || rawValue || "-")}</option>`;
+}
+
+function ensureSelectOption(select: HTMLElement | null, value: unknown, label: unknown): void {
+  const rawValue = String(value ?? "").trim();
+  if (!(select instanceof HTMLSelectElement) || !rawValue) return;
+  const exists = Array.from(select.options).some((option) => option.value === rawValue);
+  if (!exists) {
+    const option = document.createElement("option");
+    option.value = rawValue;
+    option.textContent = String(label ?? "").trim() || rawValue;
+    select.appendChild(option);
+  }
+  select.value = rawValue;
 }
 
 function templateLabel(row: Record<string, unknown>): string {
@@ -1025,11 +1233,11 @@ function syncCategoryFromTopicSelect(categoryId: string, topicId: string, topics
 
 function checkTypeLabel(value: unknown): string {
   const type = upper(value || "BOOLEAN");
-  if (type === "BOOLEAN") return "Ø¨Ù„Ù‡/Ø®ÛŒØ±";
-  if (type === "TEXT") return "Ù…ØªÙ†";
-  if (type === "NUMBER") return "Ø¹Ø¯Ø¯";
-  if (type === "DATE") return "ØªØ§Ø±ÛŒØ®";
-  return type || "Ø¨Ù„Ù‡/Ø®ÛŒØ±";
+  if (type === "BOOLEAN") return "بله/خیر";
+  if (type === "TEXT") return "متن";
+  if (type === "NUMBER") return "عدد";
+  if (type === "DATE") return "تاریخ";
+  return type || "بله/خیر";
 }
 
 function notifyTemplateSettings(message: string, tone = "info"): void {
@@ -1091,6 +1299,45 @@ function disciplineLabel(row: Record<string, unknown>): string {
   const code = String(row.code ?? row.discipline_code ?? "").trim();
   const name = String(row.name ?? row.name_e ?? row.name_p ?? "").trim();
   return [code, name].filter(Boolean).join(" - ") || code || "-";
+}
+
+function catalogOptionValue(row: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = String(row[key] ?? "").trim();
+    if (value) return value;
+  }
+  return "";
+}
+
+function catalogOptionLabel(row: Record<string, unknown>, keys: string[], fallback: string): string {
+  for (const key of keys) {
+    const value = String(row[key] ?? "").trim();
+    if (value) return value;
+  }
+  return fallback || "-";
+}
+
+function catalogOptionsWithLegacy(
+  rows: Record<string, unknown>[],
+  selectedValue: string,
+  placeholder: string,
+  valueKeys: string[],
+  labelKeys: string[]
+): string {
+  const selected = String(selectedValue || "").trim();
+  const values = new Set<string>();
+  const options = rows
+    .map((row) => {
+      const value = catalogOptionValue(row, valueKeys);
+      if (!value || values.has(value)) return "";
+      values.add(value);
+      return optionHtml(value, catalogOptionLabel(row, labelKeys, value), selected);
+    })
+    .filter(Boolean);
+  if (selected && !values.has(selected)) {
+    options.unshift(optionHtml(selected, selected, selected));
+  }
+  return [`<option value="">${stateBridge.esc(placeholder)}</option>`, ...options].join("");
 }
 
 function getCatalogRows(moduleKey: string, key: string): Record<string, unknown>[] {
@@ -1176,6 +1423,10 @@ function populateModuleControls(moduleKey: string): void {
   const disciplines = getCatalogRows(moduleKey, "disciplines");
   const approverOrganizations = getCatalogRows(moduleKey, "approver_organizations");
   const workPackages = getCatalogRows(moduleKey, "work_packages");
+  const blocks = getCatalogRows(moduleKey, "blocks");
+  const floors = getCatalogRows(moduleKey, "floors").length
+    ? getCatalogRows(moduleKey, "floors")
+    : getCatalogRows(moduleKey, "floor_catalog");
   const topics = getCatalogRows(moduleKey, "topics");
   const scopeOptions = getCatalogRows(moduleKey, "permit_scope_options");
   const catalog = asRecord(ensureState(moduleKey).catalog);
@@ -1185,6 +1436,8 @@ function populateModuleControls(moduleKey: string): void {
   const selectedConsultant = inputValue(`pqc-form-consultant-org-${key}`);
   const selectedContract = inputValue(`pqc-form-contract-${key}`);
   const selectedWorkPackage = inputValue(`pqc-form-work-package-${key}`);
+  const selectedWall = inputValue(`pqc-form-wall-${key}`);
+  const selectedFloor = inputValue(`pqc-form-floor-${key}`);
   const selectedProject = inputValue(`pqc-form-project-${key}`);
   const selectedDiscipline = inputValue(`pqc-form-discipline-${key}`);
   const selectedTopicCategory = inputValue(`pqc-form-topic-category-${key}`);
@@ -1426,8 +1679,114 @@ function populateModuleControls(moduleKey: string): void {
     workPackageSelect.dataset.locked = workPackageSelection.locked ? "1" : "0";
   }
 
+  const wallSelect = getElement(`pqc-form-wall-${key}`);
+  if (wallSelect instanceof HTMLSelectElement) {
+    const workProject = inputValue(`pqc-form-project-${key}`);
+    const scopedBlocks = blocks.filter((row) => !workProject || upper(row.project_code) === upper(workProject));
+    wallSelect.innerHTML = catalogOptionsWithLegacy(
+      scopedBlocks,
+      selectedWall,
+      "بلوک / دیوار / محدوده",
+      ["value", "name", "label", "code"],
+      ["label", "name", "name_p", "name_e", "code"]
+    );
+    if (selectedWall) wallSelect.value = selectedWall;
+  }
+
+  const floorSelect = getElement(`pqc-form-floor-${key}`);
+  if (floorSelect instanceof HTMLSelectElement) {
+    floorSelect.innerHTML = catalogOptionsWithLegacy(
+      floors,
+      selectedFloor,
+      "طبقه",
+      ["value", "code"],
+      ["label", "name", "name_p", "name_e", "code"]
+    );
+    if (selectedFloor) floorSelect.value = selectedFloor;
+  }
+
   updatePermitWorkScopeSummary(moduleKey);
 
+}
+
+function syncPermitDetailSnapshotDisplay(moduleKey: string, row: Record<string, unknown>): void {
+  const key = keyOf(moduleKey);
+  const topicCategoryValue = row.topic_category_code || inputValue(`pqc-form-topic-category-${key}`);
+  const topicValue = row.topic_code || inputValue(`pqc-form-topic-${key}`);
+  const templateAssignmentValue = row.template_assignment_id || "";
+  const templateValue = templateAssignmentValue || row.template_id || inputValue(`pqc-form-template-id-${key}`);
+  const consultantValue = row.consultant_org_id || inputValue(`pqc-form-consultant-org-${key}`);
+  const projectValue = row.project_code || inputValue(`pqc-form-project-${key}`);
+  const contractValue = row.organization_contract_id || inputValue(`pqc-form-contract-${key}`);
+  const workPackageValue = row.work_package || inputValue(`pqc-form-work-package-${key}`);
+  const wallValue = row.wall_name || inputValue(`pqc-form-wall-${key}`);
+  const floorValue = row.floor_label || inputValue(`pqc-form-floor-${key}`);
+
+  ensureSelectOption(
+    getElement(`pqc-form-topic-category-${key}`) as HTMLSelectElement | null,
+    topicCategoryValue,
+    row.topic_category_label || topicCategoryValue || "رسته"
+  );
+  ensureSelectOption(
+    getElement(`pqc-form-topic-${key}`) as HTMLSelectElement | null,
+    topicValue,
+    row.topic_label || topicValue || "موضوع"
+  );
+  ensureSelectOption(
+    getElement(`pqc-form-template-id-${key}`) as HTMLSelectElement | null,
+    templateValue,
+    row.template_assignment_template_name || row.template_name || row.template_code || row.title || templateValue
+  );
+  ensureSelectOption(
+    getElement(`pqc-form-consultant-org-${key}`) as HTMLSelectElement | null,
+    consultantValue,
+    row.approver_org_label || row.approver_org_name || row.consultant_org_label || row.consultant_org_name || consultantValue
+  );
+  ensureSelectOption(
+    getElement(`pqc-form-project-${key}`) as HTMLSelectElement | null,
+    projectValue,
+    row.project_label || row.project_name || projectValue
+  );
+  ensureSelectOption(
+    getElement(`pqc-form-contract-${key}`) as HTMLSelectElement | null,
+    contractValue,
+    row.organization_contract_number || row.contract_number || contractValue
+  );
+  ensureSelectOption(getElement(`pqc-form-work-package-${key}`) as HTMLSelectElement | null, workPackageValue, workPackageValue);
+  ensureSelectOption(getElement(`pqc-form-wall-${key}`) as HTMLSelectElement | null, wallValue, wallValue);
+  ensureSelectOption(getElement(`pqc-form-floor-${key}`) as HTMLSelectElement | null, floorValue, floorValue);
+
+  setInputValue(`pqc-form-topic-category-${key}`, topicCategoryValue || "");
+  setInputValue(`pqc-form-topic-${key}`, topicValue || "");
+  setInputValue(`pqc-form-template-assignment-${key}`, templateAssignmentValue || "");
+  setInputValue(`pqc-form-template-real-id-${key}`, row.template_id || "");
+  setInputValue(`pqc-form-template-id-${key}`, templateValue || "");
+  setInputValue(`pqc-form-consultant-org-${key}`, consultantValue || "");
+  setInputValue(`pqc-form-project-${key}`, projectValue || "");
+  setInputValue(`pqc-form-contract-${key}`, contractValue || "");
+  setInputValue(`pqc-form-work-package-${key}`, workPackageValue || "");
+  setInputValue(`pqc-form-wall-${key}`, wallValue || "");
+  setInputValue(`pqc-form-floor-${key}`, floorValue || "");
+
+  const topicBadge = getElement(`pqc-form-template-topic-${key}`);
+  if (topicBadge instanceof HTMLElement) {
+    topicBadge.innerHTML = `
+      <span>رسته</span><strong>${stateBridge.esc(row.topic_category_label || topicCategoryValue || "-")}</strong>
+      <span>موضوع</span><strong>${stateBridge.esc(row.topic_label || topicValue || "-")}</strong>
+    `;
+  }
+  const derivedTitle = row.template_assignment_template_name || row.template_name || row.template_code || row.title || "-";
+  const derivedHost = getElement(`pqc-derived-title-summary-${key}`);
+  if (derivedHost instanceof HTMLElement) {
+    derivedHost.className = "permit-qc-contract-summary is-wide is-info";
+    derivedHost.innerHTML = `
+      <div><span>عنوان پرمیت</span><strong>${stateBridge.esc(row.title || "-")}</strong></div>
+      <div><span>Template</span><strong>${stateBridge.esc(derivedTitle)}</strong></div>
+    `;
+  }
+  updatePermitSourceSummary(moduleKey, row);
+  updateContractSummary(moduleKey);
+  updatePermitWorkScopeSummary(moduleKey);
 }
 
 function syncContractSnapshot(moduleKey: string): void {
@@ -1500,6 +1859,9 @@ async function refreshModuleWorkPackagesForProject(
   state.catalog = {
     ...asRecord(state.catalog),
     work_packages: asRows(catalog.work_packages),
+    blocks: asRows(catalog.blocks),
+    floors: asRows(catalog.floors).length ? asRows(catalog.floors) : asRows(catalog.floor_catalog),
+    floor_catalog: asRows(catalog.floor_catalog).length ? asRows(catalog.floor_catalog) : asRows(catalog.floors),
     projects: asRows(catalog.projects).length ? asRows(catalog.projects) : getCatalogRows(moduleKey, "projects"),
   };
   populatePermitCatalogFilters({
@@ -1517,25 +1879,64 @@ async function refreshModuleWorkPackagesForProject(
   populateModuleControls(moduleKey);
 }
 
+function permitListPaginationState(moduleKey: string): Record<string, number> {
+  return permitListPaginationStateForState(ensureState(moduleKey), DEFAULT_PERMIT_PAGE_SIZE);
+}
+
+function resetPermitListPage(moduleKey: string): void {
+  resetPermitListPageState(ensureState(moduleKey), DEFAULT_PERMIT_PAGE_SIZE);
+}
+
 async function loadList(moduleKey: string, deps: PermitQcUiDeps): Promise<void> {
   const state = ensureState(moduleKey);
   const key = keyOf(moduleKey);
+  const pagination = permitListPaginationState(moduleKey);
+  const requestSeq = beginPermitListRequest(state);
   const body = asRecord(
     await dataBridge.list(
       buildPermitListQuery({
         key,
         inputValue,
+        page: pagination.page,
+        pageSize: pagination.pageSize,
       }) as any,
       deps
     )
   );
+  if (!isCurrentPermitListRequest(state, requestSeq)) return;
   const rows = asRows(body.data || body.rows);
   const total = Number(body.total || rows.length || 0);
+  const statusCounts = asRecord(body.status_counts || {});
+  const pageCount = permitListPageCount(total, Number(pagination.pageSize || DEFAULT_PERMIT_PAGE_SIZE), DEFAULT_PERMIT_PAGE_SIZE);
+  if (total > 0 && Number(pagination.page || 1) > pageCount) {
+    pagination.page = pageCount;
+    await loadList(moduleKey, deps);
+    return;
+  }
+  pagination.total = total;
   state.rows = rows;
   state.total = total;
-  stateBridge.renderRows(getElement(`pqc-list-body-${key}`), rows, isContractorModule(moduleKey));
-  updateQuickStats(moduleKey, rows);
+  state.statusCounts = statusCounts;
+  const offset = (Math.max(1, Number(pagination.page || 1) || 1) - 1) * Math.max(1, Number(pagination.pageSize || DEFAULT_PERMIT_PAGE_SIZE) || DEFAULT_PERMIT_PAGE_SIZE);
+  const renderSignature = permitListRenderSignature(rows, {
+    page: Number(pagination.page || 1) || 1,
+    pageSize: Number(pagination.pageSize || DEFAULT_PERMIT_PAGE_SIZE) || DEFAULT_PERMIT_PAGE_SIZE,
+    total,
+  });
+  if (state.listRenderSignature !== renderSignature) {
+    stateBridge.renderRows(getElement(`pqc-list-body-${key}`), rows, isContractorModule(moduleKey), offset);
+    state.listRenderSignature = renderSignature;
+  }
+  updateQuickStats(moduleKey, rows, total, statusCounts);
   updateListMeta(moduleKey, rows, total);
+  updatePermitListPagination({
+    key,
+    rows,
+    total,
+    page: Number(pagination.page || 1) || 1,
+    pageSize: Number(pagination.pageSize || DEFAULT_PERMIT_PAGE_SIZE) || DEFAULT_PERMIT_PAGE_SIZE,
+    getElement,
+  });
   closePermitRowMenus();
 }
 
@@ -1552,7 +1953,7 @@ function templatePreviewStationsHtml(template: Record<string, unknown>): string 
           return `
             <div class="permit-qc-preview-station">
               <div class="permit-qc-preview-station-head">
-                <strong>${index + 1}. ${stateBridge.esc(station.station_label || station.station_key || "-")}</strong>
+                <strong>${index + 1}. ${escDisplay(station.station_label || station.station_key, "-")}</strong>
                 <span>${station.is_required === false ? "اختیاری" : "اجباری"}</span>
               </div>
               <div class="permit-qc-preview-checks">
@@ -1562,7 +1963,7 @@ function templatePreviewStationsHtml(template: Record<string, unknown>): string 
                         .map(
                           (check) => `
                             <span>
-                              ${stateBridge.esc(check.check_label || check.control_item_label || check.check_code || "-")}
+                              ${escDisplay(check.check_label || check.control_item_label || check.check_code, "-")}
                               <small>${stateBridge.esc(checkTypeLabel(check.check_type))} / ${
                                 check.is_required === false ? "اختیاری" : "اجباری"
                               }</small>
@@ -1650,6 +2051,7 @@ function renderModuleShell(moduleKey: string): void {
     }
     enhancePermitDrawerForm(root, key, contractorMode);
     const renderedDrawer = root.querySelector<HTMLElement>(`#pqc-drawer-${key}`);
+    if (renderedDrawer) renderedDrawer.dataset.pqcModule = key;
     if (renderedDrawer && renderedDrawer.parentElement !== document.body) {
       document.body.appendChild(renderedDrawer);
     }
@@ -1684,7 +2086,7 @@ function toggleDrawer(moduleKey: string, show: boolean): void {
   }, 180);
 }
 
-function setPermitFormReadonly(moduleKey: string, readonly: boolean): void {
+function setPermitFormReadonly(moduleKey: string, readonly: boolean, attachmentReadonly = readonly): void {
   const key = keyOf(moduleKey);
   const drawer = getElement(`pqc-drawer-${key}`);
   if (!(drawer instanceof HTMLElement)) return;
@@ -1699,8 +2101,62 @@ function setPermitFormReadonly(moduleKey: string, readonly: boolean): void {
   });
   const uploadInput = getElement(`pqc-attachment-file-${key}`) as HTMLInputElement | null;
   const uploadButton = drawer.querySelector<HTMLElement>('[data-pqc-action="upload-attachment"]');
-  if (uploadInput) uploadInput.disabled = readonly;
-  if (uploadButton) uploadButton.style.display = readonly ? "none" : "";
+  if (uploadInput) uploadInput.disabled = attachmentReadonly;
+  if (uploadButton) uploadButton.style.display = attachmentReadonly ? "none" : "";
+}
+
+function ensurePermitDrawerStatusHint(drawer: HTMLElement): HTMLElement {
+  let hint = drawer.querySelector<HTMLElement>(".permit-qc-drawer-status-hint");
+  if (hint) return hint;
+  hint = document.createElement("span");
+  hint.className = "permit-qc-drawer-status-hint";
+  const actions = drawer.querySelector<HTMLElement>(".permit-qc-drawer-actions");
+  if (actions) actions.insertAdjacentElement("afterbegin", hint);
+  return hint;
+}
+
+function permitDrawerStatusHint(row: Record<string, unknown> | null): string {
+  if (!row) return "پیش‌نویس را تکمیل کنید؛ صدور پرمیت فقط ایستگاه‌ها را آماده می‌کند و ارسال برای بازرسی از داخل هر ایستگاه انجام می‌شود.";
+  const display = permitDisplayStatus(row);
+  const code = upper(display.code);
+  if (code === "ISSUED") return "پرمیت صادر شده است؛ هر ایستگاه باید جداگانه برای بازرسی مشاور ارسال شود.";
+  if (code === "UNDER_REVIEW") return "یک یا چند ایستگاه در حال بازبینی مشاور است؛ تغییر همان ایستگاه‌ها تا ثبت نظر مشاور قفل است.";
+  if (code === "RETURNED") return "ایستگاه‌های عودت‌شده را اصلاح کنید و از داخل همان ایستگاه دوباره برای بازرسی بفرستید.";
+  if (code === "APPROVED") return "همه ایستگاه‌های لازم تایید و قفل شده‌اند.";
+  if (code === "REJECTED") return "این پرمیت به صورت نهایی رد شده و قابل ادامه نیست.";
+  if (code === "CANCELLED") return "این پرمیت لغو شده و قابل ادامه نیست.";
+  return "برای ادامه، وضعیت ایستگاه‌های کنترل را بررسی کنید.";
+}
+
+function syncPermitDrawerActions(moduleKey: string, row?: Record<string, unknown> | null): void {
+  const key = keyOf(moduleKey);
+  const drawer = getElement(`pqc-drawer-${key}`);
+  if (!(drawer instanceof HTMLElement)) return;
+  const data = row || null;
+  const display = permitDisplayStatus(data || { status_code: "DRAFT" });
+  const actions = asRecord(data?.allowed_actions);
+  const status = upper(data?.status_code || "DRAFT");
+  const isDraft = !data || status === "DRAFT";
+  const isContractor = isContractorModule(moduleKey);
+  const allowUpdate = isContractor && (isDraft || Boolean(actions.update));
+  const allowIssue = isContractor && isDraft && (!data || Boolean(actions.submit) || Number(data.id || 0) <= 0);
+  const saveButton = drawer.querySelector<HTMLButtonElement>('[data-pqc-action="save-form"]');
+  const saveSubmitButton = drawer.querySelector<HTMLButtonElement>('[data-pqc-action="save-submit"]');
+  if (saveButton) {
+    saveButton.hidden = !allowUpdate;
+    saveButton.disabled = !allowUpdate;
+    saveButton.textContent = isDraft ? "ذخیره پیش‌نویس" : "ذخیره تغییرات مشخصات";
+  }
+  if (saveSubmitButton) {
+    saveSubmitButton.hidden = !allowIssue;
+    saveSubmitButton.disabled = !allowIssue;
+    saveSubmitButton.textContent = "ذخیره و صدور پرمیت";
+  }
+  const hint = ensurePermitDrawerStatusHint(drawer);
+  hint.innerHTML = `
+    <span class="module-crud-status is-${stateBridge.statusClass(display.code)}">${stateBridge.esc(display.label)}</span>
+    <small>${stateBridge.esc(permitDrawerStatusHint(data))}</small>
+  `;
 }
 
 function updatePermitAutoMeta(moduleKey: string, row?: Record<string, unknown>): void {
@@ -1709,8 +2165,9 @@ function updatePermitAutoMeta(moduleKey: string, row?: Record<string, unknown>):
   if (!meta) return;
   const permitNo = String(row?.permit_no || "").trim();
   const permitDate = String(row?.permit_date || "").slice(0, 10);
+  const display = row ? permitDisplayStatus(row) : null;
   if (permitNo || permitDate) {
-    meta.textContent = `شماره پرمیت: ${permitNo || "-"} | تاریخ: ${permitDate || "-"}`;
+    meta.textContent = `شماره پرمیت: ${permitNo || "-"} | تاریخ: ${permitDate || "-"}${display ? ` | وضعیت: ${display.label}` : ""}`;
   } else {
     meta.textContent = "شماره و تاریخ پرمیت توسط سیستم ثبت می‌شود.";
   }
@@ -1789,6 +2246,32 @@ function updateDerivedPermitTitleSummary(moduleKey: string): void {
   `;
 }
 
+function permitRecordLabel(row: Record<string, unknown> | null | undefined, keys: string[], fallback: unknown = "-"): string {
+  for (const key of keys) {
+    const value = String(row?.[key] ?? "").trim();
+    if (value) return value;
+  }
+  return String(fallback ?? "-").trim() || "-";
+}
+
+function updatePermitSourceSummary(moduleKey: string, row: Record<string, unknown> | null = null): void {
+  const key = keyOf(moduleKey);
+  const host = getElement(`pqc-permit-source-summary-${key}`);
+  if (!(host instanceof HTMLElement)) return;
+  const creator = permitRecordLabel(row, ["created_by_name", "creator_name", "created_by_id"]);
+  const creatorOrg = permitRecordLabel(row, ["creator_org_label", "creator_org_name", "contractor_org_label", "contractor_org_name"]);
+  const approverOrg = permitRecordLabel(row, ["approver_org_label", "approver_org_name", "consultant_org_label", "consultant_org_name"]);
+  const template = permitRecordLabel(row, ["template_assignment_template_name", "template_name", "template_code"]);
+  host.innerHTML = row
+    ? `
+      <div><span>ایجادکننده</span><strong>${stateBridge.esc(creator)}</strong></div>
+      <div><span>سازمان ایجادکننده</span><strong>${stateBridge.esc(creatorOrg)}</strong></div>
+      <div><span>سازمان تاییدکننده</span><strong>${stateBridge.esc(approverOrg)}</strong></div>
+      <div><span>Template</span><strong>${stateBridge.esc(template)}</strong></div>
+    `
+    : `<span>پس از انتخاب یا باز کردن پرمیت، ایجادکننده، سازمان ایجادکننده و Template اینجا نمایش داده می‌شود.</span>`;
+}
+
 function updatePermitWorkScopeSummary(moduleKey: string): void {
   const key = keyOf(moduleKey);
   const host = getElement(`pqc-work-scope-summary-${key}`);
@@ -1841,6 +2324,104 @@ function showTemplateScopeMessage(moduleKey: string, message: string, tone: "inf
   `;
 }
 
+function makePermitDrawerTab(key: string, tab: string, label: string, icon: string, active = false): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `permit-qc-drawer-tab${active ? " is-active" : ""}`;
+  button.dataset.pqcAction = "drawer-tab";
+  button.dataset.pqcModule = key;
+  button.dataset.pqcTab = tab;
+  button.innerHTML = `<span class="material-icons-round">${icon}</span><strong>${label}</strong>`;
+  return button;
+}
+
+function makePermitDrawerPanel(tab: string, title: string, hint: string): HTMLElement {
+  const panel = document.createElement("section");
+  panel.className = `permit-qc-tab-panel${tab === "summary" ? " is-active" : ""}`;
+  panel.dataset.pqcTabPanel = tab;
+  panel.hidden = tab !== "summary";
+  panel.innerHTML = `
+    <div class="permit-qc-tab-panel-head">
+      <strong>${stateBridge.esc(title)}</strong>
+      <span>${stateBridge.esc(hint)}</span>
+    </div>
+  `;
+  return panel;
+}
+
+function enhancePermitDrawerTabs(root: Element, key: string, summaryContent: HTMLElement): void {
+  const body = root.querySelector<HTMLElement>(`#pqc-drawer-${key} .permit-qc-drawer-body`);
+  if (!body || body.querySelector(".permit-qc-drawer-tabs")) return;
+
+  const detailGrid = body.querySelector<HTMLElement>(".permit-qc-detail-grid");
+  const stationHost = body.querySelector<HTMLElement>(`#pqc-stations-${key}`);
+  const attachmentUpload = body.querySelector<HTMLElement>(".permit-qc-attachment-upload");
+  const attachmentsHost = body.querySelector<HTMLElement>(`#pqc-attachments-${key}`);
+  const timelineHost = body.querySelector<HTMLElement>(`#pqc-timeline-${key}`);
+
+  const tabs = document.createElement("nav");
+  tabs.className = "permit-qc-drawer-tabs";
+  tabs.setAttribute("aria-label", "بخش‌های پرمیت");
+  tabs.appendChild(makePermitDrawerTab(key, "summary", "مشخصات و محل اجرا", "assignment", true));
+  tabs.appendChild(makePermitDrawerTab(key, "stations", "ایستگاه‌های کنترل", "fact_check"));
+  tabs.appendChild(makePermitDrawerTab(key, "attachments", "پیوست‌ها", "attach_file"));
+  tabs.appendChild(makePermitDrawerTab(key, "timeline", "گردش وضعیت", "history"));
+
+  const panels = document.createElement("div");
+  panels.className = "permit-qc-tab-panels";
+
+  const summaryPanel = makePermitDrawerPanel("summary", "مشخصات پرمیت", "محدوده، Template، پکیج کاری و محل اجرا را اینجا کنترل کنید.");
+  summaryPanel.appendChild(summaryContent);
+  panels.appendChild(summaryPanel);
+
+  const stationsPanel = makePermitDrawerPanel("stations", "ایستگاه‌های کنترل", "آیتم‌های کنترلی و تصمیم مشاور برای هر ایستگاه در این بخش است.");
+  const stationSyncActions = document.createElement("div");
+  stationSyncActions.className = "permit-qc-station-actions";
+  stationSyncActions.innerHTML = `
+    <button type="button" class="btn-archive-icon" data-pqc-action="sync-station-checks" data-pqc-module="${key}">
+      افزودن کنترل‌های جدید Template
+    </button>
+    <button type="button" class="btn-archive-icon" data-pqc-action="sync-station-documents" data-pqc-module="${key}">
+      همگام‌سازی مدارک QC Template
+    </button>
+    <span class="permit-qc-muted-text">فقط موارد جدید را به ایستگاه‌های باز اضافه می‌کند؛ حذف/ویرایش نمی‌کند و ایستگاه‌های تاییدشده را تغییر نمی‌دهد.</span>
+  `;
+  stationsPanel.appendChild(stationSyncActions);
+  if (stationHost) stationsPanel.appendChild(stationHost);
+  panels.appendChild(stationsPanel);
+
+  const attachmentsPanel = makePermitDrawerPanel("attachments", "پیوست‌ها", "فایل‌ها و مدارک مرتبط با پرمیت را اینجا ببینید یا بارگذاری کنید.");
+  if (attachmentUpload) attachmentsPanel.appendChild(attachmentUpload);
+  if (attachmentsHost) attachmentsPanel.appendChild(attachmentsHost);
+  panels.appendChild(attachmentsPanel);
+
+  const timelinePanel = makePermitDrawerPanel("timeline", "گردش وضعیت", "تاریخچه ساخت، ارسال، عودت، تایید و سایر رویدادهای پرمیت.");
+  if (timelineHost) timelinePanel.appendChild(timelineHost);
+  panels.appendChild(timelinePanel);
+
+  body.appendChild(tabs);
+  body.appendChild(panels);
+  detailGrid?.remove();
+}
+
+function selectPermitDrawerTab(moduleKey: string, tab: unknown): void {
+  const key = keyOf(moduleKey);
+  const drawer = getElement(`pqc-drawer-${key}`);
+  if (!(drawer instanceof HTMLElement)) return;
+  const selected = ["summary", "stations", "attachments", "timeline"].includes(normalize(tab)) ? normalize(tab) : "summary";
+
+  drawer.querySelectorAll<HTMLElement>("[data-pqc-tab]").forEach((button) => {
+    const isActive = normalize(button.dataset.pqcTab) === selected;
+    button.classList.toggle("is-active", isActive);
+    button.setAttribute("aria-selected", isActive ? "true" : "false");
+  });
+  drawer.querySelectorAll<HTMLElement>("[data-pqc-tab-panel]").forEach((panel) => {
+    const isActive = normalize(panel.dataset.pqcTabPanel) === selected;
+    panel.classList.toggle("is-active", isActive);
+    panel.hidden = !isActive;
+  });
+}
+
 function enhancePermitDrawerForm(root: Element, key: string, contractorMode: boolean): void {
   const formGrid = root.querySelector<HTMLElement>(".permit-qc-form-grid");
   if (!formGrid || formGrid.dataset.enhanced === "1") return;
@@ -1881,6 +2462,10 @@ function enhancePermitDrawerForm(root: Element, key: string, contractorMode: boo
   derivedTitleSummary.id = `pqc-derived-title-summary-${key}`;
   derivedTitleSummary.className = "permit-qc-contract-summary is-wide is-info";
   scopeGrid.appendChild(derivedTitleSummary);
+  const sourceSummary = document.createElement("div");
+  sourceSummary.id = `pqc-permit-source-summary-${key}`;
+  sourceSummary.className = "permit-qc-contract-summary is-wide";
+  scopeGrid.appendChild(sourceSummary);
   const contractSummary = document.createElement("div");
   contractSummary.className = "permit-qc-contract-summary is-wide";
   contractSummary.innerHTML = `
@@ -1935,12 +2520,14 @@ function enhancePermitDrawerForm(root: Element, key: string, contractorMode: boo
     saveSubmit.className = "btn btn-primary";
     saveSubmit.dataset.pqcAction = "save-submit";
     saveSubmit.dataset.pqcModule = key;
-    saveSubmit.textContent = "ذخیره و ارسال برای تایید";
+    saveSubmit.textContent = "ذخیره و صدور پرمیت";
     saveButton.insertAdjacentElement("afterend", saveSubmit);
   }
 
+  enhancePermitDrawerTabs(root, key, sections);
   updateContractSummary(key);
   updateDerivedPermitTitleSummary(key);
+  updatePermitSourceSummary(key);
   updatePermitWorkScopeSummary(key);
   setAssignmentPreviewHint(key);
 }
@@ -2013,33 +2600,27 @@ function downloadPermitPrintHtml(moduleKey: string): void {
   a.remove();
 }
 
-function updateQuickStats(moduleKey: string, rows: Record<string, unknown>[]): void {
-  updatePermitQuickStats({ moduleKey, rows, getElement, normalize, upper });
+function updateQuickStats(
+  moduleKey: string,
+  rows: Record<string, unknown>[],
+  total?: number,
+  statusCounts?: Record<string, unknown>
+): void {
+  updatePermitQuickStats({ moduleKey, rows, total, statusCounts, getElement, normalize, upper });
 }
 
 function updateListMeta(moduleKey: string, rows: Record<string, unknown>[], total: number): void {
   const key = keyOf(moduleKey);
-  updatePermitListMeta({ key, rows, total, getElement, inputValue });
-  return;
-  const countEl = getElement(`pqc-list-count-${key}`);
-  if (countEl) {
-    const shown = rows.length;
-    countEl.textContent = total > shown ? `${shown} Ø§Ø² ${total} Ù¾Ø±Ù…ÛŒØª` : `${shown} Ù¾Ø±Ù…ÛŒØª`;
-  }
-  const filterIds = [
-    `pqc-filter-search-${key}`,
-    `pqc-filter-status-${key}`,
-    `pqc-filter-project-${key}`,
-    `pqc-filter-discipline-${key}`,
-    `pqc-filter-topic-category-${key}`,
-    `pqc-filter-topic-${key}`,
-    `pqc-filter-work-package-${key}`,
-  ];
-  const activeCount = filterIds.filter((id) => inputValue(id)).length;
-  const filterEl = getElement(`pqc-filter-count-${key}`);
-  if (filterEl) {
-    filterEl.textContent = activeCount ? `${activeCount} ÙÛŒÙ„ØªØ± ÙØ¹Ø§Ù„` : "";
-  }
+  const pagination = permitListPaginationState(moduleKey);
+  updatePermitListMeta({
+    key,
+    rows,
+    total,
+    page: Number(pagination.page || 1) || 1,
+    pageSize: Number(pagination.pageSize || DEFAULT_PERMIT_PAGE_SIZE) || DEFAULT_PERMIT_PAGE_SIZE,
+    getElement,
+    inputValue,
+  });
 }
 
 function renderAttachments(moduleKey: string, rows: Record<string, unknown>[]): void {
@@ -2083,9 +2664,11 @@ function clearForm(moduleKey: string): void {
   setAssignmentPreviewHint(moduleKey);
   updateContractSummary(moduleKey);
   updateDerivedPermitTitleSummary(moduleKey);
+  updatePermitSourceSummary(moduleKey);
   updatePermitWorkScopeSummary(moduleKey);
   updatePermitAutoMeta(moduleKey);
   setPermitFormReadonly(moduleKey, !isContractorModule(moduleKey));
+  syncPermitDrawerActions(moduleKey, null);
 }
 
 function fillForm(moduleKey: string, row: Record<string, unknown>): void {
@@ -2116,8 +2699,10 @@ function fillForm(moduleKey: string, row: Record<string, unknown>): void {
   updateDerivedPermitTitleSummary(moduleKey);
   updatePermitWorkScopeSummary(moduleKey);
   updatePermitAutoMeta(moduleKey, row);
+  updatePermitSourceSummary(moduleKey, row);
   const title = getElement(`pqc-drawer-title-${key}`);
   if (title) title.textContent = isConsultantModule(moduleKey) ? "بررسی و تایید پرمیت" : "پرمیت";
+  syncPermitDrawerActions(moduleKey, row);
 }
 
 async function openDetail(moduleKey: string, permitId: number, deps: PermitQcUiDeps): Promise<void> {
@@ -2129,25 +2714,188 @@ async function openDetail(moduleKey: string, permitId: number, deps: PermitQcUiD
   fillForm(moduleKey, data);
   if (isContractorModule(moduleKey)) {
     await refreshModuleCatalogForSelection(moduleKey, deps, "form");
+  } else {
+    populateModuleControls(moduleKey);
   }
-  setPermitFormReadonly(moduleKey, isConsultantModule(moduleKey));
-  toggleDrawer(moduleKey, true);
+  syncPermitDetailSnapshotDisplay(moduleKey, data);
   const actions = asRecord(data.allowed_actions);
+  const formReadonly = isConsultantModule(moduleKey) || (isContractorModule(moduleKey) && !Boolean(actions.update));
+  setPermitFormReadonly(moduleKey, formReadonly, isConsultantModule(moduleKey));
+  syncPermitDrawerActions(moduleKey, data);
+  toggleDrawer(moduleKey, true);
   const canReview = Boolean(actions.review);
-  stateBridge.renderStations(getElement(`pqc-stations-${key}`), asRows(data.stations), canReview);
+  stateBridge.renderStations(getElement(`pqc-stations-${key}`), asRows(data.stations), canReview, moduleKey);
+  if (canReview) {
+    ensureConsultantReviewStationUi(moduleKey);
+    window.setTimeout(() => ensureConsultantReviewStationUi(moduleKey), 0);
+  }
   stateBridge.renderTimeline(getElement(`pqc-timeline-${key}`), asRows(data.timeline));
   renderAttachments(moduleKey, asRows(data.attachments));
   if (isContractorModule(moduleKey)) {
     await previewAssignment(moduleKey, deps).catch(() => {});
   }
+  selectPermitDrawerTab(moduleKey, canReview ? "stations" : "summary");
+}
+
+function ensureConsultantPermitRejectUi(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const host = getElement(`pqc-stations-${key}`);
+  if (!(host instanceof HTMLElement)) return;
+
+  let panel = host.querySelector<HTMLElement>(".permit-qc-permit-decision");
+  if (!panel) {
+    panel = document.createElement("div");
+    panel.className = "permit-qc-permit-decision";
+    host.insertAdjacentElement("beforeend", panel);
+  } else if (panel.parentElement === host) {
+    host.appendChild(panel);
+  }
+  panel.dataset.pqcModule = key;
+  panel.innerHTML = `
+    <div class="permit-qc-permit-decision-head">
+      <strong>رد نهایی پرمیت</strong>
+      <span>رد نهایی روی کل پرمیت ثبت می‌شود و گردش را تمام می‌کند؛ برای مورد قابل اصلاح از عودت ایستگاه استفاده کنید.</span>
+    </div>
+    <div class="permit-qc-review-guidance is-danger">این عملیات برای اشتباه‌های قابل اصلاح نیست. اگر پیمانکار باید اصلاح کند، دکمه «عودت با توضیح» را روی همان ایستگاه بزنید.</div>
+    <label class="permit-qc-permit-decision-note">
+      <span>علت رد نهایی</span>
+      <textarea class="module-crud-input" rows="2" data-pqc-permit-reject-note placeholder="علت رد نهایی پرمیت را واضح بنویسید."></textarea>
+    </label>
+    <div class="permit-qc-review-error" data-pqc-permit-reject-error hidden></div>
+    <div class="permit-qc-permit-decision-actions">
+      <button type="button" class="btn-archive-icon permit-qc-review-btn is-reject" data-pqc-action="reject-permit" data-pqc-module="${stateBridge.esc(key)}">رد نهایی پرمیت</button>
+    </div>
+  `;
+}
+
+function ensureConsultantReviewStationUi(moduleKey: string): void {
+  const key = keyOf(moduleKey);
+  const drawer = getElement(`pqc-drawer-${key}`);
+  if (drawer instanceof HTMLElement) drawer.dataset.pqcModule = key;
+  const host = getElement(`pqc-stations-${key}`);
+  if (!(host instanceof HTMLElement)) return;
+  host.dataset.pqcModule = key;
+  ensureConsultantPermitRejectUi(moduleKey);
+  host.querySelectorAll<HTMLElement>(".permit-qc-station-card").forEach((card) => {
+    const buttons = Array.from(card.querySelectorAll<HTMLButtonElement>('button[data-pqc-action="review-station"]'));
+    if (!buttons.length) return;
+    card.dataset.pqcReviewUiVersion = "20260607a";
+    card.dataset.pqcModule = key;
+    const isHoldPoint = card.dataset.pqcStationHoldPoint === "1";
+    const holdPointStatus = normalize(card.dataset.pqcStationHoldStatus);
+    const holdPointNote = normalize(card.dataset.pqcStationHoldNote);
+    card.classList.toggle("is-hold-point", isHoldPoint);
+
+    const head = card.querySelector<HTMLElement>(".permit-qc-station-head");
+    if (isHoldPoint && head && !head.querySelector(".permit-qc-hold-badge")) {
+      const badge = document.createElement("span");
+      badge.className = "permit-qc-hold-badge";
+      badge.textContent = holdPointStatus === "released" ? "Hold آزاد شده" : "Hold Point";
+      head.appendChild(badge);
+    }
+
+    let guidance = card.querySelector<HTMLElement>(".permit-qc-review-guidance");
+    if (!guidance) {
+      guidance = document.createElement("div");
+      guidance.className = "permit-qc-review-guidance";
+      const firstButton = buttons[0];
+      const actionsHost = firstButton.closest<HTMLElement>(".permit-qc-station-actions");
+      const tableHost = card.querySelector<HTMLElement>(".table-wrap");
+      if (actionsHost) {
+        actionsHost.insertAdjacentElement("beforebegin", guidance);
+      } else if (tableHost) {
+        tableHost.insertAdjacentElement("beforebegin", guidance);
+      } else {
+        card.appendChild(guidance);
+      }
+    }
+    guidance.textContent = isHoldPoint
+      ? "این ایستگاه Hold Point است؛ ادامه کار بعد از این نقطه نیازمند تایید مشاور است."
+      : "تایید ایستگاه: همه آیتم‌های اجباری باید تکمیل و قبول شده باشند. عودت: برای موارد قابل اصلاح و با توضیح انجام می‌شود.";
+    guidance.classList.toggle("is-hold-point", isHoldPoint);
+
+    if (isHoldPoint && !card.querySelector(".permit-qc-hold-warning")) {
+      const warning = document.createElement("div");
+      warning.className = "permit-qc-hold-warning";
+      warning.textContent = holdPointNote || "ادامه کار بعد از این نقطه نیازمند تایید مشاور است.";
+      guidance.insertAdjacentElement("afterend", warning);
+    }
+
+    let actionsHost = buttons[0].closest<HTMLElement>(".permit-qc-station-actions");
+    if (!actionsHost) {
+      actionsHost = document.createElement("div");
+      actionsHost.className = "permit-qc-station-actions";
+      buttons[0].insertAdjacentElement("beforebegin", actionsHost);
+      buttons.forEach((button) => actionsHost?.appendChild(button));
+    }
+
+    let noteRow = card.querySelector<HTMLElement>(".permit-qc-review-note-row");
+    if (!noteRow) {
+      noteRow = document.createElement("div");
+      noteRow.className = "permit-qc-review-note-row";
+      const label = document.createElement("label");
+      const caption = document.createElement("span");
+      caption.textContent = "یادداشت بررسی";
+      const textarea = document.createElement("textarea");
+      textarea.className = "module-crud-input permit-qc-review-note";
+      textarea.rows = 2;
+      textarea.dataset.pqcReviewNote = "";
+      textarea.placeholder = "برای عودت، علت را اینجا بنویسید. برای تایید اختیاری است.";
+      label.appendChild(caption);
+      label.appendChild(textarea);
+      const error = document.createElement("div");
+      error.className = "permit-qc-review-error";
+      error.dataset.pqcReviewError = "";
+      error.hidden = true;
+      noteRow.appendChild(label);
+      noteRow.appendChild(error);
+      actionsHost.insertAdjacentElement("beforebegin", noteRow);
+    } else {
+      const caption = noteRow.querySelector("label > span");
+      if (caption) caption.textContent = "یادداشت بررسی";
+      const textarea = noteRow.querySelector<HTMLTextAreaElement>("[data-pqc-review-note]");
+      if (textarea) {
+        textarea.placeholder = "برای عودت، علت را اینجا بنویسید. برای تایید اختیاری است.";
+      }
+    }
+
+    buttons.forEach((button) => {
+      const action = normalize(button.getAttribute("data-pqc-review-action"));
+      if (action === "reject") {
+        button.remove();
+        return;
+      }
+      button.dataset.pqcModule = key;
+      button.classList.add("permit-qc-review-btn");
+      button.classList.remove("is-approve", "is-return", "is-reject");
+      if (action === "approve") {
+        button.classList.add("is-approve");
+        button.textContent = isHoldPoint ? "آزادسازی / تایید ایستگاه" : "تایید ایستگاه";
+        button.title = isHoldPoint
+          ? "آزادسازی Hold Point پس از تایید آیتم‌های اجباری"
+          : "تایید ایستگاه پس از تکمیل همه آیتم‌های اجباری";
+      } else if (action === "return") {
+        button.classList.add("is-return");
+        button.textContent = "عودت با توضیح";
+        button.title = "عودت پرمیت به پیمانکار؛ وارد کردن علت عودت الزامی است";
+      }
+    });
+  });
 }
 
 function moduleFromActionElement(actionEl: HTMLElement): string | null {
   const explicit = normalize(actionEl.dataset.pqcModule);
   if (explicit) return explicit;
-  const card = actionEl.closest("[data-pqc-module]");
-  if (!card) return null;
-  return normalize(card.getAttribute("data-pqc-module"));
+  const scoped = actionEl.closest("[data-pqc-module]");
+  const scopedModule = normalize(scoped?.getAttribute("data-pqc-module"));
+  if (scopedModule) return scopedModule;
+  const drawerId = normalize(actionEl.closest<HTMLElement>(".permit-qc-drawer")?.id);
+  if (drawerId === "pqc-drawer-contractor") return "contractor";
+  if (drawerId === "pqc-drawer-consultant") return "consultant";
+  const stationHostId = normalize(actionEl.closest<HTMLElement>(".permit-qc-stations")?.id);
+  if (stationHostId === "pqc-stations-contractor") return "contractor";
+  if (stationHostId === "pqc-stations-consultant") return "consultant";
+  return null;
 }
 
 function buildFormPayload(moduleKey: string): Record<string, unknown> {
@@ -2202,6 +2950,59 @@ function collectReviewChecks(actionEl: HTMLElement): Record<string, unknown>[] {
   return collectStationReviewChecks({ actionEl, upper });
 }
 
+function collectContractorChecks(actionEl: HTMLElement): Record<string, unknown>[] {
+  return collectStationContractorChecks({ actionEl, upper });
+}
+
+function reviewActionLabel(action: unknown): string {
+  const value = normalize(action);
+  if (value === "approve") return "تایید";
+  if (value === "return") return "عودت";
+  if (value === "reject") return "رد";
+  return "بررسی";
+}
+
+function reviewPromptMessage(action: unknown): string {
+  const value = normalize(action);
+  if (value === "approve") return "یادداشت تایید، اختیاری";
+  if (value === "return") return "علت عودت را وارد کنید";
+  if (value === "reject") return "علت رد پرمیت را وارد کنید";
+  return "یادداشت بررسی";
+}
+
+function reviewSuccessMessage(action: unknown): string {
+  const value = normalize(action);
+  if (value === "approve") return "ایستگاه کنترل با موفقیت تایید شد.";
+  if (value === "return") return "پرمیت با یادداشت شما به پیمانکار عودت شد.";
+  if (value === "reject") return "پرمیت با یادداشت شما رد شد.";
+  return "بررسی پرمیت ثبت شد.";
+}
+
+function reviewErrorMessage(error: unknown, action: unknown): string {
+  const raw = String((error as Error)?.message || "").trim();
+  const label = reviewActionLabel(action);
+  if (!raw) return `${label} پرمیت ناموفق بود.`;
+  if (/Review note is required|RETURN\/REJECT/i.test(raw)) {
+    return `برای ${label} پرمیت، یادداشت بررسی الزامی است.`;
+  }
+  if (/Required check|value_bool|value_text|value_number|value_date/i.test(raw)) {
+    return raw.includes("«") ? raw : `قبل از تایید، همه آیتم‌های اجباری این ایستگاه را تکمیل کنید.`;
+  }
+  if (/Review access denied|access denied|403/i.test(raw)) {
+    return "این ایستگاه مربوط به سازمان تاییدکننده شما نیست یا دسترسی بررسی آن را ندارید.";
+  }
+  if (/SUBMITTED|UNDER_REVIEW|Review is allowed/i.test(raw)) {
+    return "این پرمیت در وضعیت قابل بررسی نیست. فقط پرمیت ارسال‌شده یا در حال بررسی قابل تایید/عودت/رد است.";
+  }
+  if (/Station not found|Check not found/i.test(raw)) {
+    return "ایستگاه یا آیتم کنترلی انتخاب‌شده در این پرمیت پیدا نشد. صفحه را به‌روزرسانی کنید.";
+  }
+  if (/Invalid review action/i.test(raw)) {
+    return "عملیات انتخاب‌شده برای بررسی پرمیت معتبر نیست.";
+  }
+  return raw;
+}
+
 function renderTemplateSettingsRoot(): void {
   const root = getElement("consultantPermitQcTemplateRoot");
   if (!(root instanceof HTMLElement) || root.dataset.pqcTemplatesReady === "1") return;
@@ -2211,6 +3012,7 @@ function renderTemplateSettingsRoot(): void {
         <div class="permit-qc-wizard-steps" role="tablist">
           <button type="button" class="permit-qc-wizard-step is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template">Û±. Ù…Ø´Ø®ØµØ§Øª Template</button>
           <button type="button" class="permit-qc-wizard-step" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations">Û². Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„</button>
+          <button type="button" class="permit-qc-wizard-step" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="documents">مدارک QC</button>
           <button type="button" class="permit-qc-wizard-step permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls">Û³. Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
           <button type="button" class="permit-qc-wizard-step" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules">Û´. Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
         </div>
@@ -2224,15 +3026,14 @@ function renderTemplateSettingsRoot(): void {
 
       <div class="permit-qc-wizard-layout">
         <aside class="permit-qc-template-master permit-qc-template-table-panel">
-          <div class="permit-qc-template-master-head">
+          <div class="permit-qc-template-master-head permit-qc-template-list-head">
             <div>
               <strong>Template Ù‡Ø§ÛŒ Permit + QC</strong>
               <p class="permit-qc-muted-text">TemplateÙ‡Ø§ Ø±Ø§ Ø¯Ø± Ø¬Ø¯ÙˆÙ„ Ù…Ø¯ÛŒØ±ÛŒØª Ú©Ù†ÛŒØ¯Ø› Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯ Ù‡Ø± Template Ø§Ø² Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨ Ø®ÙˆØ§Ù†Ø¯Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.</p>
             </div>
-            <div class="permit-qc-table-actions">
+            <div class="permit-qc-table-actions permit-qc-template-main-actions">
               <button type="button" class="btn btn-primary" data-pqc-template-action="new-template">+ Template Ø¬Ø¯ÛŒØ¯</button>
-              <button type="button" class="btn btn-secondary" data-pqc-template-action="open-topic-drawer">+ Ø±Ø³ØªÙ‡ Ø¬Ø¯ÛŒØ¯</button>
-              <button type="button" class="btn btn-secondary" data-pqc-template-action="new-topic">+ Ù…ÙˆØ¶ÙˆØ¹ Ø¬Ø¯ÛŒØ¯</button>
+              <button type="button" class="btn btn-secondary" data-pqc-template-action="open-topic-drawer">+ رسته / موضوع جدید</button>
               <button type="button" class="btn btn-secondary" data-pqc-template-action="open-permit-settings">ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit</button>
               <button type="button" class="btn-archive-icon" data-pqc-template-action="refresh" title="Ø¨Ù‡â€ŒØ±ÙˆØ²Ø±Ø³Ø§Ù†ÛŒ">
                 <span class="material-icons-round">refresh</span>
@@ -2240,8 +3041,8 @@ function renderTemplateSettingsRoot(): void {
               <button type="button" class="btn btn-secondary" data-pqc-template-action="toggle-advanced">Advanced IDs</button>
             </div>
           </div>
-          <div class="permit-qc-settings-filter-grid">
-            <label><span>Ø¬Ø³ØªØ¬Ùˆ</span><input id="pqc-template-search" class="module-crud-input permit-qc-template-search" placeholder="Ø¬Ø³ØªØ¬Ùˆ Ø¯Ø± Template"></label>
+          <div class="permit-qc-settings-filter-grid permit-qc-template-filters">
+            <label class="permit-qc-filter-search"><span>Ø¬Ø³ØªØ¬Ùˆ</span><input id="pqc-template-search" class="module-crud-input permit-qc-template-search" placeholder="Ø¬Ø³ØªØ¬Ùˆ Ø¯Ø± Template"></label>
             <label><span>Ø±Ø³ØªÙ‡</span><select id="pqc-template-filter-topic-category" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ø±Ø³ØªÙ‡â€ŒÙ‡Ø§</option></select></label>
             <label><span>Ù…ÙˆØ¶ÙˆØ¹</span><select id="pqc-template-filter-topic" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù…ÙˆØ¶ÙˆØ¹â€ŒÙ‡Ø§</option></select></label>
             <label><span>Ù¾Ø±ÙˆÚ˜Ù‡</span><select id="pqc-template-filter-project" class="module-crud-select"><option value="">Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§</option></select></label>
@@ -2254,7 +3055,7 @@ function renderTemplateSettingsRoot(): void {
           </div>
           <div class="permit-qc-table-toolbar">
             <span id="pqc-template-table-total" class="permit-qc-table-count">Template: 0</span>
-            <button type="button" class="btn-archive-icon" data-pqc-template-action="clear-template-filters">Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† ÙÛŒÙ„ØªØ±Ù‡Ø§</button>
+            <button type="button" class="btn-archive-icon permit-qc-clear-filters" data-pqc-template-action="clear-template-filters">Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† ÙÛŒÙ„ØªØ±Ù‡Ø§</button>
           </div>
           <div id="pqc-template-list" class="permit-qc-template-list"></div>
         </aside>
@@ -2266,6 +3067,7 @@ function renderTemplateSettingsRoot(): void {
             <div class="permit-qc-settings-subnav" role="tablist" aria-label="ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit">
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">TemplateÙ‡Ø§</button>
               <button type="button" class="permit-qc-settings-subtab is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="documents" data-pqc-settings-step="documents">مدارک QC</button>
               <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
             </div>
@@ -2314,9 +3116,11 @@ function renderTemplateSettingsRoot(): void {
                   <div class="permit-qc-template-form-grid">
                     <input id="pqc-station-label" class="module-crud-input" placeholder="Ø¹Ù†ÙˆØ§Ù† Ø§ÛŒØ³ØªÚ¯Ø§Ù‡">
                     <input id="pqc-station-sort" class="module-crud-input permit-qc-advanced-field" type="number" value="0" placeholder="ØªØ±ØªÛŒØ¨ Ù†Ù…Ø§ÛŒØ´">
+                    <label class="permit-qc-inline-check"><input id="pqc-station-hold-point" type="checkbox"> Hold Point / توقف اجباری</label>
                     <label class="permit-qc-inline-check permit-qc-advanced-field"><input id="pqc-station-required" type="checkbox" checked> Ø§Ø¬Ø¨Ø§Ø±ÛŒ</label>
                     <label class="permit-qc-inline-check permit-qc-advanced-field"><input id="pqc-station-active" type="checkbox" checked> ÙØ¹Ø§Ù„</label>
                     <input id="pqc-station-key" class="module-crud-input permit-qc-advanced-field" placeholder="Station Key">
+                    <textarea id="pqc-station-hold-note" class="module-crud-input permit-qc-template-form-wide" rows="2" placeholder="توضیح Hold Point؛ مثلا ادامه کار بعد از این نقطه نیازمند تایید مشاور است."></textarea>
                   </div>
                   <div class="module-crud-form-actions">
                     <button type="button" class="btn btn-primary" data-pqc-template-action="save-station">Ø°Ø®ÛŒØ±Ù‡ Ø§ÛŒØ³ØªÚ¯Ø§Ù‡</button>
@@ -2354,16 +3158,79 @@ function renderTemplateSettingsRoot(): void {
                     <button type="button" class="btn btn-secondary" data-pqc-template-action="new-station-check">Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† ÙØ±Ù… Ø¢ÛŒØªÙ…</button>
                   </div>
                 </div>
+                <div id="pqc-station-document-panel" class="permit-qc-check-drawer-section">
+                  <div class="permit-qc-editor-card-head">
+                    <div>
+                      <h4>مدارک الزامی / مدارک QC این ایستگاه</h4>
+                      <p id="pqc-station-document-summary" class="permit-qc-muted-text">ابتدا یک ایستگاه از جدول بالا انتخاب کنید.</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="new-station-document">+ مدرک QC جدید</button>
+                  </div>
+                  <div id="pqc-station-document-list" class="permit-qc-drawer-table-host"></div>
+                  <div class="permit-qc-template-form-grid">
+                    <input id="pqc-station-document-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Document ID">
+                    <input id="pqc-station-document-station-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Station ID">
+                    <select id="pqc-station-document-catalog" class="module-crud-select"><option value="">انتخاب از کاتالوگ مدارک QC</option></select>
+                    <input id="pqc-station-document-label" class="module-crud-input" placeholder="عنوان مدرک QC؛ مثل تست جوش VT">
+                    <input id="pqc-station-document-code" class="module-crud-input" placeholder="کد مدرک؛ مثل VT">
+                    <label class="permit-qc-inline-check"><input id="pqc-station-document-required" type="checkbox" checked> اجباری</label>
+                    <label class="permit-qc-inline-check"><input id="pqc-station-document-active" type="checkbox" checked> فعال</label>
+                    <input id="pqc-station-document-sort" class="module-crud-input permit-qc-advanced-field" type="number" value="0" placeholder="ترتیب نمایش">
+                  </div>
+                  <p class="permit-qc-muted-text">انتخاب از کاتالوگ فقط فرم را سریع پر می‌کند؛ کد و عنوان هنوز قابل ویرایش هستند.</p>
+                  <div class="module-crud-form-actions">
+                    <button type="button" class="btn btn-primary" data-pqc-template-action="save-station-document">ذخیره مدرک QC</button>
+                    <button type="button" class="btn btn-secondary" data-pqc-template-action="new-station-document">پاک کردن فرم مدرک</button>
+                  </div>
+                </div>
               </aside>
             </div>
 
             <div id="pqc-station-list" class="permit-qc-station-list"></div>
           </section>
 
+          <section class="permit-qc-wizard-panel" data-pqc-wizard-panel="documents">
+            <div class="permit-qc-settings-subnav" role="tablist" aria-label="تنظیمات Permit">
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">Templateها</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">ایستگاه‌های کنترلی</button>
+              <button type="button" class="permit-qc-settings-subtab is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="documents" data-pqc-settings-step="documents">مدارک QC</button>
+              <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">بانک آیتم‌ها</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">قوانین انتساب</button>
+            </div>
+            <div class="permit-qc-template-editor-card permit-qc-control-guide">
+              <h4>کاتالوگ مدارک QC</h4>
+              <p>این لیست برای انتخاب سریع مدارک آزمایشگاهی و مدارک کنترل کیفیت در Template ایستگاه‌ها استفاده می‌شود. تغییر این کاتالوگ، Permitهای صادرشده قبلی را تغییر نمی‌دهد.</p>
+            </div>
+            <div class="permit-qc-template-editor-card">
+              <div class="permit-qc-editor-card-head">
+                <h4>مدارک پیش‌فرض Permit/QC</h4>
+                <button type="button" class="btn btn-primary" data-pqc-template-action="new-document-catalog">مدرک QC جدید</button>
+              </div>
+              <div class="permit-qc-template-form-grid permit-qc-control-filters">
+                <input id="pqc-document-catalog-search" class="module-crud-input" placeholder="جستجو در کد، عنوان یا توضیح">
+                <label class="permit-qc-inline-check"><input id="pqc-document-catalog-active-only" type="checkbox"> فقط فعال‌ها</label>
+              </div>
+              <input id="pqc-document-catalog-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Document Catalog ID">
+              <div class="permit-qc-template-form-grid">
+                <input id="pqc-document-catalog-code" class="module-crud-input" placeholder="کد؛ مثل VT">
+                <input id="pqc-document-catalog-label" class="module-crud-input" placeholder="عنوان؛ مثل تست چشمی جوش VT">
+                <input id="pqc-document-catalog-description" class="module-crud-input" placeholder="توضیح اختیاری">
+                <input id="pqc-document-catalog-sort" class="module-crud-input" type="number" value="0" placeholder="ترتیب">
+                <label class="permit-qc-inline-check"><input id="pqc-document-catalog-active" type="checkbox" checked> فعال</label>
+              </div>
+              <div class="module-crud-form-actions">
+                <button type="button" class="btn btn-primary" data-pqc-template-action="save-document-catalog">ذخیره مدرک QC</button>
+                <button type="button" class="btn btn-secondary" data-pqc-template-action="new-document-catalog">پاک کردن فرم</button>
+              </div>
+              <div id="pqc-document-catalog-list" class="permit-qc-template-list"></div>
+            </div>
+          </section>
+
           <section class="permit-qc-wizard-panel permit-qc-advanced-field" data-pqc-wizard-panel="controls">
             <div class="permit-qc-settings-subnav" role="tablist" aria-label="ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit">
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">TemplateÙ‡Ø§</button>
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="documents" data-pqc-settings-step="documents">مدارک QC</button>
               <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
             </div>
@@ -2436,12 +3303,14 @@ function renderTemplateSettingsRoot(): void {
             <div class="permit-qc-settings-subnav" role="tablist" aria-label="ØªÙ†Ø¸ÛŒÙ…Ø§Øª Permit">
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="template" data-pqc-settings-step="template">TemplateÙ‡Ø§</button>
               <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="stations" data-pqc-settings-step="stations">Ø§ÛŒØ³ØªÚ¯Ø§Ù‡â€ŒÙ‡Ø§ÛŒ Ú©Ù†ØªØ±Ù„ÛŒ</button>
+              <button type="button" class="permit-qc-settings-subtab" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="documents" data-pqc-settings-step="documents">مدارک QC</button>
               <button type="button" class="permit-qc-settings-subtab permit-qc-advanced-field" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="controls" data-pqc-settings-step="controls">Ø¨Ø§Ù†Ú© Ø¢ÛŒØªÙ…â€ŒÙ‡Ø§</button>
               <button type="button" class="permit-qc-settings-subtab is-active" data-pqc-template-action="switch-wizard-step" data-pqc-template-step="rules" data-pqc-settings-step="rules">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨</button>
             </div>
             <div class="permit-qc-template-editor-card">
               <h4>Rule Builder Ø§Ù†ØªØ³Ø§Ø¨ Template</h4>
               <p class="permit-qc-muted-text">Ù‚ÙˆØ§Ù†ÛŒÙ† Ø§Ù†ØªØ³Ø§Ø¨ Ù…Ø´Ø®Øµ Ù…ÛŒâ€ŒÚ©Ù†Ù†Ø¯ Ù‡Ø± Template Ø¯Ø± Ú©Ø¯Ø§Ù… Ù¾Ø±ÙˆÚ˜Ù‡ØŒ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†ØŒ Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±ØŒ Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯ Ùˆ Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ Ù‚Ø§Ø¨Ù„ Ø§Ø³ØªÙØ§Ø¯Ù‡ Ø§Ø³Øª. Ø±Ø³ØªÙ‡ Ùˆ Ù…ÙˆØ¶ÙˆØ¹ Ø§Ø² Ø®ÙˆØ¯ Template Ù…ÛŒâ€ŒØ¢ÛŒØ¯ Ùˆ Ø¯Ø± Ø§ÛŒÙ† Ø¨Ø®Ø´ Ø¯ÙˆØ¨Ø§Ø±Ù‡ Ø§Ù†ØªØ®Ø§Ø¨ Ù†Ù…ÛŒâ€ŒØ´ÙˆØ¯.</p>
+              <p class="permit-qc-muted-text">اگر برای Template انتساب تعریف شود، فقط در محدوده همان انتساب قابل استفاده است. اگر برای محدوده انتخابی انتساب فعالی تعریف نشده باشد، محدوده استفاده از روی فیلدهای خود Template کنترل می‌شود. فیلد خالی در انتساب یعنی «همه» فقط برای همان فیلد.</p>
               <input id="pqc-assignment-id" class="module-crud-input permit-qc-advanced-field" type="number" min="1" placeholder="Rule ID">
               <div class="permit-qc-section-label">Ø´Ø±Ø·â€ŒÙ‡Ø§ÛŒ Ø§Ù†ØªØ³Ø§Ø¨</div>
               <div class="permit-qc-template-form-grid">
@@ -2499,7 +3368,7 @@ function syncWizardUi(): void {
   if (shell) {
     const normalizedStep = normalize(step);
     shell.classList.toggle("is-template-table-view", normalizedStep === "template");
-    shell.classList.toggle("is-permit-settings-view", ["stations", "controls"].includes(normalizedStep));
+    shell.classList.toggle("is-permit-settings-view", ["stations", "documents", "controls"].includes(normalizedStep));
     shell.classList.toggle("is-assignment-rules-view", normalizedStep === "rules");
   }
   document.querySelectorAll<HTMLElement>("[data-pqc-wizard-panel]").forEach((panel) => {
@@ -2560,22 +3429,22 @@ function templateTopPriority(templateId: number): number | null {
 function priorityBadge(priority: number | null): string {
   if (priority === null) return `<span class="permit-qc-priority-pill is-muted">-</span>`;
   const level = priority <= 100 ? "is-high" : priority <= 300 ? "is-medium" : "is-low";
-  const label = priority <= 100 ? "Ø¨Ø§Ù„Ø§" : priority <= 300 ? "Ù…ØªÙˆØ³Ø·" : "Ù¾Ø§ÛŒÛŒÙ†";
-  return `<span class="permit-qc-priority-pill ${level}">${stateBridge.esc(label)} Â· ${stateBridge.esc(priority)}</span>`;
+  const label = priority <= 100 ? "بالا" : priority <= 300 ? "متوسط" : "پایین";
+  return `<span class="permit-qc-priority-pill ${level}">${stateBridge.esc(label)} · ${stateBridge.esc(priority)}</span>`;
 }
 
-function formatRuleValue(value: unknown, fallback = "Ù‡Ù…Ù‡"): string {
+function formatRuleValue(value: unknown, fallback = "همه"): string {
   const text = String(value ?? "").trim();
-  return text || fallback;
+  return displayText(text || fallback);
 }
 
 function assignmentScopeText(row: Record<string, unknown>): string {
   return [
-    `Ù¾Ø±ÙˆÚ˜Ù‡: ${formatRuleValue(row.project_code)}`,
-    TEMPLATE_STATE.advanced ? `Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${formatRuleValue(row.discipline_code)}` : "",
-    `Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±: ${formatRuleValue(row.contractor_org_name || row.contractor_org_code || row.contractor_org_id)}`,
-    `Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯: ${formatRuleValue(row.contract_number || row.organization_contract_id)}`,
-    `Ù¾Ú©ÛŒØ¬: ${formatRuleValue(row.work_package)}`,
+    `پروژه: ${formatRuleValue(row.project_code)}`,
+    TEMPLATE_STATE.advanced ? `دیسیپلین: ${formatRuleValue(row.discipline_code)}` : "",
+    `پیمانکار: ${formatRuleValue(row.contractor_org_name || row.contractor_org_code || row.contractor_org_id)}`,
+    `قرارداد: ${formatRuleValue(row.contract_number || row.organization_contract_id)}`,
+    `پکیج کاری: ${formatRuleValue(row.work_package)}`,
   ]
     .filter(Boolean)
     .join(" | ");
@@ -2583,7 +3452,7 @@ function assignmentScopeText(row: Record<string, unknown>): string {
 
 function templateScopeSummary(templateId: number): string {
   const rows = activeAssignmentRows(templateId);
-  if (!rows.length) return "Ø¨Ø¯ÙˆÙ† Ù‚Ø§Ù†ÙˆÙ† Ø§Ù†ØªØ³Ø§Ø¨";
+  if (!rows.length) return "بدون قانون انتساب";
   const first = rows[0];
   const more = rows.length > 1 ? ` +${rows.length - 1}` : "";
   return `${assignmentScopeText(first)}${more}`;
@@ -2717,6 +3586,20 @@ function setStationEditorOpen(open: boolean): void {
   setSideDrawerOpen("pqc-station-editor", open);
 }
 
+function syncStationHoldPointControls(): void {
+  const hold = getElement("pqc-station-hold-point") as HTMLInputElement | null;
+  const required = getElement("pqc-station-required") as HTMLInputElement | null;
+  const note = getElement("pqc-station-hold-note") as HTMLTextAreaElement | null;
+  const isHoldPoint = Boolean(hold?.checked);
+  if (required) {
+    if (isHoldPoint) required.checked = true;
+    required.disabled = isHoldPoint;
+  }
+  if (note) {
+    note.hidden = !isHoldPoint;
+  }
+}
+
 function clearStationForm(): void {
   const templateId = TEMPLATE_STATE.selectedTemplateId || Number(inputValue("pqc-template-id") || 0);
   setInputValue("pqc-station-id", "");
@@ -2727,7 +3610,12 @@ function clearStationForm(): void {
   const stationCount = asRows(selectedTemplateRow()?.stations).length;
   setInputValue("pqc-station-sort", stationCount + 1);
   setBoolChecked("pqc-station-required", true);
+  setBoolChecked("pqc-station-hold-point", false);
+  setInputValue("pqc-station-hold-note", "");
   setBoolChecked("pqc-station-active", true);
+  clearStationCheckForm(null);
+  clearStationDocumentForm(null);
+  syncStationHoldPointControls();
 }
 
 function setControlItemEditorOpen(open: boolean): void {
@@ -2820,6 +3708,7 @@ function renderTemplateSettingsViews(): void {
   renderSelectedTemplateSummary();
   renderStationList();
   renderControlItemList();
+  renderDocumentCatalogList();
   renderAssignmentList();
   renderTemplateDrawerAssignmentList();
   renderTemplateAssignmentTopicBadge();
@@ -2916,10 +3805,10 @@ function renderTemplateAssignmentTopicBadge(): void {
   const topic = topicRowByCode(TEMPLATE_STATE.topics, template?.topic_code);
   host.innerHTML = template
     ? `
-      <div><span>Ø±Ø³ØªÙ‡ Template</span><strong>${stateBridge.esc(topicCategoryLabel(topic))}</strong></div>
-      <div><span>Ù…ÙˆØ¶ÙˆØ¹ Template</span><strong>${stateBridge.esc((topic ? topicLabel(topic) : "") || template.topic_code || "-")}</strong></div>
+      <div><span>رسته Template</span><strong>${escDisplay(topicCategoryLabel(topic))}</strong></div>
+      <div><span>موضوع Template</span><strong>${escDisplay((topic ? topicLabel(topic) : "") || template.topic_code, "-")}</strong></div>
     `
-    : `<span>Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Template Ø§Ù†ØªØ®Ø§Ø¨ ÛŒØ§ Ø°Ø®ÛŒØ±Ù‡ Ú©Ù†ÛŒØ¯.</span>`;
+    : `<span>ابتدا یک Template انتخاب یا ذخیره کنید.</span>`;
 }
 
 function renderTemplateDrawerAssignmentList(): void {
@@ -2927,33 +3816,31 @@ function renderTemplateDrawerAssignmentList(): void {
   if (!(host instanceof HTMLElement)) return;
   const templateId = Number(TEMPLATE_STATE.selectedTemplateId || inputValue("pqc-template-id") || 0);
   if (templateId <= 0) {
-    host.innerHTML = `<div class="permit-qc-empty">Ø¨Ø¹Ø¯ Ø§Ø² Ø°Ø®ÛŒØ±Ù‡ Template Ù…ÛŒâ€ŒØªÙˆØ§Ù†ÛŒØ¯ Ù…Ø­Ø¯ÙˆØ¯Ù‡ Ú©Ø§Ø±Ø¨Ø±Ø¯ Ø¢Ù† Ø±Ø§ ØªØ¹Ø±ÛŒÙ Ú©Ù†ÛŒØ¯.</div>`;
+    host.innerHTML = `<div class="permit-qc-empty">بعد از ذخیره Template می‌توانید محدوده کاربرد آن را تعریف کنید.</div>`;
     return;
   }
   const rows = TEMPLATE_STATE.assignments.filter((row) => Number(row.template_id || 0) === templateId);
   if (!rows.length) {
-    host.innerHTML = `<div class="permit-qc-empty">Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Template Ù‡Ù†ÙˆØ² Ø§Ù†ØªØ³Ø§Ø¨ÛŒ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
+    host.innerHTML = `<div class="permit-qc-empty">برای این Template هنوز انتسابی تعریف نشده است.</div>`;
     return;
   }
   host.innerHTML = rows
     .map((row) => {
       const id = Number(row.id || 0);
-      const template = findTemplateRow(Number(row.template_id || 0));
-      const topicCode = row.topic_code || template?.topic_code || "";
       return `
         <div class="permit-qc-template-card">
           <div class="permit-qc-template-head">
-            <strong>${stateBridge.esc(row.project_code || "Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§")}</strong>
-            <button type="button" class="btn-archive-icon" data-pqc-template-assignment-select="${id}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
+            <strong>${escDisplay(row.project_code, "همه پروژه‌ها")}</strong>
+            <button type="button" class="btn-archive-icon" data-pqc-template-assignment-select="${id}">ویرایش</button>
           </div>
           <div class="permit-qc-template-meta">
             ${TEMPLATE_STATE.advanced ? `<span>Rule ID: ${stateBridge.esc(id || "-")}</span>` : ""}
-            <span>Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${stateBridge.esc(row.discipline_code || "Ù‡Ù…Ù‡")}</span>
-            <span>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±: ${stateBridge.esc(row.contractor_org_name || "Ù‡Ù…Ù‡")}</span>
-            <span>Ù‚Ø±Ø§Ø±Ø¯Ø§Ø¯: ${stateBridge.esc(row.contract_number || "Ù‡Ù…Ù‡")}</span>
-            <span>Ù¾Ú©ÛŒØ¬ Ú©Ø§Ø±ÛŒ: ${stateBridge.esc(row.work_package || "Ù‡Ù…Ù‡")}</span>
-            <span>Priority: ${stateBridge.esc(row.priority ?? 0)}</span>
-            <span>${row.is_active ? "ÙØ¹Ø§Ù„" : "ØºÛŒØ±ÙØ¹Ø§Ù„"}</span>
+            <span>دیسیپلین: ${escDisplay(row.discipline_code, "همه")}</span>
+            <span>پیمانکار: ${escDisplay(row.contractor_org_name, "همه")}</span>
+            <span>قرارداد: ${escDisplay(row.contract_number, "همه")}</span>
+            <span>پکیج کاری: ${escDisplay(row.work_package, "همه")}</span>
+            <span>اولویت: ${stateBridge.esc(row.priority ?? 0)}</span>
+            <span>${row.is_active ? "فعال" : "غیرفعال"}</span>
           </div>
         </div>
       `;
@@ -2983,6 +3870,13 @@ function findCheckRow(templateId: number, stationId: number, checkId: number): R
   return row || null;
 }
 
+function findStationDocumentRow(templateId: number, stationId: number, documentId: number): Record<string, unknown> | null {
+  const station = findStationRow(templateId, stationId);
+  if (!station || documentId <= 0) return null;
+  const documents = asRows(station.required_documents || station.documents);
+  return documents.find((item) => Number(item.id || 0) === documentId) || null;
+}
+
 function findControlItemRow(itemId: number): Record<string, unknown> | null {
   if (itemId <= 0) return null;
   return TEMPLATE_STATE.controlItems.find((item) => Number(item.id || 0) === itemId) || null;
@@ -2995,6 +3889,12 @@ function selectedCheckDrawerStation(): Record<string, unknown> | null {
 function nextStationCheckSort(station: Record<string, unknown> | null): number {
   const checks = asRows(station?.checks);
   const maxSort = checks.reduce((max, check) => Math.max(max, Number(check.sort_order || 0)), 0);
+  return maxSort + 1;
+}
+
+function nextStationDocumentSort(station: Record<string, unknown> | null): number {
+  const documents = asRows(station?.required_documents || station?.documents);
+  const maxSort = documents.reduce((max, document) => Math.max(max, Number(document.sort_order || 0)), 0);
   return maxSort + 1;
 }
 
@@ -3092,16 +3992,46 @@ function fillStationCheckForm(templateId: number, stationId: number, checkId: nu
   setBoolChecked("pqc-check-active", check.is_active !== false);
 }
 
+function clearStationDocumentForm(stationArg?: Record<string, unknown> | null): void {
+  const station = stationArg || selectedStationForChecks();
+  setInputValue("pqc-station-document-id", "");
+  setInputValue("pqc-station-document-station-id", station?.id || "");
+  setInputValue("pqc-station-document-catalog", "");
+  setInputValue("pqc-station-document-code", "");
+  setInputValue("pqc-station-document-label", "");
+  setInputValue("pqc-station-document-sort", station ? nextStationDocumentSort(station) : 1);
+  setBoolChecked("pqc-station-document-required", true);
+  setBoolChecked("pqc-station-document-active", true);
+}
+
+function fillStationDocumentForm(templateId: number, stationId: number, documentId: number): void {
+  const documentRow = findStationDocumentRow(templateId, stationId, documentId);
+  if (!documentRow) return;
+  TEMPLATE_STATE.selectedTemplateId = templateId;
+  TEMPLATE_STATE.selectedStationId = stationId;
+  setInputValue("pqc-station-document-id", documentRow.id || "");
+  setInputValue("pqc-station-document-station-id", stationId || "");
+  setInputValue("pqc-station-document-catalog", documentRow.document_code || "");
+  setInputValue("pqc-station-document-code", documentRow.document_code || "");
+  setInputValue("pqc-station-document-label", documentRow.document_label || "");
+  setInputValue("pqc-station-document-sort", documentRow.sort_order || 0);
+  setBoolChecked("pqc-station-document-required", documentRow.is_required !== false);
+  setBoolChecked("pqc-station-document-active", documentRow.is_active !== false);
+}
+
 function renderStationManagerDrawer(): void {
   const summaryHost = getElement("pqc-station-drawer-template-summary");
   const stationHost = getElement("pqc-station-drawer-list");
   const checkHost = getElement("pqc-station-check-list");
   const checkSummary = getElement("pqc-station-check-summary");
+  const documentHost = getElement("pqc-station-document-list");
+  const documentSummary = getElement("pqc-station-document-summary");
   const template = selectedTemplateRow();
   if (!template) {
     if (summaryHost) summaryHost.textContent = "ابتدا یک Template از جدول انتخاب کنید.";
     if (stationHost instanceof HTMLElement) stationHost.innerHTML = `<div class="permit-qc-empty">Template انتخاب نشده است.</div>`;
     if (checkHost instanceof HTMLElement) checkHost.innerHTML = "";
+    if (documentHost instanceof HTMLElement) documentHost.innerHTML = "";
     return;
   }
 
@@ -3137,6 +4067,11 @@ function renderStationManagerDrawer(): void {
   if (checkSummary) {
     checkSummary.textContent = stationManagerCheckSummary(selectedStation);
   }
+  if (documentSummary) {
+    documentSummary.textContent = selectedStation
+      ? `${selectedStation.station_label || selectedStation.station_key || "ایستگاه"} | مدارک QC فقط زیر همین ایستگاه ذخیره می‌شوند.`
+      : "ابتدا یک ایستگاه از جدول بالا انتخاب کنید.";
+  }
   if (!(checkHost instanceof HTMLElement)) return;
   if (!selectedStation) {
     checkHost.innerHTML = renderStationManagerCheckTable({
@@ -3148,11 +4083,25 @@ function renderStationManagerDrawer(): void {
       checkTypeLabel,
       rowStatusBadge,
     });
+    if (documentHost instanceof HTMLElement) {
+      documentHost.innerHTML = renderStationManagerDocumentTable({
+        templateId,
+        station: null,
+        documents: [],
+        advanced: Boolean(TEMPLATE_STATE.advanced),
+        esc: stateBridge.esc,
+        rowStatusBadge,
+      });
+    }
     clearStationCheckForm(null);
+    clearStationDocumentForm(null);
     return;
   }
 
   const checks = asRows(selectedStation.checks).sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
+  const documents = asRows(selectedStation.required_documents || selectedStation.documents).sort(
+    (a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0)
+  );
   checkHost.innerHTML = renderStationManagerCheckTable({
     templateId,
     station: selectedStation,
@@ -3162,7 +4111,18 @@ function renderStationManagerDrawer(): void {
     checkTypeLabel,
     rowStatusBadge,
   });
+  if (documentHost instanceof HTMLElement) {
+    documentHost.innerHTML = renderStationManagerDocumentTable({
+      templateId,
+      station: selectedStation,
+      documents,
+      advanced: Boolean(TEMPLATE_STATE.advanced),
+      esc: stateBridge.esc,
+      rowStatusBadge,
+    });
+  }
   if (!inputValue("pqc-check-station-id")) clearStationCheckForm(selectedStation);
+  if (!inputValue("pqc-station-document-station-id")) clearStationDocumentForm(selectedStation);
   highlightLastAddedCheck();
 }
 
@@ -3321,10 +4281,109 @@ function fillStationForm(templateId: number, stationId: number): void {
   setInputValue("pqc-station-org-id", row.organization_id || "");
   setInputValue("pqc-station-sort", row.sort_order || 0);
   setBoolChecked("pqc-station-required", Boolean(row.is_required));
+  setBoolChecked("pqc-station-hold-point", Boolean(row.is_hold_point));
+  setInputValue("pqc-station-hold-note", row.hold_point_note || "");
   setBoolChecked("pqc-station-active", Boolean(row.is_active));
+  syncStationHoldPointControls();
   setInputValue("pqc-check-template-id", templateId || "");
   setInputValue("pqc-check-station-id", stationId || "");
   clearStationCheckForm(row);
+  clearStationDocumentForm(row);
+}
+
+function documentCatalogRowByCode(code: unknown): Record<string, unknown> | null {
+  const value = upper(code);
+  if (!value) return null;
+  return TEMPLATE_STATE.documentCatalog.find((row) => upper(row.code) === value) || null;
+}
+
+function clearDocumentCatalogForm(): void {
+  setInputValue("pqc-document-catalog-id", "");
+  setInputValue("pqc-document-catalog-code", "");
+  setInputValue("pqc-document-catalog-label", "");
+  setInputValue("pqc-document-catalog-description", "");
+  setInputValue("pqc-document-catalog-sort", TEMPLATE_STATE.documentCatalog.length + 1);
+  setBoolChecked("pqc-document-catalog-active", true);
+}
+
+function fillDocumentCatalogForm(itemId: number, code?: string): void {
+  const row =
+    TEMPLATE_STATE.documentCatalog.find((item) => Number(item.id || 0) === Number(itemId || 0)) ||
+    documentCatalogRowByCode(code || "");
+  if (!row) return;
+  setInputValue("pqc-document-catalog-id", row.id || "");
+  setInputValue("pqc-document-catalog-code", row.code || "");
+  setInputValue("pqc-document-catalog-label", row.label || "");
+  setInputValue("pqc-document-catalog-description", row.description || "");
+  setInputValue("pqc-document-catalog-sort", row.sort_order || 0);
+  setBoolChecked("pqc-document-catalog-active", row.is_active !== false);
+}
+
+function applyStationDocumentCatalogSelection(code: unknown): void {
+  const row = documentCatalogRowByCode(code);
+  if (!row) return;
+  setInputValue("pqc-station-document-code", row.code || "");
+  setInputValue("pqc-station-document-label", row.label || "");
+}
+
+function documentCatalogMatches(row: Record<string, unknown>): boolean {
+  if (TEMPLATE_STATE.documentCatalogActiveOnly && row.is_active === false) return false;
+  const search = normalize(TEMPLATE_STATE.documentCatalogSearch || inputValue("pqc-document-catalog-search"));
+  if (!search) return true;
+  return normalize([row.code, row.label, row.description].filter(Boolean).join(" ")).includes(search);
+}
+
+function renderDocumentCatalogList(): void {
+  const host = getElement("pqc-document-catalog-list");
+  if (!(host instanceof HTMLElement)) return;
+  const rows = TEMPLATE_STATE.documentCatalog.filter(documentCatalogMatches);
+  if (!rows.length) {
+    host.innerHTML = `<div class="permit-qc-empty">مدرک QC برای نمایش وجود ندارد.</div>`;
+    return;
+  }
+  host.innerHTML = `
+    <div class="module-crud-table-wrap permit-qc-settings-table-wrap">
+      <table class="module-crud-table permit-qc-settings-table permit-qc-compact-table">
+        <thead>
+          <tr>
+            <th>کد</th>
+            <th>عنوان مدرک</th>
+            <th>توضیح</th>
+            <th>ترتیب</th>
+            <th>وضعیت</th>
+            <th>عملیات</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows
+            .map((row) => {
+              const id = Number(row.id || 0);
+              const code = String(row.code || "");
+              return `
+                <tr>
+                  <td><span class="permit-qc-code-chip">${stateBridge.esc(code || "-")}</span></td>
+                  <td><strong>${stateBridge.esc(row.label || "-")}</strong>${row.is_default ? '<small class="permit-qc-muted-inline">پیش‌فرض</small>' : ""}</td>
+                  <td>${stateBridge.esc(row.description || "-")}</td>
+                  <td>${Number(row.sort_order || 0)}</td>
+                  <td>${rowStatusBadge(row.is_active)}</td>
+                  <td>
+                    <div class="permit-qc-table-actions">
+                      <button type="button" class="btn-archive-icon" data-pqc-template-action="edit-document-catalog" data-pqc-document-catalog-id="${id}" data-pqc-document-catalog-code="${stateBridge.esc(code)}">ویرایش</button>
+                      ${
+                        row.is_active !== false
+                          ? `<button type="button" class="btn-archive-icon" data-pqc-template-action="deactivate-document-catalog" data-pqc-document-catalog-id="${id}" data-pqc-document-catalog-code="${stateBridge.esc(code)}">غیرفعال</button>`
+                          : ""
+                      }
+                    </div>
+                  </td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 function renderControlItemList(): void {
@@ -3442,7 +4501,7 @@ function renderAssignmentList(): void {
     host.innerHTML = `<div class="permit-qc-empty">Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Template Ù‡Ù†ÙˆØ² Ù‚Ø§Ù†ÙˆÙ† Ø§Ù†ØªØ³Ø§Ø¨ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>`;
     return;
   }
-  host.innerHTML = `
+  host.innerHTML = repairMojibakeText(`
     <div class="module-crud-table-wrap permit-qc-settings-table-wrap">
       <table class="module-crud-table permit-qc-settings-table">
         <thead>
@@ -3469,13 +4528,13 @@ function renderAssignmentList(): void {
               return `
                 <tr>
                   ${TEMPLATE_STATE.advanced ? `<td>${id || "-"}</td>` : ""}
-                  <td><strong>${stateBridge.esc(template?.name || row.template_name || row.template_id || "-")}</strong></td>
-                  <td>${stateBridge.esc(topicCategoryLabel(topic))} / ${stateBridge.esc((topic ? topicLabel(topic) : "") || template?.topic_code || "-")}</td>
-                  <td>${stateBridge.esc(row.project_code || "Ù‡Ù…Ù‡")}</td>
-                  <td>${stateBridge.esc(row.discipline_code || "Ù‡Ù…Ù‡")}</td>
-                  <td>${stateBridge.esc(row.contractor_org_name || row.contractor_org_id || "Ù‡Ù…Ù‡")}</td>
-                  <td>${stateBridge.esc(row.contract_number || row.organization_contract_id || "Ù‡Ù…Ù‡")}</td>
-                  <td>${stateBridge.esc(row.work_package || "Ù‡Ù…Ù‡")}</td>
+                  <td><strong>${escDisplay(template?.name || row.template_name || row.template_id, "-")}</strong></td>
+                  <td>${escDisplay(topicCategoryLabel(topic))} / ${escDisplay((topic ? topicLabel(topic) : "") || template?.topic_code, "-")}</td>
+                  <td>${escDisplay(row.project_code, "همه")}</td>
+                  <td>${escDisplay(row.discipline_code, "همه")}</td>
+                  <td>${escDisplay(row.contractor_org_name || row.contractor_org_id, "همه")}</td>
+                  <td>${escDisplay(row.contract_number || row.organization_contract_id, "همه")}</td>
+                  <td>${escDisplay(row.work_package, "همه")}</td>
                   <td>${stateBridge.esc(row.priority ?? 0)}</td>
                   <td>${rowStatusBadge(row.is_active)}</td>
                   <td>
@@ -3490,7 +4549,7 @@ function renderAssignmentList(): void {
         </tbody>
       </table>
     </div>
-  `;
+  `);
 }
 
 function populateTemplateSettingsControls(): void {
@@ -3622,6 +4681,17 @@ function populateTemplateSettingsControls(): void {
     ].join("");
   }
 
+  const stationDocumentCatalog = getElement("pqc-station-document-catalog");
+  if (stationDocumentCatalog instanceof HTMLSelectElement) {
+    const current = stationDocumentCatalog.value;
+    const activeDocuments = TEMPLATE_STATE.documentCatalog.filter((row) => row.is_active !== false);
+    stationDocumentCatalog.innerHTML = [
+      `<option value="">انتخاب از کاتالوگ مدارک QC</option>`,
+      ...activeDocuments.map((row) => optionHtml(row.code, `${row.code || ""} - ${row.label || ""}`, current)),
+    ].join("");
+    stationDocumentCatalog.value = current || "";
+  }
+
   const assignmentTemplate = getElement("pqc-assignment-template-id");
   if (assignmentTemplate instanceof HTMLSelectElement) {
     const current = assignmentTemplate.value || String(TEMPLATE_STATE.selectedTemplateId || "");
@@ -3751,11 +4821,13 @@ async function loadTemplates(): Promise<void> {
   const body = asRecord(await dataBridge.templates({ fetch: runtimeFetch }));
   const topicBody = asRecord(await dataBridge.topics({ fetch: runtimeFetch }));
   const controlBody = asRecord(await dataBridge.controlItems({ fetch: runtimeFetch }));
+  const documentCatalogBody = asRecord(await dataBridge.documentCatalog({ fetch: runtimeFetch }));
   const assignmentBody = asRecord(await dataBridge.templateAssignments({ fetch: runtimeFetch }));
   const rows = asRows(body.data);
   TEMPLATE_STATE.topics = asRows(topicBody.data);
   TEMPLATE_STATE.rows = rows.map((row) => withTopicCategory(row, TEMPLATE_STATE.topics));
   TEMPLATE_STATE.controlItems = asRows(controlBody.data);
+  TEMPLATE_STATE.documentCatalog = asRows(documentCatalogBody.data);
   TEMPLATE_STATE.assignments = asRows(assignmentBody.data);
   populateTemplateSettingsControls();
   renderTopicList();
@@ -3765,6 +4837,7 @@ async function loadTemplates(): Promise<void> {
     fillTemplateForm(TEMPLATE_STATE.selectedTemplateId);
   }
   renderTemplateSettingsViews();
+  renderDocumentCatalogList();
   renderCheckDrawer();
   highlightLastAddedCheck();
   syncWizardUi();
@@ -3796,6 +4869,11 @@ function bindTemplateSettingsInputActions(): void {
       renderControlItemList();
       return;
     }
+    if (target.id === "pqc-document-catalog-search") {
+      TEMPLATE_STATE.documentCatalogSearch = inputValue("pqc-document-catalog-search");
+      renderDocumentCatalogList();
+      return;
+    }
     if (target.id === "pqc-station-search") {
       TEMPLATE_STATE.stationSearch = inputValue("pqc-station-search");
       renderStationList();
@@ -3807,6 +4885,10 @@ function bindTemplateSettingsChangeActions(): void {
   document.addEventListener("change", (event) => {
     const target = event?.target;
     if (!(target instanceof HTMLElement)) return;
+    if (target.id === "pqc-station-hold-point") {
+      syncStationHoldPointControls();
+      return;
+    }
     if (target.id === "pqc-template-filter-topic-category") {
       setInputValue("pqc-template-filter-topic", "");
       TEMPLATE_STATE.templateCategoryFilter = inputValue("pqc-template-filter-topic-category");
@@ -3861,6 +4943,15 @@ function bindTemplateSettingsChangeActions(): void {
       TEMPLATE_STATE.controlTypeFilter = inputValue("pqc-control-item-type-filter");
       TEMPLATE_STATE.controlActiveOnly = boolChecked("pqc-control-item-active-only");
       renderControlItemList();
+      return;
+    }
+    if (target.id === "pqc-document-catalog-active-only") {
+      TEMPLATE_STATE.documentCatalogActiveOnly = boolChecked("pqc-document-catalog-active-only");
+      renderDocumentCatalogList();
+      return;
+    }
+    if (target.id === "pqc-station-document-catalog") {
+      applyStationDocumentCatalogSelection(inputValue("pqc-station-document-catalog"));
       return;
     }
     if (target.id === "pqc-check-drawer-topic-category-filter") {
@@ -3979,6 +5070,7 @@ function bindActions(): void {
       cache: (window as any).CACHE || {},
     };
     window.clearTimeout(permitFilterTimers[moduleKey]);
+    resetPermitListPage(moduleKey);
     permitFilterTimers[moduleKey] = window.setTimeout(() => {
       loadList(moduleKey, deps).catch(() => {});
     }, 280);
@@ -4019,6 +5111,7 @@ function bindActions(): void {
       }
       if (target.id === `pqc-form-project-${key}`) {
         setInputValue(`pqc-form-work-package-${key}`, "");
+        setInputValue(`pqc-form-wall-${key}`, "");
       }
       if (target.id === `pqc-form-contract-${key}`) {
         syncContractSnapshot(moduleKey);
@@ -4054,6 +5147,13 @@ function bindActions(): void {
       })().catch(() => {});
       return;
     }
+    if (target.id === `pqc-page-size-${key}`) {
+      const pagination = permitListPaginationState(moduleKey);
+      pagination.pageSize = Math.max(5, Math.min(100, Number((target as HTMLSelectElement).value || DEFAULT_PERMIT_PAGE_SIZE) || DEFAULT_PERMIT_PAGE_SIZE));
+      pagination.page = 1;
+      void loadList(moduleKey, deps).catch(() => {});
+      return;
+    }
     if (!target.id.startsWith("pqc-filter-")) return;
     const shouldRefreshCatalog = [
       `pqc-filter-project-${key}`,
@@ -4062,6 +5162,7 @@ function bindActions(): void {
       `pqc-filter-topic-${key}`,
       `pqc-filter-work-package-${key}`,
     ].includes(target.id);
+    resetPermitListPage(moduleKey);
     void (async () => {
       if (target.id === `pqc-filter-topic-category-${key}`) {
         setInputValue(`pqc-filter-topic-${key}`, "");
@@ -4082,7 +5183,10 @@ function bindActions(): void {
     }
     event.preventDefault();
     const moduleKey = moduleFromActionElement(actionEl);
-    if (!moduleKey) return;
+    if (!moduleKey) {
+      (window as any).showToast?.("ماژول پرمیت برای این عملیات پیدا نشد. صفحه را به‌روزرسانی کنید.", "error");
+      return;
+    }
     const runtimeFetch = (window as any).fetchWithAuth;
     if (typeof runtimeFetch !== "function") return;
     const deps: PermitQcUiDeps = {
@@ -4107,6 +5211,17 @@ function bindActions(): void {
         await loadList(moduleKey, deps);
         return;
       }
+      if (action === "page-prev" || action === "page-next") {
+        const pagination = permitListPaginationState(moduleKey);
+        const pageSize = Number(pagination.pageSize || DEFAULT_PERMIT_PAGE_SIZE) || DEFAULT_PERMIT_PAGE_SIZE;
+        const pageCount = permitListPageCount(Number(pagination.total || state.total || 0) || 0, pageSize);
+        const currentPage = Math.max(1, Number(pagination.page || 1) || 1);
+        pagination.page = action === "page-prev"
+          ? Math.max(1, currentPage - 1)
+          : Math.min(pageCount, currentPage + 1);
+        await loadList(moduleKey, deps);
+        return;
+      }
       if (action === "clear-filters") {
         const key = keyOf(moduleKey);
         [
@@ -4118,8 +5233,13 @@ function bindActions(): void {
           `pqc-filter-topic-${key}`,
           `pqc-filter-work-package-${key}`,
         ].forEach((id) => setInputValue(id, ""));
+        resetPermitListPage(moduleKey);
         await loadCatalog(moduleKey, deps);
         await loadList(moduleKey, deps);
+        return;
+      }
+      if (action === "drawer-tab") {
+        selectPermitDrawerTab(moduleKey, actionEl.getAttribute("data-pqc-tab"));
         return;
       }
       if (action === "open-create") {
@@ -4131,9 +5251,11 @@ function bindActions(): void {
         await loadCatalog(moduleKey, deps);
         state.selectedPermitId = 0;
         setPermitFormReadonly(moduleKey, false);
+        syncPermitDrawerActions(moduleKey, null);
         const title = getElement(`pqc-drawer-title-${keyOf(moduleKey)}`);
-        if (title) title.textContent = "Ù¾Ø±Ù…ÛŒØª Ø¬Ø¯ÛŒØ¯";
+        if (title) title.textContent = "پرمیت جدید";
         toggleDrawer(moduleKey, true);
+        selectPermitDrawerTab(moduleKey, "summary");
         await previewAssignment(moduleKey, deps).catch(() => {});
         return;
       }
@@ -4182,13 +5304,6 @@ function bindActions(): void {
         await openDetail(moduleKey, permitId, deps);
         return;
       }
-      if (action === "resubmit") {
-        if (permitId <= 0) return;
-        await dataBridge.resubmit(permitId, deps);
-        await loadList(moduleKey, deps);
-        await openDetail(moduleKey, permitId, deps);
-        return;
-      }
       if (action === "cancel") {
         if (permitId <= 0) return;
         const note = window.prompt("ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ù„ØºÙˆ (Ø§Ø®ØªÛŒØ§Ø±ÛŒ)", "") || "";
@@ -4196,19 +5311,285 @@ function bindActions(): void {
         await loadList(moduleKey, deps);
         return;
       }
+      if (action === "reject-permit") {
+        const currentPermit = Number(state.selectedPermitId || 0);
+        if (currentPermit <= 0) {
+          deps.showToast?.("پرمیت فعال برای رد نهایی پیدا نشد. لطفاً پرمیت را دوباره باز کنید.", "error");
+          return;
+        }
+        const panel = actionEl.closest<HTMLElement>(".permit-qc-permit-decision");
+        const noteEl = panel?.querySelector<HTMLTextAreaElement>("[data-pqc-permit-reject-note]");
+        const errorEl = panel?.querySelector<HTMLElement>("[data-pqc-permit-reject-error]");
+        const setRejectError = (message: string): void => {
+          if (errorEl) {
+            errorEl.textContent = message;
+            errorEl.hidden = !message;
+          }
+          if (message) noteEl?.focus();
+        };
+        setRejectError("");
+        const note = String(noteEl?.value || "").trim();
+        if (!note) {
+          const message = "برای رد نهایی پرمیت، علت رد را وارد کنید.";
+          setRejectError(message);
+          deps.showToast?.(message, "warning");
+          return;
+        }
+        const confirmed = window.confirm("رد نهایی پرمیت گردش را تمام می‌کند و برای موارد قابل اصلاح نباید استفاده شود. ادامه می‌دهید؟");
+        if (!confirmed) return;
+        try {
+          await dataBridge.reject(currentPermit, note, deps);
+        } catch (error) {
+          const message = reviewErrorMessage(error, "reject");
+          setRejectError(message);
+          deps.showToast?.(message, "error");
+          return;
+        }
+        deps.showToast?.("پرمیت با یادداشت شما به صورت نهایی رد شد.", "success");
+        await loadList(moduleKey, deps);
+        await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
+      if (action === "save-contractor-qc") {
+        if (!isContractorModule(moduleKey)) {
+          deps.showToast?.("QC پیمانکار فقط در هاب پیمانکار قابل ثبت است.", "warning");
+          return;
+        }
+        const stationId = Number(actionEl.getAttribute("data-pqc-station-id") || 0);
+        const currentPermit = Number(state.selectedPermitId || 0);
+        if (currentPermit <= 0 || stationId <= 0) {
+          deps.showToast?.("پرمیت یا ایستگاه مشخص نیست. صفحه را به‌روزرسانی کنید.", "warning");
+          return;
+        }
+        const missingRequired = findMissingRequiredContractorChecks({ actionEl: actionEl as HTMLElement, upper });
+        if (missingRequired.length) {
+          const preview = missingRequired.slice(0, 3).join("، ");
+          const suffix = missingRequired.length > 3 ? ` و ${missingRequired.length - 3} مورد دیگر` : "";
+          deps.showToast?.(`QC پیمانکار برای آیتم‌های اجباری تکمیل نشده است: ${preview}${suffix}`, "warning");
+          return;
+        }
+        try {
+          await dataBridge.contractorQc(
+            currentPermit,
+            {
+              station_id: stationId,
+              checks: collectContractorChecks(actionEl as HTMLElement),
+            },
+            deps
+          );
+        } catch (error) {
+          deps.showToast?.(String((error as Error)?.message || "ذخیره QC پیمانکار ناموفق بود."), "error");
+          return;
+        }
+        deps.showToast?.("QC پیمانکار برای این ایستگاه ذخیره شد.", "success");
+        await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
+      if (action === "request-inspection") {
+        if (!isContractorModule(moduleKey)) {
+          deps.showToast?.("ارسال برای بازرسی فقط در هاب پیمانکار قابل انجام است.", "warning");
+          return;
+        }
+        const stationId = Number(actionEl.getAttribute("data-pqc-station-id") || 0);
+        const currentPermit = Number(state.selectedPermitId || 0);
+        if (currentPermit <= 0 || stationId <= 0) {
+          deps.showToast?.("پرمیت یا ایستگاه مشخص نیست. صفحه را به‌روزرسانی کنید.", "warning");
+          return;
+        }
+        const stationCard = actionEl.closest<HTMLElement>(".permit-qc-station-card");
+        const missingDocs = Array.from(
+          stationCard?.querySelectorAll<HTMLElement>('[data-pqc-required-document-missing="1"]') || []
+        )
+          .map((item) => String(item.querySelector("strong")?.textContent || "").trim())
+          .filter(Boolean);
+        if (missingDocs.length) {
+          const preview = missingDocs.slice(0, 3).join("، ");
+          const suffix = missingDocs.length > 3 ? ` و ${missingDocs.length - 3} مورد دیگر` : "";
+          deps.showToast?.(`مدارک الزامی ایستگاه پیوست نشده است: ${preview}${suffix}`, "warning");
+          return;
+        }
+        const note = window.prompt("یادداشت ارسال برای بازرسی (اختیاری)", "") || "";
+        try {
+          await dataBridge.requestInspection(
+            currentPermit,
+            {
+              station_id: stationId,
+              note,
+            },
+            deps
+          );
+        } catch (error) {
+          deps.showToast?.(String((error as Error)?.message || "ارسال ایستگاه برای بازرسی ناموفق بود."), "error");
+          return;
+        }
+        deps.showToast?.("ایستگاه برای بررسی مشاور ارسال شد.", "success");
+        await loadList(moduleKey, deps);
+        await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
+      if (action === "sync-station-checks") {
+        const currentPermit = Number(state.selectedPermitId || 0);
+        if (currentPermit <= 0) {
+          deps.showToast?.("پرمیت فعال برای افزودن کنترل‌های جدید مشخص نیست. لطفاً پرمیت را دوباره باز کنید.", "warning");
+          return;
+        }
+        try {
+          const response = await dataBridge.syncStationChecks(currentPermit, moduleKey, deps);
+          const sync = asRecord(response.sync);
+          const addedCount = Number(sync.added_count || 0);
+          const lockedCount = Number(sync.locked_station_count || 0);
+          const lockedSuffix = lockedCount > 0 ? `؛ ${lockedCount} ایستگاه تاییدشده دست‌نخورده ماند` : "";
+          const updatedStations = asRows(sync.updated_stations);
+          const stationPreview = updatedStations
+            .slice(0, 5)
+            .map((item) => {
+              const name = String(item.station_label || item.station_id || "ایستگاه").trim();
+              const count = Number(item.added_count || 0);
+              return count > 1 ? `${name} (${count})` : name;
+            })
+            .filter(Boolean)
+            .join("، ");
+          const moreStations = updatedStations.length > 5 ? ` و ${updatedStations.length - 5} ایستگاه دیگر` : "";
+          const stationPart = stationPreview ? `ایستگاه‌های به‌روزشده: ${stationPreview}${moreStations}` : "ایستگاه‌های باز به‌روزرسانی شدند";
+          deps.showToast?.(
+            addedCount > 0
+              ? `${addedCount} آیتم کنترلی اضافه شد. ${stationPart}${lockedSuffix}.`
+              : `موردی برای به‌روزرسانی ایستگاه‌های باز نبود${lockedSuffix}.`,
+            addedCount > 0 ? "success" : "info"
+          );
+        } catch (error) {
+          deps.showToast?.(String((error as Error)?.message || "افزودن کنترل‌های جدید ناموفق بود."), "error");
+          return;
+        }
+        await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
+      if (action === "sync-station-documents") {
+        const currentPermit = Number(state.selectedPermitId || 0);
+        if (currentPermit <= 0) {
+          deps.showToast?.("پرمیت فعال برای همگام‌سازی مشخص نیست. لطفاً پرمیت را دوباره باز کنید.", "warning");
+          return;
+        }
+        try {
+          const response = await dataBridge.syncStationDocuments(currentPermit, moduleKey, deps);
+          const sync = asRecord(response.sync);
+          const addedCount = Number(sync.added_count || 0);
+          const lockedCount = Number(sync.locked_station_count || 0);
+          const lockedSuffix = lockedCount > 0 ? `؛ ${lockedCount} ایستگاه تاییدشده دست‌نخورده ماند` : "";
+          deps.showToast?.(
+            addedCount > 0
+              ? `${addedCount} مدرک QC به ایستگاه‌های باز اضافه شد${lockedSuffix}.`
+              : `مدرک QC جدیدی برای ایستگاه‌های باز پیدا نشد${lockedSuffix}.`,
+            addedCount > 0 ? "success" : "info"
+          );
+        } catch (error) {
+          deps.showToast?.(String((error as Error)?.message || "همگام‌سازی مدارک QC ناموفق بود."), "error");
+          return;
+        }
+        await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
+      if (action === "upload-station-document") {
+        if (!isContractorModule(moduleKey)) {
+          deps.showToast?.("پیوست مدارک QC ایستگاه از مسیر پیمانکار انجام می‌شود.", "warning");
+          return;
+        }
+        const currentPermit = Number(state.selectedPermitId || 0);
+        const stationId = Number(actionEl.getAttribute("data-pqc-station-id") || 0);
+        const stationDocumentId = Number(actionEl.getAttribute("data-pqc-station-document-id") || 0);
+        if (currentPermit <= 0 || stationId <= 0 || stationDocumentId <= 0) {
+          deps.showToast?.("پرمیت، ایستگاه یا مدرک QC مشخص نیست. صفحه را به‌روزرسانی کنید.", "warning");
+          return;
+        }
+        const row = actionEl.closest<HTMLElement>("[data-pqc-station-document-id]");
+        const input = row?.querySelector<HTMLInputElement>(`[data-pqc-station-document-file="${stationDocumentId}"]`);
+        const file = input?.files?.[0];
+        if (!file) {
+          deps.showToast?.("ابتدا فایل مدرک QC را انتخاب کنید.", "warning");
+          return;
+        }
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("file_kind", "qc_document");
+        formData.append("station_id", String(stationId));
+        formData.append("station_document_id", String(stationDocumentId));
+        await dataBridge.uploadAttachment(currentPermit, moduleKey, formData, deps);
+        deps.showToast?.("مدرک QC ایستگاه پیوست شد.", "success");
+        await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
       if (action === "review-station") {
         const stationId = Number(actionEl.getAttribute("data-pqc-station-id") || 0);
         const reviewAction = normalize(actionEl.getAttribute("data-pqc-review-action"));
         const currentPermit = Number(state.selectedPermitId || 0);
-        if (currentPermit <= 0 || stationId <= 0) return;
-        const note = window.prompt("ÛŒØ§Ø¯Ø¯Ø§Ø´Øª Ø¨Ø±Ø±Ø³ÛŒ", reviewAction === "approve" ? "" : "Ø§Ù„Ø²Ø§Ù…ÛŒ") || "";
+        if (currentPermit <= 0) {
+          deps.showToast?.("پرمیت فعال برای بررسی پیدا نشد. لطفاً پرمیت را دوباره باز کنید.", "error");
+          return;
+        }
+        if (stationId <= 0) {
+          deps.showToast?.("ایستگاه کنترل برای بررسی مشخص نیست. لطفاً پرمیت را دوباره باز کنید.", "error");
+          return;
+        }
+        if (!["approve", "return"].includes(reviewAction)) {
+          deps.showToast?.("عملیات بررسی پرمیت معتبر نیست.", "error");
+          return;
+        }
+        const stationCard = actionEl.closest<HTMLElement>(".permit-qc-station-card");
+        const noteEl = stationCard?.querySelector<HTMLTextAreaElement>("[data-pqc-review-note]");
+        const errorEl = stationCard?.querySelector<HTMLElement>("[data-pqc-review-error]");
+        const setReviewError = (message: string): void => {
+          if (errorEl) {
+            errorEl.textContent = message;
+            errorEl.hidden = !message;
+          }
+          if (message) noteEl?.focus();
+        };
+        setReviewError("");
+        if (reviewAction === "approve") {
+          const missingRequired = findMissingRequiredReviewChecks({ actionEl: actionEl as HTMLElement, upper });
+          if (missingRequired.length) {
+            const preview = missingRequired.slice(0, 3).join("، ");
+            const suffix = missingRequired.length > 3 ? ` و ${missingRequired.length - 3} مورد دیگر` : "";
+            const message = `قبل از تایید، مقدار آیتم‌های اجباری را تکمیل کنید: ${preview}${suffix}`;
+            setReviewError(message);
+            deps.showToast?.(message, "warning");
+            return;
+          }
+          const rejectedChecks = findRejectedBooleanReviewChecks({ actionEl: actionEl as HTMLElement, upper });
+          if (rejectedChecks.length) {
+            const preview = rejectedChecks.slice(0, 3).join("، ");
+            const suffix = rejectedChecks.length > 3 ? ` و ${rejectedChecks.length - 3} مورد دیگر` : "";
+            const message = `برای تایید ایستگاه، آیتم‌های مردود باید اصلاح شوند یا پرمیت عودت داده شود: ${preview}${suffix}`;
+            setReviewError(message);
+            deps.showToast?.(message, "warning");
+            return;
+          }
+        }
+        let note = String(noteEl?.value || "").trim();
+        if (reviewAction === "return" && !note) {
+          const message = `برای ${reviewActionLabel(reviewAction)} پرمیت، یادداشت بررسی الزامی است.`;
+          setReviewError(message);
+          deps.showToast?.(message, "warning");
+          return;
+        }
+        if (!note && reviewAction === "approve") {
+          note = "";
+        }
         const payload = formBridge.buildReviewPayload({
           station_id: stationId,
           action: reviewAction,
           note,
           checks: collectReviewChecks(actionEl as HTMLElement),
         });
-        await dataBridge.review(currentPermit, payload, deps);
+        try {
+          await dataBridge.review(currentPermit, payload, deps);
+        } catch (error) {
+          const message = reviewErrorMessage(error, reviewAction);
+          setReviewError(message);
+          deps.showToast?.(message, "error");
+          return;
+        }
+        deps.showToast?.(reviewSuccessMessage(reviewAction), "success");
         await loadList(moduleKey, deps);
         await openDetail(moduleKey, currentPermit, deps);
         return;

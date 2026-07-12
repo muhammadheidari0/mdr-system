@@ -18,6 +18,8 @@ export interface CorrespondenceListItem {
   issuing_name?: string | null;
   issuing_code?: string | null;
   category_name?: string | null;
+  category_name_e?: string | null;
+  category_name_p?: string | null;
   category_code?: string | null;
   department_name?: string | null;
   department_code?: string | null;
@@ -248,7 +250,10 @@ function fillSelect(
   const el = deps.getElementById(id);
   if (!(el instanceof HTMLSelectElement)) return false;
 
-  const previous = String(el.value || "");
+  const previousValues = el.multiple
+    ? Array.from(el.selectedOptions).map((option) => String(option.value || ""))
+    : [];
+  const previousValue = el.multiple ? "" : String(el.value || "");
   el.innerHTML = "";
 
   if (allowEmpty) {
@@ -268,7 +273,14 @@ function fillSelect(
     el.appendChild(option);
   });
 
-  if (previous) el.value = previous;
+  if (el.multiple) {
+    const selected = new Set(previousValues);
+    Array.from(el.options).forEach((option) => {
+      option.selected = selected.has(String(option.value || ""));
+    });
+  } else if (previousValue) {
+    el.value = previousValue;
+  }
   return true;
 }
 
@@ -323,12 +335,14 @@ function renderRows(state: CorrespondenceRowsState, deps: CorrespondenceStateDep
       const itemId = toNumber(item?.id, 0);
       const ref = esc(item?.reference_no || "-");
       const subject = esc(item?.subject || "-");
+      const sender = esc(item?.sender || "-");
+      const recipient = esc(item?.recipient || "-");
       const ccRecipients = compactCcRecipients(item?.cc_recipients);
       const ccHtml = ccRecipients
         ? `<div title="${esc(ccRecipients)}" style="font-size:0.78rem;color:#64748b;margin-top:4px;max-width:380px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">رونوشت: ${esc(ccRecipients)}</div>`
         : "";
       const issuing = esc(item?.issuing_name || item?.issuing_code || "-");
-      const category = esc(item?.category_name || item?.category_code || "-");
+      const category = esc(item?.category_name_p || item?.category_name || item?.category_code || "-");
       const department = esc(item?.department_name || item?.department_code || "-");
       const tags = Array.isArray(item?.tags) ? item.tags : [];
       const tagHtml = tags.length
@@ -348,7 +362,7 @@ function renderRows(state: CorrespondenceRowsState, deps: CorrespondenceStateDep
       return `
       <tr>
         <td>${offset + index + 1}</td><td style="font-family:monospace;">${ref}</td><td>${subject}${ccHtml}</td>
-        <td>${issuing}</td><td>${category}</td><td>${department}</td><td>${tagHtml}</td><td>${direction}</td>
+        <td>${sender}</td><td>${recipient}</td><td>${issuing}</td><td>${category}</td><td>${department}</td><td>${tagHtml}</td><td>${direction}</td>
         <td>${corrDate}</td><td><span class="corr-status-badge ${statusClass(item?.status)}">${status}</span></td><td>${openActions}</td><td>${attachments}</td>
         <td class="corr-row-actions-cell">
           <div class="archive-row-menu corr-row-menu" data-corr-row-menu>

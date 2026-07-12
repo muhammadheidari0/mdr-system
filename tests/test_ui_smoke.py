@@ -54,6 +54,36 @@ def test_site_log_consultant_verify_ux_contract() -> None:
     assert "آیا از تایید نهایی این گزارش کارگاهی مطمئن هستید؟" in ui_ts
 
 
+def test_site_log_activity_block_floor_contract() -> None:
+    base_dir = Path(__file__).resolve().parents[1]
+    sections_ts = (base_dir / "frontend" / "src" / "lib" / "site_logs_sections.ts").read_text(encoding="utf-8")
+    activity_section = sections_ts.split("activity: {", 1)[1].split("material:", 1)[0]
+    assert 'catalog: "activity_blocks"' in activity_section
+    assert 'catalog: "activity_floors"' in activity_section
+    assert 'activityCode: true' in activity_section
+    assert '{ key: "location"' in activity_section
+
+    validation_ts = (base_dir / "frontend" / "src" / "lib" / "site_logs_validation_helpers.ts").read_text(encoding="utf-8")
+    assert "row.location" in validation_ts
+    form_ts = (base_dir / "frontend" / "src" / "lib" / "site_logs_form.ts").read_text(encoding="utf-8")
+    assert "pms_mapping_id: toInt(row.pms_mapping_id)" in form_ts
+    assert "pms_step_code: upper(row.pms_step_code)" in form_ts
+    assert "pms_step_title: String(row.pms_step_title" in form_ts
+    assert "pms_step_weight_pct: toFloat(row.pms_step_weight_pct)" in form_ts
+
+    catalog_ts = (
+        base_dir / "frontend" / "src" / "legacy_runtime" / "settings_contractor_catalogs.ts"
+    ).read_text(encoding="utf-8")
+    assert 'data-activity-form-field="default_location"' not in catalog_ts
+    assert "data-default-location" not in catalog_ts
+    assert "محل پیش‌فرض" not in catalog_ts
+
+    project_control_service = (base_dir / "app" / "services" / "project_control_service.py").read_text(encoding="utf-8")
+    assert "SiteLogActivityRow.location" not in project_control_service
+    assert '("block", "Block")' in project_control_service
+    assert '("floor", "Floor")' in project_control_service
+
+
 def test_ui_smoke_whitelisted_partials_load() -> None:
     expected_markers = {
         "dashboard": 'id="view-dashboard"',
@@ -84,6 +114,10 @@ def test_ui_smoke_reports_rebranded_impact_labels() -> None:
     html = response.text
     assert "مرکز گزارش‌ها" in html
     assert "گزارش کارگاهی" in html
+    assert 'data-report-tab-target="payment-work"' in html
+    assert "گزارش کارکرد" in html
+    assert 'id="rpt-payment-table"' in html
+    assert 'data-report-action="payment-export-csv"' in html
     assert "data-report-section=\"manpower\"" in html
     assert "data-report-section=\"equipment\"" in html
     assert "data-report-section=\"material\"" in html
@@ -93,9 +127,66 @@ def test_ui_smoke_reports_rebranded_impact_labels() -> None:
     assert 'data-report-tab-target="powerbi"' not in html
     assert "Impact Signals" in html
     assert "آیتم‌های دارای اثر احتمالی" in html
+    assert 'id="rpt-payment-measurement-status"' in html
+    assert "وضعیت اندازه‌گیری" in html
     assert "گزارش مکاتبات" in html
     assert 'id="rpt-correspondence-table"' in html
     assert "Claim Candidates" not in html
+    assert "گزارش درخواست مصالح" in html
+    assert "برآورد تجمیعی مصالح" in html
+    assert "بالانس مصالح" in html
+    assert 'id="rpt-mr-organization"' in html
+    assert "همه سازمان‌ها" in html
+    assert 'data-report-mr-mode="estimate-summary"' in html
+    assert 'data-report-mr-mode="balance"' in html
+    assert "کل ردیف‌های آیتم" in html
+    assert "کد مصالح" in html
+    assert "رشته" in html
+    assert "گروه اصلی" in html
+    assert "مقدار درخواستی" in html
+    assert "بلوک مصرف" in html
+    assert "طبقه مصرف" in html
+    assert "مصالح / مقدار" not in html
+    base_dir = Path(__file__).resolve().parents[1]
+    material_report = (base_dir / "frontend" / "src" / "lib" / "reports_material_requests.ts").read_text(encoding="utf-8")
+    assert "/api/v1/material-requests/list-items" in material_report
+    assert "/api/v1/material-estimates/reports/summary" in material_report
+    assert "/api/v1/material-requests/reports/balance" in material_report
+    assert 'selectedValue("rpt-mr-organization")' in material_report
+    assert "organization_id" in material_report
+    assert "material_code" in material_report
+    assert "materialTitle" in material_report
+    assert "requested_quantity" in material_report
+    assert "row.category" in material_report
+    assert "row.main_group" in material_report
+    assert "row.usage_block" in material_report
+    assert "row.work_package" in material_report
+    assert "source_estimate_numbers" in material_report
+    assert "request_approved_quantity_total" in material_report
+    assert "request_id" in material_report
+    payment_report = (base_dir / "frontend" / "src" / "lib" / "reports_payment_work.ts").read_text(encoding="utf-8")
+    assert 'group_by: "boq_item"' in payment_report
+    assert 'selectedValue("rpt-payment-measurement-status")' in payment_report
+    assert "measurement_status" in payment_report
+    assert "remaining_quantity" in payment_report
+    assert "progress_pct" in payment_report
+    assert "activity_count" in payment_report
+
+
+def test_project_control_csv_buttons_are_authenticated_downloads_without_powerbi_copy() -> None:
+    base_dir = Path(__file__).resolve().parents[1]
+    project_control_ui = (base_dir / "frontend" / "src" / "lib" / "project_control_ui.ts").read_text(encoding="utf-8")
+    assert "لینک PowerBI" not in project_control_ui
+    assert 'data-pc-action="copy"' not in project_control_ui
+    assert "لینک فیلترشده برای PowerBI" not in project_control_ui
+    assert "async function downloadCsv" in project_control_ui
+    assert 'data-pc-action="csv-wide"' in project_control_ui
+    assert 'data-pc-action="csv-long"' in project_control_ui
+    assert 'data-pc-action="payment-csv"' in project_control_ui
+    assert "مصالح / بالانس" not in project_control_ui
+    assert "CSV مصالح" not in project_control_ui
+    assert "window.open(csvUrl" not in project_control_ui
+    assert "window.open(paymentWorkReportCsvUrl" not in project_control_ui
 
 
 def test_ui_smoke_module_internal_settings_shortcuts_present() -> None:
@@ -126,6 +217,13 @@ def test_ui_smoke_comm_items_feature_flag_template_switch() -> None:
         assert 'data-title="درخواست‌ها (RFI/NCR)"' in enabled.text
         assert "data-dual-flow-action" not in enabled.text
         assert "module-crud-root" not in enabled.text
+        base_dir = Path(__file__).resolve().parents[1]
+        comm_items_ui = (base_dir / "frontend" / "src" / "lib" / "comm_items_ui.ts").read_text(encoding="utf-8")
+        comm_items_state = (base_dir / "frontend" / "src" / "lib" / "comm_items_state.ts").read_text(encoding="utf-8")
+        assert "<th>سازمان</th><th>مخاطب</th>" in comm_items_ui
+        assert "row.sender_org_name" in comm_items_state
+        assert "row.audience_org_name" in comm_items_state
+        assert 'colspan="12"' in comm_items_state
 
         settings.FEATURE_COMM_ITEMS_V1 = False
         disabled = client.get("/ui/partial/contractor")
@@ -282,7 +380,10 @@ def test_ui_smoke_settings_integrations_tab_and_storage_split() -> None:
     assert 'id="powerBiTokenNameInput"' in html
     assert 'id="powerBiTokensBody"' in html
     assert 'id="powerBiQuerySectionSelect"' in html
-    assert 'value="manpower"' in html
+    assert 'value="site_manpower"' in html
+    assert 'value="material_requests"' in html
+    assert 'value="payment_work_report"' in html
+    assert 'value="comm_table"' in html
     assert 'data-powerbi-section-limit' in html
     assert 'id="powerBiTokenSectionsInput"' not in html
     assert 'id="powerBiQueryTemplate"' in html
@@ -297,6 +398,15 @@ def test_ui_smoke_settings_integrations_tab_and_storage_split() -> None:
     assert "storageLocalCacheEnabledInput" not in html
 
     base_dir = Path(__file__).resolve().parents[1]
+    settings_general_ts = (
+        base_dir / "frontend" / "src" / "legacy_runtime" / "settings_general.ts"
+    ).read_text(encoding="utf-8")
+    assert "payment_work_report" in settings_general_ts
+    assert "group_by: 'boq_item'" in settings_general_ts
+    assert "format: 'bi'" in settings_general_ts
+    assert "Table.TransformColumnTypes" in settings_general_ts
+    assert '"en-US"' in settings_general_ts
+
     general_partial = (
         base_dir / "templates" / "views" / "partials" / "settings_general_tab.html"
     ).read_text(encoding="utf-8")
@@ -394,10 +504,29 @@ def test_ui_smoke_contractor_module_settings_contains_report_catalog_shell() -> 
     ).read_text(encoding="utf-8")
     css = (base_dir / "static" / "css" / "views.css").read_text(encoding="utf-8")
     assert 'data-material-single-form' in runtime
+    assert 'title: "فهرست واحدها"' in runtime
+    assert "unitCatalogValues" in runtime
+    assert 'rowsFor("unit")' in runtime
+    assert "showSimpleAddButton = canUpdate && !isMaterialCatalog(spec.key)" in runtime
+    assert "renderMaterialCatalogFilters" in runtime
+    assert "data-material-catalog-filter" in runtime
+    assert "clear-material-filters" in runtime
+    assert "clear-catalog-search" in runtime
+    assert "contractor-catalog-search-control" in runtime
+    assert "contractor-material-table" in runtime
+    assert "duplicateMaterialForCode" in runtime
+    assert "validateMaterialCodeBeforeSave" in runtime
+    assert "کد مصالح الزامی است" not in runtime
+    assert "خالی بماند: کد خودکار" in runtime
     assert 'data-contractor-catalog-action="save-single-material"' in runtime
     assert 'data-contractor-catalog-action="save-single-material-next"' in runtime
     assert "contractorBulkMode" in runtime
     assert ".contractor-material-single-card" in css
+    assert ".contractor-material-filter-bar" in css
+    assert ".contractor-material-filter-grid" in css
+    assert ".contractor-catalog-search-control" in css
+    assert ".contractor-material-table th" in css
+    assert ".contractor-material-code-hint" in css
 
 
 def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
@@ -410,6 +539,10 @@ def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
     assert 'data-contractor-tab="material-requests"' in contractor_html
     assert 'id="contractor-panel-material-requests"' in contractor_html
     assert 'material-requests-root" data-module="contractor" data-tab="material-requests"' in contractor_html
+    assert "مدیریت مصالح" in contractor_html
+    assert 'data-contractor-tab="instructions"' in contractor_html
+    assert 'id="contractor-panel-instructions"' in contractor_html
+    assert 'work-instructions-root" data-module="contractor" data-tab="instructions"' in contractor_html
 
     consultant = client.get("/ui/partial/consultant")
     assert consultant.status_code == 200, consultant.text
@@ -420,6 +553,7 @@ def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
     assert 'data-consultant-tab="material-requests"' in consultant_html
     assert 'id="consultant-panel-material-requests"' in consultant_html
     assert 'material-requests-root" data-module="consultant" data-tab="material-requests"' in consultant_html
+    assert "مدیریت مصالح" in consultant_html
 
     base_dir = Path(__file__).resolve().parents[1]
     material_requests_ui = (
@@ -427,6 +561,9 @@ def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
     ).read_text(encoding="utf-8")
     settings_organizations_ui = (
         base_dir / "frontend" / "src" / "legacy_runtime" / "settings_organizations.ts"
+    ).read_text(encoding="utf-8")
+    settings_organizations_template = (
+        base_dir / "templates" / "views" / "partials" / "settings_organizations_tab.html"
     ).read_text(encoding="utf-8")
     views_css = (base_dir / "static" / "css" / "views.css").read_text(encoding="utf-8")
     assert "mr-drawer-panel" in material_requests_ui
@@ -439,16 +576,56 @@ def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
     assert "updateItemMainGroupOptions" in material_requests_ui
     assert "materialRowsForItem" in material_requests_ui
     assert "materialOptionValue" in material_requests_ui
+    assert "materialByCode" in material_requests_ui
+    assert "syncItemUnitFromCatalog" in material_requests_ui
+    assert 'data-mr-item-field="unit"' in material_requests_ui
+    assert "mr-unit-cell" in material_requests_ui
+    assert "mr-unit-input" in material_requests_ui
     assert "const values = [label, code]" not in material_requests_ui
     assert "validateMaterialSelections" in material_requests_ui
     assert "applyMaterialTypeaheadValue" in material_requests_ui
     assert "openPrintPreview" in material_requests_ui
+    assert "openEstimatePrintPreview" in material_requests_ui
+    assert "/api/v1/material-estimates/${id}/print-preview" in material_requests_ui
     assert "initShamsiDateInputs" in material_requests_ui
     assert "ensureDrawerShamsiInputs" in material_requests_ui
+    assert "renderReadonlyDetail" in material_requests_ui
+    assert "data-mr-readonly-detail" in material_requests_ui
+    assert "material-estimates" in material_requests_ui
+    assert "data-mr-main-tab=\"estimates\"" in material_requests_ui
+    assert "data-mr-main-tab=\"requests\"" in material_requests_ui
+    assert "data-me-action=\"new\"" in material_requests_ui
+    assert "data-me-action=\"print\"" in material_requests_ui
+    assert 'if (action === "print")' in material_requests_ui
+    assert "درخواست جدید مصالح" in material_requests_ui
+    assert "مدیریت مصالح" in material_requests_ui
+    hero_start = material_requests_ui.index("mr-hero-actions")
+    requests_panel_start = material_requests_ui.index('data-mr-main-panel="requests"')
+    request_new_start = material_requests_ui.index('data-mr-action="new"')
+    assert request_new_start > requests_panel_start
+    assert 'data-mr-action="new"' not in material_requests_ui[hero_start:requests_panel_start]
+    assert "renderEstimateDrawer" in material_requests_ui
+    assert "data-me-readonly-detail" in material_requests_ui
+    assert "approveEstimateCurrent" in material_requests_ui
+    assert "mr-estimate-warning" in material_requests_ui
+    assert 'data-mr-action="review"' in material_requests_ui
+    assert 'if (action === "review")' in material_requests_ui
+    assert 'data-mr-action="receipt"' in material_requests_ui
+    assert 'data-mr-action="receipt-review"' in material_requests_ui
+    assert 'if (action === "receipt")' in material_requests_ui
+    assert 'if (action === "receipt-review")' in material_requests_ui
+    assert "renderReceiptForm" in material_requests_ui
+    assert 'data-mr-receipt-field="received_quantity"' in material_requests_ui
+    assert "receipt-submit" in material_requests_ui
+    assert "receipt-confirm" in material_requests_ui
+    assert 'drawerMode === "detail" ? renderReadonlyDetail' in material_requests_ui
+    assert 'drawerMode === "review"' in material_requests_ui
+    assert 'mode === "detail" && isContractor' not in material_requests_ui
     assert "رشته" in material_requests_ui
     assert "رسته" not in material_requests_ui
     assert "شرح استاندارد" not in material_requests_ui
     assert "<strong>مسیر تایید</strong>" not in material_requests_ui
+    assert '<label class="mr-field">دیسپلین' not in material_requests_ui
     assert "مشاور تاییدکننده" in material_requests_ui
     assert 'data-mr-field="site_block"' not in material_requests_ui
     assert 'data-mr-field="warehouse_name"' not in material_requests_ui
@@ -458,19 +635,40 @@ def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
     assert "ورود متن آزاد هم مجاز است" not in material_requests_ui
     assert '<th>زیرگروه</th>' not in material_requests_ui
     assert 'data-mr-item-field="standard_description"' not in material_requests_ui
+    assert "projectLocationSelectHtml" in material_requests_ui
     assert "projectBlockSelectHtml" in material_requests_ui
     assert "projectFloorSelectHtml" in material_requests_ui
     assert "syncProjectScopedItemFields" in material_requests_ui
     assert "بلوک مصرف" in material_requests_ui
+    assert "محل مصرف" in material_requests_ui
     assert "طبقه مصرف" in material_requests_ui
     assert "mr-review-note-textarea" in material_requests_ui
     assert "mr-advanced-filters" in material_requests_ui
     assert ".material-requests-root .mr-drawer-panel" in views_css
+    assert ".material-requests-root .mr-tab-panel" in views_css
+    assert ".material-requests-root .mr-tab-panel.is-active" in views_css
+    assert ".material-requests-root .mr-main-tabs" in views_css
+    assert ".material-requests-root .mr-main-panel.is-active" in views_css
+    assert ".material-requests-root .mr-estimate-warning" in views_css
     assert ".material-requests-root .mr-advanced-filters" in views_css
     assert ".material-requests-root .mr-typeahead-control" in views_css
     assert ".material-requests-root .mr-spec-cell" in views_css
     assert ".material-requests-root .mr-review-note-cell" in views_css
+    assert ".material-requests-root .mr-detail-summary" in views_css
+    assert ".material-requests-root .mr-detail-grid" in views_css
+    assert ".material-requests-root .mr-detail-field" in views_css
+    assert ".material-requests-root .mr-detail-items" in views_css
+    assert ".material-requests-root .mr-detail-note" in views_css
+    assert ".material-requests-root .mr-receipt-table" in views_css
+    assert ".material-requests-root .mr-receipt-delta" in views_css
     assert "Permit / درخواست مصالح" in settings_organizations_ui
+    assert "data-org-project-picker" in settings_organizations_template
+    assert "organizationProjectChoices" in settings_organizations_template
+    assert "renderOrganizationProjectPicker" in settings_organizations_ui
+    assert "renderContractBlockPicker" in settings_organizations_ui
+    assert "data-contract-block-search" in settings_organizations_ui
+    assert ".org-picker-choice" in views_css
+    assert ".org-picker-native-select" in views_css
 
 def test_ui_smoke_workboard_crud_flow() -> None:
     headers = _admin_headers()

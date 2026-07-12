@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from tests.auth_helpers import get_auth_headers
+from tests.site_logs_helpers import create_scoped_user_and_login, ensure_org
 
 
 client = TestClient(app)
@@ -128,6 +129,70 @@ def test_work_instruction_catalog_create_update_transition_attachment_relation()
     relations = client.get(f"/api/v1/work-instructions/{instruction_id}/relations", headers=headers)
     assert relations.status_code == 200, relations.text
     assert relations.json().get("outgoing")
+
+
+def test_contractor_can_view_received_consultant_work_instruction_but_not_edit() -> None:
+    admin = _admin_headers()
+    project_code, discipline_code, _ = _ensure_context(admin)
+    contractor_org_id = ensure_org(client, admin, org_type="contractor", code_prefix="WI_CON")
+
+    consultant = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="consultant",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix=f"wi_consultant_{uuid4().hex[:6]}",
+        role="user",
+        organization_role="user",
+    )
+    contractor = create_scoped_user_and_login(
+        client,
+        admin,
+        org_type="contractor",
+        project_code=project_code,
+        discipline_code=discipline_code,
+        email_prefix=f"wi_contractor_{uuid4().hex[:6]}",
+        role="user",
+        organization_role="user",
+    )
+    assert int(contractor["organization_id"]) == contractor_org_id
+
+    payload = {
+        "project_code": project_code,
+        "discipline_code": discipline_code,
+        "recipient_org_id": contractor_org_id,
+        "contractor_org_id": contractor_org_id,
+        "title": f"Consultant instruction {uuid4().hex[:6]}",
+        "description": "Instruction issued by consultant for contractor execution visibility.",
+        "required_action": "Review the instruction and add response evidence if needed.",
+        "response_due_date": (datetime.utcnow() + timedelta(days=5)).strftime("%Y-%m-%dT00:00:00"),
+        "priority": "HIGH",
+    }
+    created = client.post("/api/v1/work-instructions/create", json=payload, headers=consultant["headers"])  # type: ignore[arg-type]
+    assert created.status_code == 200, created.text
+    instruction_id = int(created.json().get("data", {}).get("id") or 0)
+    assert instruction_id > 0
+    assert int(created.json().get("data", {}).get("organization_id") or 0) == int(consultant["organization_id"])
+
+    received = client.get(
+        "/api/v1/work-instructions/list?view_scope=received",
+        headers=contractor["headers"],  # type: ignore[arg-type]
+    )
+    assert received.status_code == 200, received.text
+    received_ids = {int(row.get("id") or 0) for row in received.json().get("data", [])}
+    assert instruction_id in received_ids
+
+    detail = client.get(f"/api/v1/work-instructions/{instruction_id}", headers=contractor["headers"])  # type: ignore[arg-type]
+    assert detail.status_code == 200, detail.text
+    assert int(detail.json().get("data", {}).get("recipient_org_id") or 0) == contractor_org_id
+
+    edit_attempt = client.put(
+        f"/api/v1/work-instructions/{instruction_id}",
+        json={"title": "contractor must not edit consultant instruction"},
+        headers=contractor["headers"],  # type: ignore[arg-type]
+    )
+    assert edit_attempt.status_code == 403, edit_attempt.text
 
 
 def test_comm_items_no_longer_accept_tech() -> None:

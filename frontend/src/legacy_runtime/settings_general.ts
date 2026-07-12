@@ -1,4 +1,20 @@
 ﻿// @ts-nocheck
+import {
+    clearOpenProjectToken as apiClearOpenProjectToken,
+    getSiteCacheProfiles as apiGetSiteCacheProfiles,
+    getSiteCacheTokens as apiGetSiteCacheTokens,
+    getStorageIntegrations as apiGetStorageIntegrations,
+    getStoragePaths as apiGetStoragePaths,
+    getStoragePolicy as apiGetStoragePolicy,
+    saveStorageIntegrations as apiSaveStorageIntegrations,
+    saveStoragePaths as apiSaveStoragePaths,
+    saveStoragePolicy as apiSaveStoragePolicy,
+} from "../lib/settings_storage_api";
+import {
+    createSettingsStorageRequestSequencer,
+    isSettingsStorageAbortError,
+} from "../lib/settings_storage_state";
+
 (() => {
     const API_BASE = '/api/v1/settings';
     const ENTITIES = ['projects', 'mdr', 'phases', 'disciplines', 'packages', 'blocks', 'levels', 'statuses', 'doc_tags', 'corr_issuing', 'corr_categories', 'corr_departments', 'corr_tags'];
@@ -72,6 +88,14 @@
         paging: {},
     };
 
+    const STORAGE_REQUESTS = {
+        paths: createSettingsStorageRequestSequencer(),
+        policy: createSettingsStorageRequestSequencer(),
+        integrations: createSettingsStorageRequestSequencer(),
+        siteCacheProfiles: createSettingsStorageRequestSequencer(),
+        siteCacheTokens: createSettingsStorageRequestSequencer(),
+    };
+
     ENTITIES.forEach((name) => {
         STORE.paging[name] = { search: '', page: 1, pageSize: 10 };
     });
@@ -87,7 +111,7 @@
         statuses: { url: '/statuses', tbodyId: 'settingsStatusesRows', pagerId: 'statusesPager', colspan: 5 },
         doc_tags: { url: '/document-tags', tbodyId: 'settingsDocTagsRows', pagerId: 'docTagsPager', colspan: 4 },
         corr_issuing: { url: '/correspondence-issuing', tbodyId: 'settingsCorrIssuingRows', pagerId: 'corrIssuingPager', colspan: 5 },
-        corr_categories: { url: '/correspondence-categories', tbodyId: 'settingsCorrCategoriesRows', pagerId: 'corrCategoriesPager', colspan: 5 },
+        corr_categories: { url: '/correspondence-categories', tbodyId: 'settingsCorrCategoriesRows', pagerId: 'corrCategoriesPager', colspan: 6 },
         corr_departments: { url: '/correspondence-departments', tbodyId: 'settingsCorrDepartmentsRows', pagerId: 'corrDepartmentsPager', colspan: 5 },
         corr_tags: { url: '/correspondence-tags', tbodyId: 'settingsCorrTagsRows', pagerId: 'corrTagsPager', colspan: 4 },
     };
@@ -149,9 +173,9 @@
     const SITE_CACHE_ALL_VALUE = '__ALL__';
     const SITE_CACHE_TOKEN_MULTI_IDS = ['siteCacheRuleProjectInput', 'siteCacheRuleDisciplineInput', 'siteCacheRulePackageInput'];
     const SITE_CACHE_TOKEN_MULTI_PLACEHOLDER = {
-        siteCacheRuleProjectInput: 'Ø§Ù†ØªØ®Ø§Ø¨ Ù¾Ø±ÙˆÚ˜Ù‡',
-        siteCacheRuleDisciplineInput: 'Ø§Ù†ØªØ®Ø§Ø¨ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†',
-        siteCacheRulePackageInput: 'Ø§Ù†ØªØ®Ø§Ø¨ Ù¾Ú©ÛŒØ¬',
+        siteCacheRuleProjectInput: 'انتخاب پروژه',
+        siteCacheRuleDisciplineInput: 'انتخاب دیسیپلین',
+        siteCacheRulePackageInput: 'انتخاب پکیج',
     };
 
     function tSuccess(msg) { if (window.UI?.success) window.UI.success(msg); else alert(msg); }
@@ -164,6 +188,49 @@
         tError(msg);
     }
     function norm(v) { return String(v ?? '').trim(); }
+    function normalizeTagColor(value, fallback = '#2563eb') {
+        const raw = norm(value).toLowerCase();
+        if (/^#[0-9a-f]{6}$/.test(raw)) return raw;
+        const withoutHash = raw.replace(/^#/, '');
+        if (/^[0-9a-f]{6}$/.test(withoutHash)) return `#${withoutHash}`;
+        return fallback;
+    }
+    function validTagColor(value) {
+        const raw = norm(value).toLowerCase();
+        if (/^#[0-9a-f]{6}$/.test(raw)) return raw;
+        const withoutHash = raw.replace(/^#/, '');
+        if (/^[0-9a-f]{6}$/.test(withoutHash)) return `#${withoutHash}`;
+        return '';
+    }
+    function setTagColorInputs(colorInputId, hexInputId, value) {
+        const color = normalizeTagColor(value);
+        const colorInput = document.getElementById(colorInputId);
+        const hexInput = document.getElementById(hexInputId);
+        if (colorInput) colorInput.value = color;
+        if (hexInput) hexInput.value = color;
+    }
+    function tagColorValue(colorInputId, hexInputId) {
+        const hexInput = document.getElementById(hexInputId);
+        const colorInput = document.getElementById(colorInputId);
+        return normalizeTagColor(hexInput?.value || colorInput?.value);
+    }
+    function syncTagColorControl(target, finalize = false) {
+        if (!(target instanceof HTMLInputElement)) return;
+        const hexInputId = target.dataset.hexInput || '';
+        const colorInputId = target.dataset.colorInput || '';
+        if (hexInputId) {
+            setTagColorInputs(target.id, hexInputId, target.value);
+            return;
+        }
+        if (colorInputId) {
+            const color = validTagColor(target.value);
+            if (color) {
+                setTagColorInputs(colorInputId, target.id, color);
+            } else if (finalize) {
+                setTagColorInputs(colorInputId, target.id, document.getElementById(colorInputId)?.value || '#2563eb');
+            }
+        }
+    }
     const SETTINGS_SECRET_MASK = '********';
     const SETTINGS_SECRET_INPUT_IDS = new Set([
         'storageNextcloudAppPasswordInput',
@@ -482,12 +549,13 @@
             html = info.rows.map((s) => `
                 <tr data-bulk-key="${esc(entityBulkKey('corr_categories', s))}">
                     <td>${esc(s.code)}</td>
-                    <td>${esc(s.name_e || s.name_p || '-')}</td>
+                    <td>${esc(s.name_e || '-')}</td>
+                    <td>${esc(s.name_p || '-')}</td>
                     <td>${boolBadge(Boolean(s.is_active))}</td>
                     <td>${esc(s.sort_order ?? 0)}</td>
                     <td>${rowActions(`
-                        <button class="btn-archive-icon" type="button" data-general-action="open-edit-corr-category" data-code="${esc(encoded(s.code))}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
-                        <button class="btn-archive-icon" type="button" data-general-action="delete-corr-category" data-code="${esc(encoded(s.code))}">ØºÛŒØ±ÙØ¹Ø§Ù„</button>
+                        <button class="btn-archive-icon" type="button" data-general-action="open-edit-corr-category" data-code="${esc(encoded(s.code))}">ویرایش</button>
+                        <button class="btn-archive-icon" type="button" data-general-action="delete-corr-category" data-code="${esc(encoded(s.code))}">غیرفعال</button>
                     `)}</td>
                 </tr>
             `).join('');
@@ -523,8 +591,8 @@
                     <td><span class="doc-tag-chip" style="--tag-color:${esc(s.color || '#2563eb')}"><span class="doc-tag-dot"></span><span>${esc(s.color || '#2563eb')}</span></span></td>
                     <td>${esc(s.created_at || '-')}</td>
                     <td>${rowActions(`
-                        <button class="btn-archive-icon" type="button" data-general-action="open-edit-corr-tag" data-tag-id="${Number(s.id || 0)}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
-                        <button class="btn-archive-icon" type="button" data-general-action="delete-corr-tag" data-tag-id="${Number(s.id || 0)}">Ø­Ø°Ù</button>
+                        <button class="btn-archive-icon" type="button" data-general-action="open-edit-corr-tag" data-tag-id="${Number(s.id || 0)}">ویرایش</button>
+                        <button class="btn-archive-icon" type="button" data-general-action="delete-corr-tag" data-tag-id="${Number(s.id || 0)}">حذف</button>
                     `)}</td>
                 </tr>
             `).join('');
@@ -1202,7 +1270,7 @@
             await window.saveStoragePolicySettings();
             return;
         }
-        tSuccess('ØªÙ†Ø¸ÛŒÙ…Ø§Øª Site Cache Ø¨Ø§ Ø§Ú©Ø´Ù†â€ŒÙ‡Ø§ÛŒ Ø¯Ø§Ø®Ù„ÛŒ Ù‡Ù…ÛŒÙ† ØµÙØ­Ù‡ Ø°Ø®ÛŒØ±Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.');
+        tSuccess('تنظیمات Site Cache با اکشن‌های داخلی همین صفحه ذخیره می‌شود.');
     }
 
     function stopOpenProjectImportPolling() {
@@ -2031,7 +2099,15 @@
         bindStoragePathValidation();
         if (STORE.storagePathsLoaded && !force) return;
 
-        const payload = await request(`${API_BASE}/storage-paths`);
+        const ticket = STORAGE_REQUESTS.paths.next();
+        let payload;
+        try {
+            payload = await apiGetStoragePaths(ticket.signal);
+        } catch (err) {
+            if (isSettingsStorageAbortError(err)) return;
+            throw err;
+        }
+        if (!ticket.isCurrent()) return;
         const mdrLocked = mdrInput.dataset.storagePathDirty === '1' || document.activeElement === mdrInput;
         const corrLocked = corrInput.dataset.storagePathDirty === '1' || document.activeElement === corrInput;
         const siteLogLocked = siteLogInput && (siteLogInput.dataset.storagePathDirty === '1' || document.activeElement === siteLogInput);
@@ -2065,7 +2141,7 @@
         if (!raw) return fallback;
         const n = Number(raw);
         if (!Number.isFinite(n) || n <= 0) {
-            throw new Error(`${label} Ø¨Ø§ÛŒØ¯ Ø¹Ø¯Ø¯ Ù…Ø«Ø¨Øª Ø¨Ø§Ø´Ø¯.`);
+            throw new Error(`${label} باید عدد مثبت باشد.`);
         }
         return Math.round(n);
     }
@@ -2119,7 +2195,15 @@
         const modeInput = document.getElementById('storagePolicyModeInput');
         if (!modeInput) return;
         if (STORE.storagePolicyLoaded && !force) return;
-        const payload = await request(`${API_BASE}/storage-policy`);
+        const ticket = STORAGE_REQUESTS.policy.next();
+        let payload;
+        try {
+            payload = await apiGetStoragePolicy(ticket.signal);
+        } catch (err) {
+            if (isSettingsStorageAbortError(err)) return;
+            throw err;
+        }
+        if (!ticket.isCurrent()) return;
         applyStoragePolicyToForm(payload?.policy || {});
         setStoragePolicyPresetActive('');
         clearStorageStepDirty('policy');
@@ -2139,25 +2223,22 @@
         const blocked_extensions = parseCommaSeparatedList(blockedInput.value);
         const allowed_mimes = parseCommaSeparatedList(allowedInput.value).map((v) => v.toLowerCase());
         const max_size_mb = {
-            pdf: parsePositiveNumber(pdfInput.value, 'Ø­Ø¯Ø§Ú©Ø«Ø± Ø­Ø¬Ù… PDF', 100),
-            native: parsePositiveNumber(nativeInput.value, 'Ø­Ø¯Ø§Ú©Ø«Ø± Ø­Ø¬Ù… Native', 250),
-            attachment: parsePositiveNumber(attachmentInput.value, 'Ø­Ø¯Ø§Ú©Ø«Ø± Ø­Ø¬Ù… Attachment', 100),
+            pdf: parsePositiveNumber(pdfInput.value, 'حداکثر حجم PDF', 100),
+            native: parsePositiveNumber(nativeInput.value, 'حداکثر حجم Native', 250),
+            attachment: parsePositiveNumber(attachmentInput.value, 'حداکثر حجم Attachment', 100),
         };
 
-        const payload = await request(`${API_BASE}/storage-policy`, {
-            method: 'POST',
-            body: JSON.stringify({
-                enforcement_mode,
-                blocked_extensions,
-                allowed_mimes,
-                max_size_mb,
-            }),
+        const payload = await apiSaveStoragePolicy({
+            enforcement_mode,
+            blocked_extensions,
+            allowed_mimes,
+            max_size_mb,
         });
         applyStoragePolicyToForm(payload?.policy || {});
         STORE.storagePolicyLoaded = true;
         clearStorageStepDirty('policy');
         setStorageSyncResult('');
-        tSuccess('Ø³ÛŒØ§Ø³Øª Ø§Ø¹ØªØ¨Ø§Ø±Ø³Ù†Ø¬ÛŒ ÙØ§ÛŒÙ„ Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯.');
+        tSuccess('سیاست اعتبارسنجی فایل ذخیره شد.');
     }
 
     function applyStorageIntegrationsToForm(integrations = {}) {
@@ -2453,32 +2534,221 @@
         }
     }
 
-    const POWER_BI_REPORT_SECTIONS = new Set(['general', 'manpower', 'equipment', 'material', 'activity']);
+    const POWER_BI_LEGACY_REPORT_SECTIONS = {
+        general: 'site_general',
+        manpower: 'site_manpower',
+        equipment: 'site_equipment',
+        material: 'site_material',
+        activity: 'site_activity',
+        issue: 'site_issue',
+        payment: 'payment_work_report',
+        payment_work: 'payment_work_report',
+        work_report: 'payment_work_report',
+    };
+    const POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES = {
+        log_date: 'date',
+    };
+    const POWER_BI_SITE_LOG_COLUMN_TYPES = {
+        general: {
+            ...POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES,
+            claimed_manpower_count: 'number',
+            verified_manpower_count: 'number',
+            manpower_count_delta: 'number',
+            claimed_manpower_hours: 'number',
+            verified_manpower_hours: 'number',
+            manpower_hours_delta: 'number',
+            claimed_equipment_count: 'number',
+            verified_equipment_count: 'number',
+            equipment_count_delta: 'number',
+            claimed_equipment_hours: 'number',
+            verified_equipment_hours: 'number',
+            equipment_hours_delta: 'number',
+            activity_count: 'number',
+            claimed_avg_progress_pct: 'number',
+            verified_avg_progress_pct: 'number',
+            progress_delta_pct: 'number',
+            qc_test_count: 'number',
+            qc_inspection_count: 'number',
+            qc_open_ncr_count: 'number',
+            qc_open_punch_count: 'number',
+            issue_count: 'number',
+            attachment_count: 'number',
+            log_id: 'number',
+        },
+        manpower: {
+            ...POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES,
+            claimed_count: 'number',
+            verified_count: 'number',
+            count_delta: 'number',
+            claimed_hours: 'number',
+            verified_hours: 'number',
+            hours_delta: 'number',
+            row_attachment_count: 'number',
+            log_id: 'number',
+            row_id: 'number',
+        },
+        equipment: {
+            ...POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES,
+            claimed_count: 'number',
+            verified_count: 'number',
+            count_delta: 'number',
+            claimed_hours: 'number',
+            verified_hours: 'number',
+            hours_delta: 'number',
+            row_attachment_count: 'number',
+            log_id: 'number',
+            row_id: 'number',
+        },
+        material: {
+            ...POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES,
+            consumed_quantity: 'number',
+            cumulative_quantity: 'number',
+            row_attachment_count: 'number',
+            log_id: 'number',
+            row_id: 'number',
+        },
+        activity: {
+            ...POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES,
+            today_quantity: 'number',
+            cumulative_quantity: 'number',
+            personnel_count: 'number',
+            claimed_progress_pct: 'number',
+            verified_progress_pct: 'number',
+            progress_delta_pct: 'number',
+            row_attachment_count: 'number',
+            log_id: 'number',
+            row_id: 'number',
+        },
+        issue: {
+            ...POWER_BI_SITE_LOG_COMMON_COLUMN_TYPES,
+            due_date: 'date',
+            reviewed_at: 'date',
+            row_attachment_count: 'number',
+            log_id: 'number',
+            row_id: 'number',
+        },
+    };
+    const POWER_BI_REPORT_TABLES = {
+        site_general: {
+            label: 'Site logs - summary',
+            relativePath: 'api/v1/site-logs/reports/table.csv',
+            query: { report_section: 'general', sort_by: 'log_date', sort_dir: 'desc', format: 'bi' },
+            columnTypes: POWER_BI_SITE_LOG_COLUMN_TYPES.general,
+        },
+        site_manpower: {
+            label: 'Site logs - manpower',
+            relativePath: 'api/v1/site-logs/reports/table.csv',
+            query: { report_section: 'manpower', sort_by: 'log_date', sort_dir: 'desc', format: 'bi' },
+            columnTypes: POWER_BI_SITE_LOG_COLUMN_TYPES.manpower,
+        },
+        site_equipment: {
+            label: 'Site logs - equipment',
+            relativePath: 'api/v1/site-logs/reports/table.csv',
+            query: { report_section: 'equipment', sort_by: 'log_date', sort_dir: 'desc', format: 'bi' },
+            columnTypes: POWER_BI_SITE_LOG_COLUMN_TYPES.equipment,
+        },
+        site_material: {
+            label: 'Site logs - materials',
+            relativePath: 'api/v1/site-logs/reports/table.csv',
+            query: { report_section: 'material', sort_by: 'log_date', sort_dir: 'desc', format: 'bi' },
+            columnTypes: POWER_BI_SITE_LOG_COLUMN_TYPES.material,
+        },
+        site_activity: {
+            label: 'Site logs - activities',
+            relativePath: 'api/v1/site-logs/reports/table.csv',
+            query: { report_section: 'activity', sort_by: 'log_date', sort_dir: 'desc', format: 'bi' },
+            columnTypes: POWER_BI_SITE_LOG_COLUMN_TYPES.activity,
+        },
+        site_issue: {
+            label: 'Site logs - issues',
+            relativePath: 'api/v1/site-logs/reports/table.csv',
+            query: { report_section: 'issue', sort_by: 'log_date', sort_dir: 'desc', format: 'bi' },
+            columnTypes: POWER_BI_SITE_LOG_COLUMN_TYPES.issue,
+        },
+        material_requests: {
+            label: 'Material requests report',
+            relativePath: 'api/v1/material-requests/reports/items.csv',
+            query: { limit: '5000' },
+        },
+        material_estimates_summary: {
+            label: 'Material estimates summary',
+            relativePath: 'api/v1/material-estimates/reports/summary.csv',
+            query: { status_code: 'APPROVED', limit: '5000' },
+        },
+        payment_work_report: {
+            label: 'Payment work / BOQ report',
+            relativePath: 'api/v1/project-control/payment-work-report.csv',
+            query: { group_by: 'boq_item' },
+        },
+        comm_table: {
+            label: 'Correspondence report',
+            relativePath: 'api/v1/correspondence/reports/table.csv',
+            query: { limit: '5000' },
+        },
+    };
+    const POWER_BI_REPORT_SECTIONS = new Set(Object.keys(POWER_BI_REPORT_TABLES));
+
+    function normalizePowerBiReportSection(value) {
+        const key = norm(value).toLowerCase();
+        const mapped = POWER_BI_LEGACY_REPORT_SECTIONS[key] || key;
+        return POWER_BI_REPORT_SECTIONS.has(mapped) ? mapped : 'site_general';
+    }
 
     function selectedPowerBiReportSection() {
-        const value = norm(document.getElementById('powerBiQuerySectionSelect')?.value).toLowerCase();
-        return POWER_BI_REPORT_SECTIONS.has(value) ? value : 'general';
+        return normalizePowerBiReportSection(document.getElementById('powerBiQuerySectionSelect')?.value);
+    }
+
+    function powerBiMString(value) {
+        return String(value ?? '').replace(/"/g, '""');
+    }
+
+    function powerBiMQueryRecord(query) {
+        const entries = Object.entries(query || {});
+        if (!entries.length) return '[]';
+        return `[
+${entries.map(([key, value]) => `                    #"${powerBiMString(key)}" = "${powerBiMString(value)}"`).join(',\n')}
+                ]`;
+    }
+
+    function powerBiMType(value) {
+        const type = norm(value).toLowerCase();
+        if (type === 'date') return 'type date';
+        if (type === 'number' || type === 'percent') return 'type number';
+        return 'type text';
+    }
+
+    function powerBiMTypeTransformations(columnTypes) {
+        const entries = Object.entries(columnTypes || {});
+        if (!entries.length) return '';
+        return `{
+${entries.map(([key, value]) => `            {"${powerBiMString(key)}", ${powerBiMType(value)}}`).join(',\n')}
+        }`;
     }
 
     function powerBiQueryText(tokenValue = 'PASTE_BI_API_KEY_HERE', reportSection = selectedPowerBiReportSection()) {
         const baseUrl = window.location?.origin || 'http://192.168.20.50';
-        const section = POWER_BI_REPORT_SECTIONS.has(norm(reportSection).toLowerCase())
-            ? norm(reportSection).toLowerCase()
-            : 'general';
+        const section = normalizePowerBiReportSection(reportSection);
+        const table = POWER_BI_REPORT_TABLES[section] || POWER_BI_REPORT_TABLES.site_general;
+        const typeTransformations = powerBiMTypeTransformations(table.columnTypes);
+        const changedTypesStep = typeTransformations
+            ? `,
+    ChangedTypes = Table.TransformColumnTypes(
+        PromotedHeaders,
+        ${typeTransformations},
+        "en-US"
+    )`
+            : '';
+        const outputStep = typeTransformations ? 'ChangedTypes' : 'PromotedHeaders';
         return `let
-    BaseUrl = "${baseUrl}",
-    PowerBIKey = "${tokenValue || 'PASTE_BI_API_KEY_HERE'}",
+    BaseUrl = "${powerBiMString(baseUrl)}",
+    PowerBIKey = "${powerBiMString(tokenValue || 'PASTE_BI_API_KEY_HERE')}",
 
     Source = Csv.Document(
         Web.Contents(
             BaseUrl,
             [
-                RelativePath = "api/v1/site-logs/reports/table.csv",
-                Query = [
-                    report_section = "${section}",
-                    sort_by = "log_date",
-                    sort_dir = "desc"
-                ],
+                RelativePath = "${powerBiMString(table.relativePath)}",
+                Query = ${powerBiMQueryRecord(table.query)},
                 Headers = [
                     Authorization = "Bearer " & PowerBIKey,
                     Accept = "text/csv"
@@ -2488,9 +2758,9 @@
         [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]
     ),
 
-    PromotedHeaders = Table.PromoteHeaders(Source, [PromoteAllScalars = true])
+    PromotedHeaders = Table.PromoteHeaders(Source, [PromoteAllScalars = true])${changedTypesStep}
 in
-    PromotedHeaders`;
+    ${outputStep}`;
     }
 
     function updatePowerBiQueryTemplate(tokenValue = 'PASTE_BI_API_KEY_HERE') {
@@ -2507,9 +2777,12 @@ in
     }
 
     function selectedPowerBiAllowedSections() {
-        return Array.from(document.querySelectorAll('[data-powerbi-section-limit]:checked'))
-            .map((input) => norm(input?.value).toLowerCase())
-            .filter((value) => POWER_BI_REPORT_SECTIONS.has(value));
+        const selected = [];
+        Array.from(document.querySelectorAll('[data-powerbi-section-limit]:checked')).forEach((input) => {
+            const value = normalizePowerBiReportSection(input?.value);
+            if (POWER_BI_REPORT_SECTIONS.has(value) && !selected.includes(value)) selected.push(value);
+        });
+        return selected;
     }
 
     function powerBiAccessLimitHtml(item) {
@@ -2518,9 +2791,9 @@ in
         const ips = Array.isArray(item?.allowed_ip_ranges) ? item.allowed_ip_ranges : [];
         const chips = [];
         if (projects.length) chips.push(`Projects: ${projects.join(', ')}`);
-        if (sections.length) chips.push(`Tables: ${sections.join(', ')}`);
+        if (sections.length) chips.push(`Tables: ${sections.map((section) => POWER_BI_REPORT_TABLES[normalizePowerBiReportSection(section)]?.label || section).join(', ')}`);
         if (ips.length) chips.push(`IPs: ${ips.join(', ')}`);
-        if (!chips.length) return '<span class="muted">All site-log CSV tables</span>';
+        if (!chips.length) return '<span class="muted">All Power Query tables</span>';
         return `<div class="powerbi-limit-chips">${chips.map((chip) => `<span>${esc(chip)}</span>`).join('')}</div>`;
     }
 
@@ -2655,7 +2928,15 @@ in
             await loadPowerBiTokens(false);
             return;
         }
-        const payload = await request(`${API_BASE}/storage-integrations`);
+        const ticket = STORAGE_REQUESTS.integrations.next();
+        let payload;
+        try {
+            payload = await apiGetStorageIntegrations(ticket.signal);
+        } catch (err) {
+            if (isSettingsStorageAbortError(err)) return;
+            throw err;
+        }
+        if (!ticket.isCurrent()) return;
         applyStorageIntegrationsToForm(payload?.integrations || {});
         STORE.storageIntegrationsLoaded = true;
         await loadBimRevitSettings(force);
@@ -2748,31 +3029,28 @@ in
             ? norm(primaryProvider.value).toLowerCase()
             : 'local';
 
-        const payload = await request(`${API_BASE}/storage-integrations`, {
-            method: 'POST',
-            body: JSON.stringify({
-                primary: {
-                    provider: selectedPrimaryProvider,
-                },
-                mirror: {
-                    provider: selectedMirrorProvider,
-                },
-                google_drive: {
-                    enabled: Boolean(gdriveEnabled.checked),
-                    shared_drive_id: norm(gdriveDriveId.value),
-                    root_folder_id: norm(gdriveRootFolder?.value),
-                    oauth_client_id: norm(gdriveOauthClientId?.value),
-                    oauth_client_secret: norm(gdriveOauthClientSecret?.value),
-                    oauth_refresh_token: norm(gdriveOauthRefreshToken?.value),
-                    drive_enabled: Boolean(gdriveDriveEnabled?.checked),
-                    gmail_enabled: Boolean(gdriveGmailEnabled?.checked),
-                    calendar_enabled: Boolean(gdriveCalendarEnabled?.checked),
-                    sender_email: norm(gdriveSenderEmail?.value),
-                    calendar_id: norm(gdriveCalendarId?.value),
-                },
-                openproject: openprojectPayload,
-                nextcloud: nextcloudPayload,
-            }),
+        const payload = await apiSaveStorageIntegrations({
+            primary: {
+                provider: selectedPrimaryProvider,
+            },
+            mirror: {
+                provider: selectedMirrorProvider,
+            },
+            google_drive: {
+                enabled: Boolean(gdriveEnabled.checked),
+                shared_drive_id: norm(gdriveDriveId.value),
+                root_folder_id: norm(gdriveRootFolder?.value),
+                oauth_client_id: norm(gdriveOauthClientId?.value),
+                oauth_client_secret: norm(gdriveOauthClientSecret?.value),
+                oauth_refresh_token: norm(gdriveOauthRefreshToken?.value),
+                drive_enabled: Boolean(gdriveDriveEnabled?.checked),
+                gmail_enabled: Boolean(gdriveGmailEnabled?.checked),
+                calendar_enabled: Boolean(gdriveCalendarEnabled?.checked),
+                sender_email: norm(gdriveSenderEmail?.value),
+                calendar_id: norm(gdriveCalendarId?.value),
+            },
+            openproject: openprojectPayload,
+            nextcloud: nextcloudPayload,
         });
         applyStorageIntegrationsToForm(payload?.integrations || {});
         const activeProviderTab = norm(STORE.integrationsProviderTab || '').toLowerCase();
@@ -3161,9 +3439,7 @@ in
     }
 
     async function clearOpenProjectStoredToken() {
-        const payload = await request(`${API_BASE}/storage-integrations/openproject/clear-token`, {
-            method: 'POST',
-        });
+        const payload = await apiClearOpenProjectToken();
         applyStorageIntegrationsToForm(payload?.integrations || {});
         setStorageSyncResult('توکن ذخیره‌شده OpenProject پاک شد.', 'success');
     }
@@ -3304,16 +3580,16 @@ in
                 ? '/api/v1/storage/sync/nextcloud/run'
                 : '/api/v1/storage/sync/google-drive/run';
         const title = kind === 'openproject' ? 'OpenProject' : (kind === 'nextcloud' ? 'Nextcloud' : 'Google Drive');
-        setStorageSyncResult(`Ø¯Ø± Ø­Ø§Ù„ Ø§Ø¬Ø±Ø§ÛŒ Sync ${title} ...`, 'info');
+        setStorageSyncResult(`در حال اجرای Sync ${title} ...`, 'info');
         const payload = await request(endpoint, { method: 'POST' });
         const processed = Number(payload?.processed || 0);
         const succeeded = Number(payload?.success || payload?.succeeded || 0);
         const failed = Number(payload?.failed || 0);
         const dead = Number(payload?.dead || 0);
-        const summary = `Ù†ØªÛŒØ¬Ù‡ Sync ${title}: Ù¾Ø±Ø¯Ø§Ø²Ø´=${processed}ØŒ Ù…ÙˆÙÙ‚=${succeeded}ØŒ Ø®Ø·Ø§=${failed}ØŒ ØµÙâ€ŒÙ…Ø¹ÛŒÙˆØ¨=${dead}`;
+        const summary = `نتیجه Sync ${title}: پردازش=${processed}، موفق=${succeeded}، خطا=${failed}، صف معیوب=${dead}`;
         setStorageSyncResult(summary, failed > 0 || dead > 0 ? 'error' : 'success');
         if (failed > 0 || dead > 0) {
-            tError(`${summary}. Ø¬Ø²Ø¦ÛŒØ§Øª Ø¯Ø± Ù¾Ù†Ù„ Ù†ØªÛŒØ¬Ù‡ Ù†Ù…Ø§ÛŒØ´ Ø¯Ø§Ø¯Ù‡ Ø´Ø¯.`);
+            tError(`${summary}. جزئیات در پنل نتیجه نمایش داده شد.`);
             return;
         }
         tSuccess(summary);
@@ -3528,16 +3804,16 @@ in
     function getActiveSiteCacheProfileId() {
         const selected = Number(document.getElementById('siteCacheProfileSelect')?.value || STORE.siteCache.activeProfileId || 0);
         if (!selected) {
-            throw new Error('Ø§Ø¨ØªØ¯Ø§ ÛŒÚ© Ù¾Ø±ÙˆÙØ§ÛŒÙ„ Ø³Ø§ÛŒØª Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯.');
+            throw new Error('ابتدا یک پروفایل سایت انتخاب کنید.');
         }
         return selected;
     }
 
     function normalizeSiteCacheProfileCode(value) {
         const code = norm(value).toUpperCase();
-        requireVal(code, 'Ú©Ø¯ Ø³Ø§ÛŒØª');
+        requireVal(code, 'کد سایت');
         if (!SITE_CACHE_CODE_RE.test(code)) {
-            throw new Error('Ú©Ø¯ Ø³Ø§ÛŒØª ÙÙ‚Ø· Ù…ÛŒâ€ŒØªÙˆØ§Ù†Ø¯ Ø´Ø§Ù…Ù„ Ø­Ø±ÙˆÙ Ø§Ù†Ú¯Ù„ÛŒØ³ÛŒØŒ Ø¹Ø¯Ø¯ØŒ `_` Ùˆ `-` Ø¨Ø§Ø´Ø¯ (Ø­Ø¯Ø§Ù‚Ù„ Û² Ú©Ø§Ø±Ø§Ú©ØªØ±).');
+            throw new Error('کد سایت فقط می‌تواند شامل حروف انگلیسی، عدد، `_` و `-` باشد (حداقل ۲ کاراکتر).');
         }
         return code;
     }
@@ -3546,10 +3822,10 @@ in
         const code = norm(value).toUpperCase();
         if (!code) return null;
         if (code.length > maxLength) {
-            throw new Error(`${label} Ù†Ø¨Ø§ÛŒØ¯ Ø¨ÛŒØ´ØªØ± Ø§Ø² ${maxLength} Ú©Ø§Ø±Ø§Ú©ØªØ± Ø¨Ø§Ø´Ø¯.`);
+            throw new Error(`${label} نباید بیشتر از ${maxLength} کاراکتر باشد.`);
         }
         if (!regex.test(code)) {
-            throw new Error(`${label} ÙÙ‚Ø· Ù…ÛŒâ€ŒØªÙˆØ§Ù†Ø¯ Ø´Ø§Ù…Ù„ Ø­Ø±ÙˆÙ Ø§Ù†Ú¯Ù„ÛŒØ³ÛŒØŒ Ø¹Ø¯Ø¯ØŒ '_' Ùˆ '-' Ø¨Ø§Ø´Ø¯.`);
+            throw new Error(`${label} فقط می‌تواند شامل حروف انگلیسی، عدد، '_' و '-' باشد.`);
         }
         return code;
     }
@@ -3558,7 +3834,7 @@ in
         const path = norm(value);
         if (!path) return null;
         if (path.length > 1024) {
-            throw new Error('Ù…Ø³ÛŒØ± Ø±ÛŒØ´Ù‡ Ù…Ø­Ù„ÛŒ Ù†Ø¨Ø§ÛŒØ¯ Ø¨ÛŒØ´ØªØ± Ø§Ø² Û±Û°Û²Û´ Ú©Ø§Ø±Ø§Ú©ØªØ± Ø¨Ø§Ø´Ø¯.');
+            throw new Error('مسیر ریشه محلی نباید بیشتر از ۱۰۲۴ کاراکتر باشد.');
         }
         return path;
     }
@@ -3566,16 +3842,16 @@ in
     function normalizeSiteCacheFallbackMode(value) {
         const mode = norm(value).toLowerCase() || 'local_first';
         if (!['local_first', 'hq_first'].includes(mode)) {
-            throw new Error('Ø­Ø§Ù„Øª fallback Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+            throw new Error('حالت fallback معتبر نیست.');
         }
         return mode;
     }
 
     function normalizeSiteCacheRuleName(value) {
         const name = norm(value);
-        requireVal(name, 'Ù†Ø§Ù… Ù‚Ø§Ù†ÙˆÙ†');
+        requireVal(name, 'نام قانون');
         if (name.length > 255) {
-            throw new Error('Ù†Ø§Ù… Ù‚Ø§Ù†ÙˆÙ† Ù†Ø¨Ø§ÛŒØ¯ Ø¨ÛŒØ´ØªØ± Ø§Ø² Û²ÛµÛµ Ú©Ø§Ø±Ø§Ú©ØªØ± Ø¨Ø§Ø´Ø¯.');
+            throw new Error('نام قانون نباید بیشتر از ۲۵۵ کاراکتر باشد.');
         }
         return name;
     }
@@ -3587,7 +3863,7 @@ in
             const code = norm(raw).toUpperCase();
             if (!code) continue;
             if (!SITE_CACHE_STATUS_CODE_RE.test(code)) {
-                throw new Error(`Ú©Ø¯ ÙˆØ¶Ø¹ÛŒØª Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª: ${code}`);
+                throw new Error(`کد وضعیت نامعتبر است: ${code}`);
             }
             if (!dedup.includes(code)) dedup.push(code);
         }
@@ -3599,7 +3875,7 @@ in
         if (!raw) return 100;
         const n = Number(raw);
         if (!Number.isInteger(n) || n < 0 || n > 10000) {
-            throw new Error('Ø§ÙˆÙ„ÙˆÛŒØª Ø¨Ø§ÛŒØ¯ ÛŒÚ© Ø¹Ø¯Ø¯ ØµØ­ÛŒØ­ Ø¨ÛŒÙ† Û° ØªØ§ Û±Û°Û°Û°Û° Ø¨Ø§Ø´Ø¯.');
+            throw new Error('اولویت باید یک عدد صحیح بین ۰ تا ۱۰۰۰۰ باشد.');
         }
         return n;
     }
@@ -3636,22 +3912,22 @@ in
         requireVal(raw, 'CIDR');
         const slash = raw.indexOf('/');
         if (slash <= 0 || slash === raw.length - 1) {
-            throw new Error('CIDR Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª. Ù†Ù…ÙˆÙ†Ù‡ ØµØ­ÛŒØ­: 10.88.0.0/16');
+            throw new Error('CIDR نامعتبر است. نمونه صحیح: 10.88.0.0/16');
         }
         const ip = raw.slice(0, slash).trim();
         const prefixRaw = raw.slice(slash + 1).trim();
         if (!/^\d{1,3}$/.test(prefixRaw)) {
-            throw new Error('Ø¨Ø®Ø´ Prefix Ø¯Ø± CIDR Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+            throw new Error('بخش Prefix در CIDR معتبر نیست.');
         }
         const prefix = Number(prefixRaw);
         if (ip.includes(':')) {
             if (!validateIPv6Address(ip) || prefix < 0 || prefix > 128) {
-                throw new Error('CIDR IPv6 Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+                throw new Error('CIDR IPv6 معتبر نیست.');
             }
             return `${ip}/${prefix}`;
         }
         if (!validateIPv4Address(ip) || prefix < 0 || prefix > 32) {
-            throw new Error('CIDR IPv4 Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+            throw new Error('CIDR IPv4 معتبر نیست.');
         }
         return `${ip}/${prefix}`;
     }
@@ -3667,10 +3943,10 @@ in
         const raw = norm(value).toUpperCase();
         if (!raw || raw === SITE_CACHE_ALL_VALUE) return null;
         if (raw.length > maxLength) {
-            throw new Error(`${label} Ù†Ø¨Ø§ÛŒØ¯ Ø¨ÛŒØ´ØªØ± Ø§Ø² ${maxLength} Ú©Ø§Ø±Ø§Ú©ØªØ± Ø¨Ø§Ø´Ø¯.`);
+            throw new Error(`${label} نباید بیشتر از ${maxLength} کاراکتر باشد.`);
         }
         if (!regex.test(raw)) {
-            throw new Error(`${label} Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.`);
+            throw new Error(`${label} معتبر نیست.`);
         }
         return raw;
     }
@@ -3738,7 +4014,7 @@ in
                     </button>
                 `;
             }).join('')
-            : '<div class="token-multi-empty">Ú¯Ø²ÛŒÙ†Ù‡â€ŒØ§ÛŒ ÛŒØ§ÙØª Ù†Ø´Ø¯.</div>';
+            : '<div class="token-multi-empty">گزینه‌ای یافت نشد.</div>';
     }
 
     function updateSiteCacheTokenMultiChips(selectId) {
@@ -3753,7 +4029,7 @@ in
             if (value === SITE_CACHE_ALL_VALUE) {
                 chips.push(`
                     <span class="token-chip token-chip-all">
-                        <span>Ù‡Ù…Ù‡</span>
+                        <span>همه</span>
                     </span>
                 `);
                 return;
@@ -3771,7 +4047,7 @@ in
         ref.chipsBox.innerHTML = chips.join('');
         const showPlaceholder = values.length === 1 && values[0] === SITE_CACHE_ALL_VALUE;
         ref.placeholder.style.display = showPlaceholder ? '' : 'none';
-        ref.placeholder.textContent = SITE_CACHE_TOKEN_MULTI_PLACEHOLDER[selectId] || 'Ø§Ù†ØªØ®Ø§Ø¨ Ú¯Ø²ÛŒÙ†Ù‡';
+        ref.placeholder.textContent = SITE_CACHE_TOKEN_MULTI_PLACEHOLDER[selectId] || 'انتخاب گزینه';
         ref.root.classList.toggle('is-disabled', Boolean(ref.select.disabled));
         ref.root.classList.toggle('has-value', !showPlaceholder);
         ref.trigger?.setAttribute('aria-expanded', ref.dropdown?.classList.contains('is-open') ? 'true' : 'false');
@@ -3826,7 +4102,7 @@ in
 
         const placeholder = document.createElement('span');
         placeholder.className = 'token-multi-placeholder';
-        placeholder.textContent = SITE_CACHE_TOKEN_MULTI_PLACEHOLDER[selectId] || 'Ø§Ù†ØªØ®Ø§Ø¨ Ú¯Ø²ÛŒÙ†Ù‡';
+        placeholder.textContent = SITE_CACHE_TOKEN_MULTI_PLACEHOLDER[selectId] || 'انتخاب گزینه';
 
         const icon = document.createElement('span');
         icon.className = 'material-icons-round token-multi-expand';
@@ -3849,7 +4125,7 @@ in
         const searchInput = document.createElement('input');
         searchInput.type = 'text';
         searchInput.className = 'token-multi-search-input';
-        searchInput.placeholder = 'Ø¬Ø³ØªØ¬Ùˆ...';
+        searchInput.placeholder = 'جستجو...';
 
         searchWrap.appendChild(searchIcon);
         searchWrap.appendChild(searchInput);
@@ -3963,10 +4239,10 @@ in
             const raw = norm(value).toUpperCase();
             const sep = raw.indexOf('::');
             if (sep <= 0 || sep >= raw.length - 2) {
-                throw new Error(`Ù¾Ú©ÛŒØ¬ Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª: ${raw || '-'}`);
+                throw new Error(`پکیج انتخاب‌شده معتبر نیست: ${raw || '-'}`);
             }
-            const discipline_code = toSiteCacheFilterCode(raw.slice(0, sep), SITE_CACHE_DISCIPLINE_CODE_RE, 'Ú©Ø¯ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ† Ù¾Ú©ÛŒØ¬', 20);
-            const package_code = toSiteCacheFilterCode(raw.slice(sep + 2), SITE_CACHE_PACKAGE_CODE_RE, 'Ú©Ø¯ Ù¾Ú©ÛŒØ¬', 30);
+            const discipline_code = toSiteCacheFilterCode(raw.slice(0, sep), SITE_CACHE_DISCIPLINE_CODE_RE, 'کد دیسیپلین پکیج', 20);
+            const package_code = toSiteCacheFilterCode(raw.slice(sep + 2), SITE_CACHE_PACKAGE_CODE_RE, 'کد پکیج', 30);
             if (!discipline_code || !package_code) continue;
             out.push({ discipline_code, package_code });
         }
@@ -4029,8 +4305,8 @@ in
         if (!summaryEl || !projectSelect || !disciplineSelect || !packageSelect) return;
 
         try {
-            const projectCodes = parseSiteCacheFilterCodes(projectSelect, SITE_CACHE_PROJECT_CODE_RE, 'Ú©Ø¯ Ù¾Ø±ÙˆÚ˜Ù‡ Ù‚Ø§Ù†ÙˆÙ†', 50);
-            const disciplineCodes = parseSiteCacheFilterCodes(disciplineSelect, SITE_CACHE_DISCIPLINE_CODE_RE, 'Ú©Ø¯ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ† Ù‚Ø§Ù†ÙˆÙ†', 20);
+            const projectCodes = parseSiteCacheFilterCodes(projectSelect, SITE_CACHE_PROJECT_CODE_RE, 'کد پروژه قانون', 50);
+            const disciplineCodes = parseSiteCacheFilterCodes(disciplineSelect, SITE_CACHE_DISCIPLINE_CODE_RE, 'کد دیسیپلین قانون', 20);
             const packageSelections = parseSiteCachePackageSelections(packageSelect);
             const compiled = buildSiteCacheRuleTargets(projectCodes, disciplineCodes, packageSelections);
             const projectCount = countEffectiveMultiSelect(projectSelect, (STORE.data.projects || []).length);
@@ -4040,15 +4316,15 @@ in
 
             summaryEl.classList.remove('is-error');
             summaryEl.innerHTML = `
-                <strong>Ø®Ù„Ø§ØµÙ‡ Ø§Ù†ØªØ®Ø§Ø¨:</strong>
-                Ù¾Ø±ÙˆÚ˜Ù‡: ${Number(projectCount || 0)} |
-                Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†: ${Number(disciplineCount || 0)} |
-                Ù¾Ú©ÛŒØ¬: ${Number(packageCount || 0)} |
-                ØªØ±Ú©ÛŒØ¨ Ù†Ù‡Ø§ÛŒÛŒ: ${compiled.targets.length}
+                <strong>خلاصه انتخاب:</strong>
+                پروژه: ${Number(projectCount || 0)} |
+                دیسیپلین: ${Number(disciplineCount || 0)} |
+                پکیج: ${Number(packageCount || 0)} |
+                ترکیب نهایی: ${compiled.targets.length}
             `;
         } catch (err) {
             summaryEl.classList.add('is-error');
-            summaryEl.textContent = `ØªØ±Ú©ÛŒØ¨ ÙØ¹Ù„ÛŒ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª: ${err.message || 'Ø®Ø·Ø§ÛŒ Ù†Ø§Ù…Ø´Ø®Øµ'}`;
+            summaryEl.textContent = `ترکیب فعلی معتبر نیست: ${err.message || 'خطای نامشخص'}`;
         }
     }
 
@@ -4075,7 +4351,7 @@ in
                 if (ad !== bd) return ad.localeCompare(bd);
                 return String(a?.package_code || '').localeCompare(String(b?.package_code || ''));
             });
-        const options = [`<option value="${SITE_CACHE_ALL_VALUE}">Ù‡Ù…Ù‡ Ù¾Ú©ÛŒØ¬â€ŒÙ‡Ø§</option>`]
+        const options = [`<option value="${SITE_CACHE_ALL_VALUE}">همه پکیج‌ها</option>`]
             .concat(
                 packageRows.map((row) => {
                     const disc = norm(row?.discipline_code).toUpperCase();
@@ -4112,7 +4388,7 @@ in
         const currentProject = normalizeMultiSelectValues(getMultiSelectValues(projectSelect));
         const currentDiscipline = normalizeMultiSelectValues(getMultiSelectValues(disciplineSelect));
         const currentPackage = normalizeMultiSelectValues(getMultiSelectValues(packageSelect));
-        const projectOptions = [`<option value="${SITE_CACHE_ALL_VALUE}">Ù‡Ù…Ù‡ Ù¾Ø±ÙˆÚ˜Ù‡â€ŒÙ‡Ø§</option>`]
+        const projectOptions = [`<option value="${SITE_CACHE_ALL_VALUE}">همه پروژه‌ها</option>`]
             .concat(
                 (STORE.data.projects || []).map((row) => {
                     const code = norm(row?.code).toUpperCase();
@@ -4121,7 +4397,7 @@ in
                 })
             )
             .join('');
-        const disciplineOptions = [`<option value="${SITE_CACHE_ALL_VALUE}">Ù‡Ù…Ù‡ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†â€ŒÙ‡Ø§</option>`]
+        const disciplineOptions = [`<option value="${SITE_CACHE_ALL_VALUE}">همه دیسیپلین‌ها</option>`]
             .concat(
                 (STORE.data.disciplines || []).map((row) => {
                     const code = norm(row?.code).toUpperCase();
@@ -4169,8 +4445,8 @@ in
         if (!tbody || !profileSelect) return;
         const profiles = Array.isArray(STORE.siteCache.profiles) ? STORE.siteCache.profiles : [];
         if (!profiles.length) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">Ù‡ÛŒÚ† Ù¾Ø±ÙˆÙØ§ÛŒÙ„ Ø³Ø§ÛŒØªÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</td></tr>';
-            profileSelect.innerHTML = '<option value="">Ø§Ù†ØªØ®Ø§Ø¨ Ù¾Ø±ÙˆÙØ§ÛŒÙ„ Ø³Ø§ÛŒØª</option>';
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center muted">هیچ پروفایل سایتی ثبت نشده است.</td></tr>';
+            profileSelect.innerHTML = '<option value="">انتخاب پروفایل سایت</option>';
             setSiteCacheListTab('cidr');
             return;
         }
@@ -4188,8 +4464,8 @@ in
                     <td>${esc(item?.project_code || '-')}</td>
                     <td>${boolBadge(Boolean(item?.is_active))}</td>
                     <td>${rowActions(`
-                        <button class="btn-archive-icon" type="button" data-general-action="open-edit-site-cache-profile" data-profile-id="${pid}">ÙˆÛŒØ±Ø§ÛŒØ´</button>
-                        <button class="btn-archive-icon btn-archive-danger-soft" type="button" data-general-action="delete-site-cache-profile" data-profile-id="${pid}">ØºÛŒØ±ÙØ¹Ø§Ù„</button>
+                        <button class="btn-archive-icon" type="button" data-general-action="open-edit-site-cache-profile" data-profile-id="${pid}">ویرایش</button>
+                        <button class="btn-archive-icon btn-archive-danger-soft" type="button" data-general-action="delete-site-cache-profile" data-profile-id="${pid}">غیرفعال</button>
                     `)}</td>
                 </tr>
             `;
@@ -4216,48 +4492,51 @@ in
                 <div class="general-inline-chip">
                     <span class="material-icons-round">network_check</span>
                     <span>${esc(item?.cidr || '-')}</span>
-                    <button type="button" data-general-action="delete-site-cache-cidr" data-cidr-id="${Number(item?.id || 0)}" title="Ø­Ø°Ù CIDR">
+                    <button type="button" data-general-action="delete-site-cache-cidr" data-cidr-id="${Number(item?.id || 0)}" title="حذف CIDR">
                         <span class="material-icons-round">close</span>
                     </button>
                 </div>
             `).join('')
-            : '<div class="text-muted">CIDR Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>';
+            : '<div class="text-muted">CIDR ثبت نشده است.</div>';
 
         ruleBox.innerHTML = rules.length
             ? rules.map((item) => `
                 <div class="general-inline-chip">
                     <span class="material-icons-round">rule</span>
-                    <span>${esc(item?.name || '-')} [${esc(item?.status_codes || '-')} ] (${esc(item?.project_code || 'Ù‡Ù…Ù‡')}/${esc(item?.discipline_code || 'Ù‡Ù…Ù‡')}/${esc(item?.package_code || 'Ù‡Ù…Ù‡')})</span>
-                    <button type="button" data-general-action="delete-site-cache-rule" data-rule-id="${Number(item?.id || 0)}" title="Ø­Ø°Ù Ù‚Ø§Ù†ÙˆÙ†">
+                    <span>${esc(item?.name || '-')} [${esc(item?.status_codes || '-')} ] (${esc(item?.project_code || 'همه')}/${esc(item?.discipline_code || 'همه')}/${esc(item?.package_code || 'همه')})</span>
+                    <button type="button" data-general-action="delete-site-cache-rule" data-rule-id="${Number(item?.id || 0)}" title="حذف قانون">
                         <span class="material-icons-round">close</span>
                     </button>
                 </div>
             `).join('')
-            : '<div class="text-muted">Ù‚Ø§Ù†ÙˆÙ†ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.</div>';
+            : '<div class="text-muted">قانونی ثبت نشده است.</div>';
 
-        tokenBox.innerHTML = '<div class="text-muted">Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ...</div>';
+        tokenBox.innerHTML = '<div class="text-muted">در حال بارگذاری...</div>';
         setSiteCacheListTab(STORE.siteCache.activeListTab || 'cidr');
     }
 
     async function loadSiteCacheTokens(profileId) {
         const tokenBox = document.getElementById('settingsSiteCacheTokensRows');
         if (!tokenBox || !profileId) return;
+        const ticket = STORAGE_REQUESTS.siteCacheTokens.next();
         try {
-            const payload = await request(`${API_BASE}/site-cache/tokens?profile_id=${Number(profileId)}`);
+            const payload = await apiGetSiteCacheTokens(Number(profileId), ticket.signal);
+            if (!ticket.isCurrent()) return;
             const tokens = Array.isArray(payload?.items) ? payload.items : [];
             tokenBox.innerHTML = tokens.length
                 ? tokens.map((item) => `
                     <div class="general-inline-chip">
                         <span class="material-icons-round">vpn_key</span>
                         <span>${esc(item?.token_hint || '-')}</span>
-                        <button class="site-cache-danger-inline" type="button" data-general-action="revoke-site-cache-token" data-token-id="${Number(item?.id || 0)}" title="Ù„ØºÙˆ ØªÙˆÚ©Ù†">
+                        <button class="site-cache-danger-inline" type="button" data-general-action="revoke-site-cache-token" data-token-id="${Number(item?.id || 0)}" title="لغو توکن">
                             <span class="material-icons-round">close</span>
                         </button>
                     </div>
                 `).join('')
-                : '<div class="text-muted">ØªÙˆÚ©Ù† ÙØ¹Ø§Ù„ÛŒ ÙˆØ¬ÙˆØ¯ Ù†Ø¯Ø§Ø±Ø¯.</div>';
+                : '<div class="text-muted">توکن فعالی وجود ندارد.</div>';
         } catch (err) {
-            tokenBox.innerHTML = `<div class="text-danger">${esc(err?.message || 'Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ ØªÙˆÚ©Ù†â€ŒÙ‡Ø§ Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.')}</div>`;
+            if (isSettingsStorageAbortError(err)) return;
+            tokenBox.innerHTML = `<div class="text-danger">${esc(err?.message || 'بارگذاری توکن‌ها ناموفق بود.')}</div>`;
         }
     }
 
@@ -4276,7 +4555,15 @@ in
             return;
         }
 
-        const payload = await request(`${API_BASE}/site-cache/profiles?include_inactive=true`);
+        const ticket = STORAGE_REQUESTS.siteCacheProfiles.next();
+        let payload;
+        try {
+            payload = await apiGetSiteCacheProfiles(ticket.signal);
+        } catch (err) {
+            if (isSettingsStorageAbortError(err)) return;
+            throw err;
+        }
+        if (!ticket.isCurrent()) return;
         STORE.siteCache.profiles = Array.isArray(payload?.items) ? payload.items : [];
         STORE.siteCacheLoaded = true;
         renderSiteCacheProfiles();
@@ -4308,13 +4595,13 @@ in
         const codeInput = document.getElementById('siteCacheProfileCodeInput');
         const nameInput = document.getElementById('siteCacheProfileNameInput');
         if (!codeInput || !nameInput) return;
-        ensureInputValidity(codeInput, 'ÙØ±Ù…Øª Ú©Ø¯ Ø³Ø§ÛŒØª Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
-        ensureInputValidity(document.getElementById('siteCacheProfileProjectInput'), 'ÙØ±Ù…Øª Ú©Ø¯ Ù¾Ø±ÙˆÚ˜Ù‡ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+        ensureInputValidity(codeInput, 'فرمت کد سایت معتبر نیست.');
+        ensureInputValidity(document.getElementById('siteCacheProfileProjectInput'), 'فرمت کد پروژه معتبر نیست.');
         const code = normalizeSiteCacheProfileCode(codeInput.value);
         const name = norm(nameInput.value);
-        requireVal(name, 'Ù†Ø§Ù… Ù¾Ø±ÙˆÙØ§ÛŒÙ„');
+        requireVal(name, 'نام پروفایل');
         if (name.length > 255) {
-            throw new Error('Ù†Ø§Ù… Ù¾Ø±ÙˆÙØ§ÛŒÙ„ Ù†Ø¨Ø§ÛŒØ¯ Ø¨ÛŒØ´ØªØ± Ø§Ø² Û²ÛµÛµ Ú©Ø§Ø±Ø§Ú©ØªØ± Ø¨Ø§Ø´Ø¯.');
+            throw new Error('نام پروفایل نباید بیشتر از ۲۵۵ کاراکتر باشد.');
         }
 
         const editId = Number(codeInput.dataset.editId || 0);
@@ -4324,7 +4611,7 @@ in
             name,
             project_code: normalizeOptionalSiteCode(
                 document.getElementById('siteCacheProfileProjectInput')?.value,
-                'Ú©Ø¯ Ù¾Ø±ÙˆÚ˜Ù‡',
+                'کد پروژه',
                 SITE_CACHE_PROJECT_CODE_RE,
                 50
             ),
@@ -4339,7 +4626,7 @@ in
         setSiteCacheTokenMessage('');
         await loadSiteCache(true);
         resetSiteCacheProfileForm();
-        tSuccess('Ù¾Ø±ÙˆÙØ§ÛŒÙ„ Site Cache Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯.');
+        tSuccess('پروفایل Site Cache ذخیره شد.');
     }
 
     function openEditSiteCacheProfile(profileId) {
@@ -4361,18 +4648,18 @@ in
     }
 
     async function disableSiteCacheProfile(profileId) {
-        if (!confirm('Ø§ÛŒÙ† Ù¾Ø±ÙˆÙØ§ÛŒÙ„ Site Cache ØºÛŒØ±ÙØ¹Ø§Ù„ Ø´ÙˆØ¯ØŸ')) return;
+        if (!confirm('این پروفایل Site Cache غیرفعال شود؟')) return;
         await request(`${API_BASE}/site-cache/profiles/delete`, {
             method: 'POST',
             body: JSON.stringify({ id: Number(profileId || 0), hard_delete: false }),
         });
         await loadSiteCache(true);
-        tSuccess('Ù¾Ø±ÙˆÙØ§ÛŒÙ„ ØºÛŒØ±ÙØ¹Ø§Ù„ Ø´Ø¯.');
+        tSuccess('پروفایل غیرفعال شد.');
     }
 
     async function addSiteCacheCidr() {
         const profileId = getActiveSiteCacheProfileId();
-        ensureInputValidity(document.getElementById('siteCacheCidrInput'), 'ÙØ±Ù…Øª CIDR Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+        ensureInputValidity(document.getElementById('siteCacheCidrInput'), 'فرمت CIDR معتبر نیست.');
         const cidr = normalizeSiteCacheCidr(document.getElementById('siteCacheCidrInput')?.value);
         await request(`${API_BASE}/site-cache/cidrs/upsert`, {
             method: 'POST',
@@ -4381,7 +4668,7 @@ in
         const input = document.getElementById('siteCacheCidrInput');
         if (input) input.value = '';
         await loadSiteCache(true);
-        tSuccess('CIDR Ø§Ø¶Ø§ÙÙ‡ Ø´Ø¯.');
+        tSuccess('CIDR اضافه شد.');
     }
 
     async function deleteSiteCacheCidr(cidrId) {
@@ -4390,18 +4677,18 @@ in
             body: JSON.stringify({ id: Number(cidrId || 0) }),
         });
         await loadSiteCache(true);
-        tSuccess('CIDR Ø­Ø°Ù Ø´Ø¯.');
+        tSuccess('CIDR حذف شد.');
     }
 
     async function addSiteCacheRule() {
         const profileId = getActiveSiteCacheProfileId();
-        ensureInputValidity(document.getElementById('siteCacheRulePriorityInput'), 'Ø§ÙˆÙ„ÙˆÛŒØª Ø¨Ø§ÛŒØ¯ Ø¨ÛŒÙ† Û° ØªØ§ Û±Û°Û°Û°Û° Ø¨Ø§Ø´Ø¯.');
+        ensureInputValidity(document.getElementById('siteCacheRulePriorityInput'), 'اولویت باید بین ۰ تا ۱۰۰۰۰ باشد.');
         const name = normalizeSiteCacheRuleName(document.getElementById('siteCacheRuleNameInput')?.value);
         const projectSelect = document.getElementById('siteCacheRuleProjectInput');
         const disciplineSelect = document.getElementById('siteCacheRuleDisciplineInput');
         const packageSelect = document.getElementById('siteCacheRulePackageInput');
-        const projectCodes = parseSiteCacheFilterCodes(projectSelect, SITE_CACHE_PROJECT_CODE_RE, 'Ú©Ø¯ Ù¾Ø±ÙˆÚ˜Ù‡ Ù‚Ø§Ù†ÙˆÙ†', 50);
-        const disciplineCodes = parseSiteCacheFilterCodes(disciplineSelect, SITE_CACHE_DISCIPLINE_CODE_RE, 'Ú©Ø¯ Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ† Ù‚Ø§Ù†ÙˆÙ†', 20);
+        const projectCodes = parseSiteCacheFilterCodes(projectSelect, SITE_CACHE_PROJECT_CODE_RE, 'کد پروژه قانون', 50);
+        const disciplineCodes = parseSiteCacheFilterCodes(disciplineSelect, SITE_CACHE_DISCIPLINE_CODE_RE, 'کد دیسیپلین قانون', 20);
         const packageSelections = parseSiteCachePackageSelections(packageSelect);
         const statusCodes = parseSiteCacheStatusCodes(document.getElementById('siteCacheRuleStatusInput')?.value);
         const includeNative = Boolean(document.getElementById('siteCacheRuleIncludeNativeInput')?.checked);
@@ -4410,10 +4697,10 @@ in
         const compiled = buildSiteCacheRuleTargets(projectCodes, disciplineCodes, packageSelections);
         const dedup = compiled.targets;
         if (!dedup.length) {
-            throw new Error('ØªØ±Ú©ÛŒØ¨ Ø§Ù†ØªØ®Ø§Ø¨ÛŒ Ù¾Ø±ÙˆÚ˜Ù‡/Ø¯ÛŒØ³ÛŒÙ¾Ù„ÛŒÙ†/Ù¾Ú©ÛŒØ¬ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.');
+            throw new Error('ترکیب انتخابی پروژه/دیسیپلین/پکیج معتبر نیست.');
         }
         if (dedup.length > 100) {
-            throw new Error('ØªØ¹Ø¯Ø§Ø¯ ØªØ±Ú©ÛŒØ¨â€ŒÙ‡Ø§ÛŒ Ø§Ù†ØªØ®Ø§Ø¨ÛŒ Ø²ÛŒØ§Ø¯ Ø§Ø³Øª (Ø¨ÛŒØ´ Ø§Ø² Û±Û°Û°). Ù„Ø·ÙØ§Ù‹ ÙÛŒÙ„ØªØ±Ù‡Ø§ Ø±Ø§ Ù…Ø­Ø¯ÙˆØ¯ØªØ± Ú©Ù†ÛŒØ¯.');
+            throw new Error('تعداد ترکیب‌های انتخابی زیاد است (بیش از ۱۰۰). لطفاً فیلترها را محدودتر کنید.');
         }
 
         const existingRules = Array.isArray(currentSiteCacheProfile()?.rules) ? currentSiteCacheProfile().rules : [];
@@ -4444,7 +4731,7 @@ in
         let createdCount = 0;
         let existedCount = 0;
         for (const target of dedup) {
-            const scopeLabel = `${target.project_code || 'Ù‡Ù…Ù‡'}/${target.discipline_code || 'Ù‡Ù…Ù‡'}/${target.package_code || 'Ù‡Ù…Ù‡'}`;
+            const scopeLabel = `${target.project_code || 'همه'}/${target.discipline_code || 'همه'}/${target.package_code || 'همه'}`;
             const scopedName = dedup.length > 1 ? `${name} [${scopeLabel}]` : name;
             const payload = {
                 profile_id: profileId,
@@ -4481,7 +4768,7 @@ in
         const priorityInput = document.getElementById('siteCacheRulePriorityInput');
         if (priorityInput) priorityInput.value = '100';
         await loadSiteCache(true);
-        const summary = `${createdCount} Ù‚Ø§Ù†ÙˆÙ† Ø§ÛŒØ¬Ø§Ø¯ Ø´Ø¯ØŒ ${existedCount} Ù‚Ø§Ù†ÙˆÙ† Ø§Ø² Ù‚Ø¨Ù„ ÙˆØ¬ÙˆØ¯ Ø¯Ø§Ø´Øª (Ø§ÛŒØ¬Ø§Ø¯ Ù†Ø´Ø¯).`;
+        const summary = `${createdCount} قانون ایجاد شد، ${existedCount} قانون از قبل وجود داشت (ایجاد نشد).`;
         setSiteCacheTokenMessage(summary, createdCount > 0 ? 'success' : 'info');
         tSuccess(summary);
     }
@@ -4492,7 +4779,7 @@ in
             body: JSON.stringify({ id: Number(ruleId || 0) }),
         });
         await loadSiteCache(true);
-        tSuccess('Ù‚Ø§Ù†ÙˆÙ† Ø­Ø°Ù Ø´Ø¯.');
+        tSuccess('قانون حذف شد.');
     }
 
     async function mintSiteCacheToken() {
@@ -4503,21 +4790,21 @@ in
         });
         const token = String(payload?.token || '').trim();
         if (token) {
-            setSiteCacheTokenMessage(`ØªÙˆÚ©Ù† Agent (ÙÙ‚Ø· ÛŒÚ©â€ŒØ¨Ø§Ø± Ù†Ù…Ø§ÛŒØ´): ${token}`, 'success');
+            setSiteCacheTokenMessage(`توکن Agent (فقط یک‌بار نمایش): ${token}`, 'success');
         }
         await loadSiteCacheTokens(profileId);
-        tSuccess('ØªÙˆÚ©Ù† Agent Ø¬Ø¯ÛŒØ¯ Ø§ÛŒØ¬Ø§Ø¯ Ø´Ø¯.');
+        tSuccess('توکن Agent جدید ایجاد شد.');
     }
 
     async function revokeSiteCacheToken(tokenId) {
-        if (!confirm('Ø§ÛŒÙ† ØªÙˆÚ©Ù† Agent Ù„ØºÙˆ Ø´ÙˆØ¯ØŸ')) return;
+        if (!confirm('این توکن Agent لغو شود؟')) return;
         await request(`${API_BASE}/site-cache/tokens/revoke`, {
             method: 'POST',
             body: JSON.stringify({ token_id: Number(tokenId || 0) }),
         });
         await loadSiteCache(true);
         setSiteCacheTokenMessage('');
-        tSuccess('ØªÙˆÚ©Ù† Ù„ØºÙˆ Ø´Ø¯.');
+        tSuccess('توکن لغو شد.');
     }
 
     async function rebuildSiteCachePins() {
@@ -4527,7 +4814,7 @@ in
             body: JSON.stringify({ profile_id: profileId, dry_run: false }),
         });
         const result = payload?.result || {};
-        const summary = `Ø¨Ø§Ø²Ø³Ø§Ø²ÛŒ Ø§Ù†Ø¬Ø§Ù… Ø´Ø¯: Ø§Ù†ØªØ®Ø§Ø¨=${Number(result.selected_count || 0)}ØŒ ÙØ¹Ø§Ù„=${Number(result.to_enable_count || 0)}ØŒ ØºÛŒØ±ÙØ¹Ø§Ù„=${Number(result.to_disable_count || 0)}`;
+        const summary = `بازسازی انجام شد: انتخاب=${Number(result.selected_count || 0)}، فعال=${Number(result.to_enable_count || 0)}، غیرفعال=${Number(result.to_disable_count || 0)}`;
         setSiteCacheTokenMessage(summary, 'info');
         tSuccess(summary);
     }
@@ -4569,7 +4856,7 @@ in
 
         if (hasConflict) {
             if (showError) {
-                setStoragePathConflictError('Ù…Ø³ÛŒØ± MDR Ùˆ Ù…Ø³ÛŒØ± Ù…Ú©Ø§ØªØ¨Ø§Øª Ù†Ø¨Ø§ÛŒØ¯ ÛŒÚ©Ø³Ø§Ù† Ø¨Ø§Ø´Ù†Ø¯.');
+                setStoragePathConflictError('مسیر MDR و مسیر مکاتبات نباید یکسان باشند.');
             }
             return false;
         }
@@ -5102,7 +5389,7 @@ in
             try {
                 await loadSiteCache(force);
             } catch (err) {
-                setSiteCacheTokenMessage(`Ø®Ø·Ø§ Ø¯Ø± Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Site Cache: ${err.message}`, 'error');
+                setSiteCacheTokenMessage(`خطا در بارگذاری Site Cache: ${err.message}`, 'error');
             }
             updateStoragePathPreview();
             updateStorageActionBarState();
@@ -5426,6 +5713,7 @@ in
         });
 
         document.addEventListener('change', (event) => {
+            syncTagColorControl(event.target, true);
             const actionEl = event && event.target && event.target.closest
                 ? event.target.closest('[data-general-action]')
                 : null;
@@ -5458,6 +5746,7 @@ in
             if (action !== 'page-size-entity') return;
             window.updateSettingsPageSize(actionEl.dataset.entity || '', actionEl.value || 10);
         });
+        document.addEventListener('input', (event) => syncTagColorControl(event.target, false));
 
         STORE.actionsBound = true;
     }
@@ -5507,7 +5796,7 @@ in
     }
 
     function requireVal(value, label) {
-        if (!norm(value)) throw new Error(`${label} Ø§Ù„Ø²Ø§Ù…ÛŒ Ø§Ø³Øª`);
+        if (!norm(value)) throw new Error(`${label} الزامی است`);
     }
 
     function extractPackageSequence(code, disciplineCode = '') {
@@ -5701,7 +5990,7 @@ in
     window.refreshSiteCacheSettings = async function refreshSiteCacheSettings() {
         try {
             await loadSiteCache(true);
-            setSiteCacheTokenMessage('Ø§Ø·Ù„Ø§Ø¹Ø§Øª Site Cache Ø¨Ø§ Ù…ÙˆÙÙ‚ÛŒØª Ø¨Ø§Ø²Ø®ÙˆØ§Ù†ÛŒ Ø´Ø¯.', 'info');
+            setSiteCacheTokenMessage('اطلاعات Site Cache با موفقیت بازخوانی شد.', 'info');
         } catch (err) {
             tError(err.message);
         }
@@ -5845,19 +6134,16 @@ in
             const site_log_storage_path = norm(document.getElementById('siteLogStoragePathInput')?.value);
             const network_username = norm(document.getElementById('storageNetworkUsernameInput')?.value);
             const network_password = String(document.getElementById('storageNetworkPasswordInput')?.value || '').trim();
-            requireVal(mdr_storage_path, 'Ù…Ø³ÛŒØ± Ø°Ø®ÛŒØ±Ù‡ Ù…Ø¯Ø§Ø±Ú© Ù…Ù‡Ù†Ø¯Ø³ÛŒ');
-            requireVal(correspondence_storage_path, 'Ù…Ø³ÛŒØ± Ø°Ø®ÛŒØ±Ù‡ Ù…Ú©Ø§ØªØ¨Ø§Øª');
+            requireVal(mdr_storage_path, 'مسیر ذخیره مدارک مهندسی');
+            requireVal(correspondence_storage_path, 'مسیر ذخیره مکاتبات');
             if (!validateStoragePathConflict(true)) return;
 
-            const payload = await request(`${API_BASE}/storage-paths`, {
-                method: 'POST',
-                body: JSON.stringify({
-                    mdr_storage_path,
-                    correspondence_storage_path,
-                    site_log_storage_path,
-                    network_username,
-                    network_password,
-                }),
+            const payload = await apiSaveStoragePaths({
+                mdr_storage_path,
+                correspondence_storage_path,
+                site_log_storage_path,
+                network_username,
+                network_password,
             });
 
             document.getElementById('mdrStoragePathInput').value = norm(payload?.mdr_storage_path || mdr_storage_path);
@@ -5875,8 +6161,8 @@ in
             setStoragePathConflictError('');
             STORE.storagePathsLoaded = true;
             clearStorageStepDirty('paths');
-            showStorageStepSaved('paths', 'Ù…Ø³ÛŒØ±Ù‡Ø§ÛŒ Ø°Ø®ÛŒØ±Ù‡â€ŒØ³Ø§Ø²ÛŒ Ø¨Ø§ Ù…ÙˆÙÙ‚ÛŒØª Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯Ù†Ø¯.');
-            tSuccess('Ù…Ø³ÛŒØ±Ù‡Ø§ÛŒ Ø°Ø®ÛŒØ±Ù‡â€ŒØ³Ø§Ø²ÛŒ Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯.');
+            showStorageStepSaved('paths', 'مسیرهای ذخیره‌سازی با موفقیت ذخیره شدند.');
+            tSuccess('مسیرهای ذخیره‌سازی ذخیره شد.');
         } catch (err) {
             const lines = Array.isArray(err?.details)
                 ? err.details
@@ -5915,8 +6201,8 @@ in
             await runStorageSyncJob('google_drive');
         } catch (err) {
             const detail = String(err?.message || 'Google Drive sync failed.');
-            setStorageSyncResult(`Ø§Ø¬Ø±Ø§ÛŒ Sync Ú¯ÙˆÚ¯Ù„â€ŒØ¯Ø±Ø§ÛŒÙˆ Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯: ${detail}`, 'error');
-            tError(`Sync Ú¯ÙˆÚ¯Ù„â€ŒØ¯Ø±Ø§ÛŒÙˆ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯. ${detail}`);
+            setStorageSyncResult(`اجرای Sync گوگل‌درایو ناموفق بود: ${detail}`, 'error');
+            tError(`Sync گوگل‌درایو انجام نشد. ${detail}`);
         }
     };
 
@@ -5925,8 +6211,8 @@ in
             await runStorageSyncJob('openproject');
         } catch (err) {
             const detail = String(err?.message || 'OpenProject sync failed.');
-            setStorageSyncResult(`Ø§Ø¬Ø±Ø§ÛŒ Sync Ø§ÙˆÙ¾Ù†â€ŒÙ¾Ø±Ø§Ø¬Ú©Øª Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯: ${detail}`, 'error');
-            tError(`Sync Ø§ÙˆÙ¾Ù†â€ŒÙ¾Ø±Ø§Ø¬Ú©Øª Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯. ${detail}`);
+            setStorageSyncResult(`اجرای Sync اوپن‌پراجکت ناموفق بود: ${detail}`, 'error');
+            tError(`Sync اوپن‌پراجکت انجام نشد. ${detail}`);
         }
     };
 
@@ -6361,14 +6647,14 @@ in
     window.resetDocumentTagForm = function resetDocumentTagForm() {
         document.getElementById('docTagIdInput').value = '';
         document.getElementById('docTagNameInput').value = '';
-        document.getElementById('docTagColorInput').value = '#2563eb';
+        setTagColorInputs('docTagColorInput', 'docTagColorHexInput', '#2563eb');
     };
     window.saveDocumentTagSetting = async function saveDocumentTagSetting() {
         try {
             const payload = {
                 id: Number(document.getElementById('docTagIdInput')?.value || 0) || null,
                 name: norm(document.getElementById('docTagNameInput')?.value),
-                color: norm(document.getElementById('docTagColorInput')?.value) || null,
+                color: tagColorValue('docTagColorInput', 'docTagColorHexInput'),
             };
             requireVal(payload.name, 'Tag name');
             await postAndReload('/document-tags/upsert', payload, ['doc_tags'], 'Document tag saved.');
@@ -6383,7 +6669,7 @@ in
         if (!item) return;
         document.getElementById('docTagIdInput').value = String(Number(item.id || 0) || '');
         document.getElementById('docTagNameInput').value = item.name || '';
-        document.getElementById('docTagColorInput').value = item.color || '#2563eb';
+        setTagColorInputs('docTagColorInput', 'docTagColorHexInput', item.color || '#2563eb');
     };
     window.deleteDocumentTagSetting = async function deleteDocumentTagSetting(tagId) {
         const id = Number(tagId || 0);
@@ -6399,14 +6685,14 @@ in
     window.resetCorrespondenceTagForm = function resetCorrespondenceTagForm() {
         document.getElementById('corrTagIdInput').value = '';
         document.getElementById('corrTagNameInput').value = '';
-        document.getElementById('corrTagColorInput').value = '#2563eb';
+        setTagColorInputs('corrTagColorInput', 'corrTagColorHexInput', '#2563eb');
     };
     window.saveCorrespondenceTagSetting = async function saveCorrespondenceTagSetting() {
         try {
             const payload = {
                 id: Number(document.getElementById('corrTagIdInput')?.value || 0) || null,
                 name: norm(document.getElementById('corrTagNameInput')?.value),
-                color: norm(document.getElementById('corrTagColorInput')?.value) || null,
+                color: tagColorValue('corrTagColorInput', 'corrTagColorHexInput'),
             };
             requireVal(payload.name, 'Tag name');
             await postAndReload('/correspondence-tags/upsert', payload, ['corr_tags'], 'Tag saved.');
@@ -6421,7 +6707,7 @@ in
         if (!item) return;
         document.getElementById('corrTagIdInput').value = String(Number(item.id || 0) || '');
         document.getElementById('corrTagNameInput').value = item.name || '';
-        document.getElementById('corrTagColorInput').value = item.color || '#2563eb';
+        setTagColorInputs('corrTagColorInput', 'corrTagColorHexInput', item.color || '#2563eb');
     };
     window.deleteCorrespondenceTagSetting = async function deleteCorrespondenceTagSetting(tagId) {
         const id = Number(tagId || 0);
