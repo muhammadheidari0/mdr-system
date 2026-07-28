@@ -53,6 +53,7 @@ playwright-report/
 reports/
 
 # --- Local helper artifacts ---
+tmp/
 tree.txt
 tree01.txt
 help.md
