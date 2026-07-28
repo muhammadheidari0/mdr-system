@@ -1022,6 +1022,7 @@ def test_project_control_activity_measurement_flow_and_exports() -> None:
     assert detail_items[0].get("measurement_height") is None
     assert detail_items[0].get("measurement_width") is None
     assert detail_items[0].get("measurement_unit_weight") is None
+    assert detail_items[0].get("deduction_quantity") is None
 
     blocked_transition = client.post(
         f"/api/v1/project-control/activity-measurements/{row_id}/transition",
@@ -1075,8 +1076,35 @@ def test_project_control_activity_measurement_flow_and_exports() -> None:
     assert dimension_boq[0].get("measurement_height") == 4
     assert dimension_boq[0].get("measurement_width") == 5
     assert dimension_boq[0].get("measurement_unit_weight") is None
+    assert dimension_boq[0].get("deduction_quantity") is None
     assert float(dimension_boq[0].get("supervisor_approved_quantity") or 0) == 120.0
     assert dimension_boq[0].get("status_code") == "SUPERVISOR_DONE"
+
+    deduction_res = client.patch(
+        f"/api/v1/project-control/payment-work-activities/{row_id}/boq/{payment_item_id}",
+        json={"deduction_quantity": 10.0},
+        headers=admin,
+    )
+    assert deduction_res.status_code == 200, deduction_res.text
+    deduction_boq = (deduction_res.json().get("data") or {}).get("boq_items") or []
+    assert float(deduction_boq[0].get("deduction_quantity") or 0) == 10.0
+    assert float(deduction_boq[0].get("supervisor_approved_quantity") or 0) == 110.0
+
+    excessive_deduction_res = client.patch(
+        f"/api/v1/project-control/payment-work-activities/{row_id}/boq/{payment_item_id}",
+        json={"deduction_quantity": 999.0},
+        headers=admin,
+    )
+    assert excessive_deduction_res.status_code == 400, excessive_deduction_res.text
+
+    reload_detail_res = client.get(
+        f"/api/v1/project-control/payment-work-activities/{row_id}/boq",
+        headers=admin,
+    )
+    assert reload_detail_res.status_code == 200, reload_detail_res.text
+    reload_items = ((reload_detail_res.json().get("data") or {}).get("boq_items") or [])
+    assert float(reload_items[0].get("deduction_quantity") or 0) == 10.0
+    assert float(reload_items[0].get("supervisor_approved_quantity") or 0) == 110.0
 
     supervisor_res = client.patch(
         f"/api/v1/project-control/payment-work-activities/{row_id}/boq/{payment_item_id}",
@@ -2216,7 +2244,7 @@ def test_payment_statement_reserves_verified_boq_sources_and_locks_submitted_reo
     assert len(measured_rows) == 1
     assert measured_rows[0].get("source_status") == "MEASURED"
     assert measured_rows[0].get("measurement_status") == "MEASURED"
-    assert measured_rows[0].get("is_draft_ready") is False
+    assert measured_rows[0].get("is_draft_ready") is True
 
     verify_res = client.post(
         f"/api/v1/project-control/activity-measurements/{row_id}/transition",
@@ -2288,3 +2316,79 @@ def test_payment_statement_reserves_verified_boq_sources_and_locks_submitted_reo
         headers=admin,
     )
     assert reopen_res.status_code == 409, reopen_res.text
+
+
+def test_payment_statement_creates_draft_from_measured_boq_source() -> None:
+    admin = admin_headers(client)
+    context = _seed_project_control_measurement(admin)
+    project_code = str(context["project_code"])
+    activity_code = str(context["activity_code"])
+    organization_id = int(context["organization_id"])
+
+    payment_item_id = _seed_and_link_payment_boq(
+        admin,
+        project_code=project_code,
+        organization_id=organization_id,
+        activity_code=activity_code,
+        title="Statement measured BOQ item",
+        contract_quantity=100.0,
+        unit_rate=20.0,
+    )
+    row = _measurement_row(admin, project_code=project_code, activity_code=activity_code)
+    row_id = int(row.get("row_id") or 0)
+
+    patch_res = client.patch(
+        f"/api/v1/project-control/payment-work-activities/{row_id}/boq/{payment_item_id}",
+        json={"specialist_approved_quantity": 10.0, "supervisor_approved_quantity": 12.5},
+        headers=admin,
+    )
+    assert patch_res.status_code == 200, patch_res.text
+
+    measured_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={payment_item_id}&source_status=MEASURED"
+        ),
+        headers=admin,
+    )
+    assert measured_res.status_code == 200, measured_res.text
+    measured_rows = measured_res.json().get("data") or []
+    assert len(measured_rows) == 1
+    assert measured_rows[0].get("source_status") == "MEASURED"
+    assert measured_rows[0].get("is_draft_ready") is True
+    assert "PENDING_VERIFY" in str(measured_rows[0].get("warnings") or "")
+
+    create_res = client.post(
+        "/api/v1/payment-statements",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "source_keys": [measured_rows[0]["source_key"]],
+            "filters": {"source_status": "MEASURED"},
+        },
+        headers=admin,
+    )
+    assert create_res.status_code == 200, create_res.text
+    statement = create_res.json().get("data") or {}
+    assert statement.get("status_code") == "DRAFT"
+    assert float((statement.get("lines") or [{}])[0].get("period_quantity") or 0) == 12.5
+
+    ready_res = client.get(
+        f"/api/v1/payment-statements/eligible-lines?project_code={project_code}&payment_contract_item_id={payment_item_id}",
+        headers=admin,
+    )
+    assert ready_res.status_code == 200, ready_res.text
+    assert ready_res.json().get("data") == []
+
+    reserved_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={payment_item_id}&source_status=RESERVED"
+        ),
+        headers=admin,
+    )
+    assert reserved_res.status_code == 200, reserved_res.text
+    reserved_rows = reserved_res.json().get("data") or []
+    assert len(reserved_rows) == 1
+    assert reserved_rows[0].get("source_status") == "RESERVED"
+    assert reserved_rows[0].get("is_draft_ready") is False

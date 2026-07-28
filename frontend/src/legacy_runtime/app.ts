@@ -2716,6 +2716,11 @@ function buildRouterDeps() {
                 });
             }
         },
+        initContractsSettingsView: () => {
+            if (typeof window.initContractsModuleSettingsView === 'function') {
+                window.initContractsModuleSettingsView();
+            }
+        },
         initContractorView: () => {
             if (typeof initContractorView === 'function') initContractorView();
         },

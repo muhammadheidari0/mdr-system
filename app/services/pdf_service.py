@@ -98,10 +98,16 @@ def generate_transmittal_pdf(transmittal, project_name="MDR Project", watermark_
         if doc_item.electronic_copy: copy_type.append(file_label)
         if doc_item.hard_copy: copy_type.append("Hard")
         public_share_url = str(getattr(doc_item, "public_share_url", "") or "").strip()
+        public_share_issue = str(getattr(doc_item, "public_share_issue", "") or "").strip()
         download_cell = "-"
         if public_share_url:
             safe_url = xml_escape(public_share_url, {'"': "&quot;"})
             download_cell = Paragraph(f'<link href="{safe_url}"><u>Download</u></link>', link_style)
+        elif bool(getattr(doc_item, "electronic_copy", False)):
+            download_cell = "E-Copy"
+        elif bool(getattr(doc_item, "hard_copy", False)):
+            download_cell = "Hard"
+        remarks = str(getattr(doc_item, "remarks", "") or public_share_issue or "")
         
         doc_data.append([
             str(idx),
@@ -111,7 +117,7 @@ def generate_transmittal_pdf(transmittal, project_name="MDR Project", watermark_
             doc_item.document_title[:40] + "..." if len(doc_item.document_title or "") > 40 else (doc_item.document_title or ""),
             ", ".join(copy_type),
             download_cell,
-            str(getattr(doc_item, "remarks", "") or ""),
+            remarks,
         ])
 
     # تنظیم عرض ستون‌ها

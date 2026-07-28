@@ -120,6 +120,33 @@ def test_material_estimate_workflow_and_request_warning() -> None:
     assert 'class="inventory-note"' in print_preview.text
     assert "یادآوری کنترل موجودی" in print_preview.text
     assert "قبل از تبدیل برآورد فوق به فرآیند تامین یا خرید" in print_preview.text
+    assert 'class="print-table-context"' in print_preview.text
+
+    second_payload = {
+        **payload,
+        "items": [
+            {
+                **payload["items"][0],
+                "technical_specs": "A3 ribbed - phase 2",
+                "estimated_quantity": 5,
+                "usage_location": "Location B",
+            }
+        ],
+    }
+    second_created = client.post("/api/v1/material-estimates/create", json=second_payload, headers=contractor_headers)  # type: ignore[arg-type]
+    assert second_created.status_code == 200, second_created.text
+    second_estimate = second_created.json().get("data") or {}
+    second_estimate_id = int(second_estimate.get("id") or 0)
+    batch_print = client.get(
+        f"/api/v1/material-estimates/print-preview?ids={estimate_id},{second_estimate_id}",
+        headers=consultant_headers,  # type: ignore[arg-type]
+    )
+    assert batch_print.status_code == 200, batch_print.text
+    assert "چاپ گروهی برآورد کلی مصالح" in batch_print.text
+    assert "2 برآورد" in batch_print.text
+    assert 'class="page batch-page"' in batch_print.text
+    assert str(approved_data.get("estimate_no") or "") in batch_print.text
+    assert str(second_estimate.get("estimate_no") or "") in batch_print.text
 
     request = _create_request(
         contractor_headers,  # type: ignore[arg-type]

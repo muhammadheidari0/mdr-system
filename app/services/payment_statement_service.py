@@ -28,6 +28,7 @@ STATEMENT_STATUSES = {"DRAFT", "SUBMITTED", "APPROVED", "CANCELLED"}
 ACTIVE_STATEMENT_STATUSES = {"DRAFT", "SUBMITTED", "APPROVED"}
 LOCKING_STATEMENT_STATUSES = {"SUBMITTED", "APPROVED"}
 SOURCE_STATUS_FILTERS = {"READY", "MEASURED", "RESERVED", "MISSING_QUANTITY", "DRAFT", "ALL"}
+DRAFTABLE_SOURCE_STATUSES = {"READY", "MEASURED"}
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,10 @@ def _source_status(measurement_status: Any, quantity: Any, reservation: dict[str
     return "DRAFT"
 
 
+def _is_draft_ready(source_status: Any, quantity: Any) -> bool:
+    return _upper(source_status) in DRAFTABLE_SOURCE_STATUSES and _safe_float(quantity) is not None
+
+
 def _source_verified_at_expr():
     return func.coalesce(
         ProjectControlActivityMeasurementState.measurement_updated_at,
@@ -212,8 +217,10 @@ def _source_query(db: Session, user: User, filters: dict[str, Any] | None = None
     source_status = _source_filter(query_filters.get("source_status"))
     measurement_status_expr = func.upper(func.coalesce(ProjectControlActivityMeasurementState.measurement_status, "DRAFT"))
     supervisor_has_quantity = ProjectControlActivityBoqMeasurement.supervisor_approved_quantity.is_not(None)
-    if source_status in {"READY", "RESERVED"}:
+    if source_status == "READY":
         query = query.filter(measurement_status_expr == "VERIFIED", supervisor_has_quantity)
+    elif source_status == "RESERVED":
+        query = query.filter(supervisor_has_quantity)
     elif source_status == "MEASURED":
         query = query.filter(measurement_status_expr == "MEASURED")
     elif source_status == "MISSING_QUANTITY":
@@ -338,14 +345,18 @@ def _payment_sources(
     wanted_keys = {_norm(key) for key in (source_keys or []) if _norm(key)}
     source_status_filter = _source_filter((filters or {}).get("source_status"))
     reserved = _reserved_source_map(db, filters)
+    source_query_filters = dict(filters or {})
+    if include_reserved and source_status_filter == "READY":
+        source_query_filters["source_status"] = "ALL"
     sources: list[PaymentSource] = []
-    for row in _source_query(db, user, filters).all():
+    for row in _source_query(db, user, source_query_filters).all():
         key = _source_key(row.project_code, row.discipline_code, row.measurement_key, row.payment_contract_item_id)
         if wanted_keys and key not in wanted_keys:
             continue
         reservation = reserved.get(key)
         quantity = _safe_float(row.quantity)
         source_status = _source_status(row.measurement_status, quantity, reservation)
+        is_draft_ready = _is_draft_ready(source_status, quantity)
         if source_status_filter == "READY" and source_status != "READY":
             if not (include_reserved and source_status == "RESERVED"):
                 continue
@@ -388,7 +399,7 @@ def _payment_sources(
                 measurement_status=_upper(row.measurement_status) or "DRAFT",
                 qc_status=_upper(row.qc_status) or None,
                 source_status=source_status,
-                is_draft_ready=source_status == "READY",
+                is_draft_ready=is_draft_ready,
                 verified_at=row.verified_at if isinstance(row.verified_at, datetime) else None,
                 verified_by_user_id=int(row.verified_by_user_id or 0) or None,
                 reserved_statement_id=reservation.get("statement_id") if reservation else None,
@@ -622,9 +633,13 @@ def create_statement(
         if payload.get(key) not in (None, ""):
             filters[key] = payload.get(key)
     source_keys = [str(item or "").strip() for item in payload.get("source_keys") or [] if str(item or "").strip()]
-    sources = _payment_sources(db, user, filters=filters, include_reserved=False, source_keys=source_keys)
+    sources = [
+        source
+        for source in _payment_sources(db, user, filters=filters, include_reserved=False, source_keys=source_keys)
+        if source.is_draft_ready
+    ]
     if not sources:
-        raise HTTPException(status_code=400, detail="No verified, unreserved payment sources are eligible for this statement.")
+        raise HTTPException(status_code=400, detail="No draft-ready, unreserved payment sources are eligible for this statement.")
 
     project_codes = {source.project_code for source in sources}
     contract_ids = {int(source.organization_contract_id or 0) for source in sources}

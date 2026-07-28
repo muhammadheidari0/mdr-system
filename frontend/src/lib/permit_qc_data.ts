@@ -18,6 +18,16 @@ export interface PermitQcListQuery {
   date_to?: string;
 }
 
+export interface PermitQcPrintPreviewOptions {
+  printMode?: "full" | "stations" | "summary" | string;
+  stationIds?: number[];
+}
+
+export interface PermitQcDownloadResult {
+  blob: Blob;
+  fileName: string;
+}
+
 export interface PermitQcDataBridge {
   requestJson(url: string, init: RequestInit | undefined, deps: PermitQcHttpDeps): Promise<unknown>;
   catalog(moduleKey: string, query: Record<string, unknown> | undefined, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
@@ -37,8 +47,14 @@ export interface PermitQcDataBridge {
   syncStationDocuments(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   review(permitId: number, payload: Record<string, unknown>, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
   reject(permitId: number, note: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
-  previewPrint(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<{ html: string; fileName: string }>;
+  previewPrint(
+    permitId: number,
+    moduleKey: string,
+    deps: PermitQcHttpDeps,
+    options?: PermitQcPrintPreviewOptions
+  ): Promise<{ html: string; fileName: string }>;
   listAttachments(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  downloadAttachment(attachmentId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<PermitQcDownloadResult>;
   uploadAttachment(
     permitId: number,
     moduleKey: string,
@@ -49,6 +65,13 @@ export interface PermitQcDataBridge {
     permitId: number,
     moduleKey: string,
     attachmentId: number,
+    deps: PermitQcHttpDeps
+  ): Promise<Record<string, unknown>>;
+  listActivities(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
+  saveActivities(
+    permitId: number,
+    moduleKey: string,
+    activityCatalogIds: number[],
     deps: PermitQcHttpDeps
   ): Promise<Record<string, unknown>>;
   timeline(permitId: number, moduleKey: string, deps: PermitQcHttpDeps): Promise<Record<string, unknown>>;
@@ -144,6 +167,38 @@ async function requestText(url: string, init: RequestInit | undefined, deps: Per
     throw new Error(detail || `Request failed (${response.status})`);
   }
   return response.text();
+}
+
+function contentDispositionFileName(value: string | null, fallback: string): string {
+  const header = String(value || "");
+  const utfMatch = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utfMatch?.[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].trim().replace(/^"|"$/g, "")) || fallback;
+    } catch {
+      return utfMatch[1].trim().replace(/^"|"$/g, "") || fallback;
+    }
+  }
+  const plainMatch = header.match(/filename="?([^";]+)"?/i);
+  return plainMatch?.[1]?.trim() || fallback;
+}
+
+async function requestBlob(
+  url: string,
+  init: RequestInit | undefined,
+  deps: PermitQcHttpDeps,
+  fallbackFileName: string
+): Promise<PermitQcDownloadResult> {
+  const response = await deps.fetch(url, init);
+  if (!response.ok) {
+    const body = asRecord(await parseJsonSafe(response.clone()));
+    const detail = String(body.detail || body.message || "").trim();
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
+  return {
+    blob: await response.blob(),
+    fileName: contentDispositionFileName(response.headers.get("content-disposition"), fallbackFileName),
+  };
 }
 
 async function catalog(
@@ -326,17 +381,29 @@ async function reject(permitId: number, note: string, deps: PermitQcHttpDeps): P
 async function previewPrint(
   permitId: number,
   moduleKey: string,
-  deps: PermitQcHttpDeps
+  deps: PermitQcHttpDeps,
+  options?: PermitQcPrintPreviewOptions
 ): Promise<{ html: string; fileName: string }> {
   const id = Math.max(0, Number(permitId) || 0);
   const module = String(moduleKey || "contractor").trim() || "contractor";
+  const mode = String(options?.printMode || "full").trim() || "full";
+  const stationIds = Array.isArray(options?.stationIds)
+    ? options.stationIds
+        .map((value) => Math.max(0, Number(value) || 0))
+        .filter((value) => value > 0)
+        .join(",")
+    : "";
   return {
     html: await requestText(
-      `/api/v1/permit-qc/${id}/print-preview${toQuery({ module_key: module })}`,
+      `/api/v1/permit-qc/${id}/print-preview${toQuery({
+        module_key: module,
+        print_mode: mode,
+        station_ids: stationIds,
+      })}`,
       undefined,
       deps
     ),
-    fileName: `Permit_QC_${id}.html`,
+    fileName: `Permit_QC_${id}_${mode}.html`,
   };
 }
 
@@ -352,6 +419,21 @@ async function listAttachments(
       undefined,
       deps
     )
+  );
+}
+
+async function downloadAttachment(
+  attachmentId: number,
+  moduleKey: string,
+  deps: PermitQcHttpDeps
+): Promise<PermitQcDownloadResult> {
+  const id = Math.max(0, Number(attachmentId) || 0);
+  const module = String(moduleKey || "contractor").trim() || "contractor";
+  return requestBlob(
+    `/api/v1/permit-qc/attachments/${id}/download${toQuery({ module_key: module })}`,
+    undefined,
+    deps,
+    `permit-qc-attachment-${id}`
   );
 }
 
@@ -390,6 +472,37 @@ async function deleteAttachment(
         attachment_id: aid,
       })}`,
       { method: "DELETE" },
+      deps
+    )
+  );
+}
+
+async function listActivities(
+  permitId: number,
+  moduleKey: string,
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
+  const id = Math.max(0, Number(permitId) || 0);
+  return asRecord(
+    await requestJson(`/api/v1/permit-qc/${id}/activities${toQuery({ module_key: moduleKey })}`, undefined, deps)
+  );
+}
+
+async function saveActivities(
+  permitId: number,
+  moduleKey: string,
+  activityCatalogIds: number[],
+  deps: PermitQcHttpDeps
+): Promise<Record<string, unknown>> {
+  const id = Math.max(0, Number(permitId) || 0);
+  return asRecord(
+    await requestJson(
+      `/api/v1/permit-qc/${id}/activities${toQuery({ module_key: moduleKey })}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activity_catalog_ids: activityCatalogIds }),
+      },
       deps
     )
   );
@@ -612,8 +725,11 @@ export function createPermitQcDataBridge(): PermitQcDataBridge {
     reject,
     previewPrint,
     listAttachments,
+    downloadAttachment,
     uploadAttachment,
     deleteAttachment,
+    listActivities,
+    saveActivities,
     timeline,
     assignmentPreview,
     topics,

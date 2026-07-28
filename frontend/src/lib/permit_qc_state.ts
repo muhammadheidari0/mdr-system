@@ -342,7 +342,7 @@ function renderStationDocuments(
                       ? attachments
                           .map((attachment) => {
                             const attachmentId = Number(attachment.id || 0);
-                            return `<a href="/api/v1/permit-qc/attachments/${attachmentId}/download?module_key=${esc(module)}" target="_blank" rel="noopener">${esc(attachment.file_name || "فایل")}</a>`;
+                            return `<button type="button" class="permit-qc-attachment-download" data-pqc-action="download-attachment" data-pqc-module="${esc(module)}" data-pqc-attachment-id="${attachmentId}">${esc(attachment.file_name || "فایل")}</button>`;
                           })
                           .join("")
                       : `<span class="permit-qc-muted-text">${isMissing ? "مدرک الزامی پیوست نشده است." : "فایلی پیوست نشده است."}</span>`
@@ -354,6 +354,7 @@ function renderStationDocuments(
                   <div class="permit-qc-station-document-upload">
                     <input type="file" data-pqc-station-document-file="${docId}" aria-label="پیوست مدرک QC">
                     <button type="button" class="btn-archive-icon" data-pqc-action="upload-station-document" data-pqc-station-id="${stationId}" data-pqc-station-document-id="${docId}">پیوست مدرک</button>
+                    <span class="permit-qc-station-document-upload-status" data-pqc-station-document-upload-status hidden></span>
                   </div>
                 `
                     : ""

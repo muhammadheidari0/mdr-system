@@ -388,17 +388,18 @@ function renderEstimateRows(root: HTMLElement, key: string, moduleKey: string): 
   const tbody = q(root, "[data-me-tbody]");
   if (!tbody) return;
   if (state[key]?.estimateLoading) {
-    tbody.innerHTML = `<tr><td colspan="8"><div class="mr-state-row"><span class="material-icons-round">sync</span>Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Ø¨Ø±Ø¢ÙˆØ±Ø¯Ù‡Ø§...</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9"><div class="mr-state-row"><span class="material-icons-round">sync</span>Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ Ø¨Ø±Ø¢ÙˆØ±Ø¯Ù‡Ø§...</div></td></tr>`;
     return;
   }
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="8"><div class="mr-state-row is-empty"><span class="material-icons-round">summarize</span><strong>Ø¨Ø±Ø¢ÙˆØ±Ø¯ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª</strong><small>Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­ Ø±Ø§ Ø§Ø² Ø¯Ú©Ù…Ù‡ Ø¨Ø§Ù„Ø§ Ø«Ø¨Øª Ú©Ù†ÛŒØ¯.</small></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9"><div class="mr-state-row is-empty"><span class="material-icons-round">summarize</span><strong>Ø¨Ø±Ø¢ÙˆØ±Ø¯ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª</strong><small>Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­ Ø±Ø§ Ø§Ø² Ø¯Ú©Ù…Ù‡ Ø¨Ø§Ù„Ø§ Ø«Ø¨Øª Ú©Ù†ÛŒØ¯.</small></div></td></tr>`;
     return;
   }
   tbody.innerHTML = rows.map((row) => {
     const status = upper(row.status_code);
     return `
       <tr class="mr-list-row" data-me-row data-id="${esc(row.id)}">
+        <td data-label="انتخاب"><input type="checkbox" data-me-select value="${esc(row.id)}" aria-label="انتخاب برآورد ${esc(row.estimate_no)}"></td>
         <td data-label="Ø´Ù…Ø§Ø±Ù‡"><strong class="mono">${esc(row.estimate_no)}</strong><small>${esc(row.contract_number || "")}</small></td>
         <td data-label="Ù¾Ø±ÙˆÚ˜Ù‡">${esc(row.project_code || "-")}</td>
         <td data-label="Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±">${esc(row.organization_name || "-")}</td>
@@ -449,16 +450,19 @@ function renderShell(root: HTMLElement, key: string, moduleKey: string, deps: Ma
         <section class="mr-table-card">
           <div class="mr-table-head">
             <div><strong>Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</strong><small>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø± Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ø±Ø§ Ø«Ø¨Øª Ù…ÛŒâ€ŒÚ©Ù†Ø¯ Ùˆ Ù…Ø´Ø§ÙˆØ± Ù…Ù‚Ø¯Ø§Ø± ØªØ§ÛŒÛŒØ¯ÛŒ Ø±Ø§ Ø¨Ø±Ø±Ø³ÛŒ Ù…ÛŒâ€ŒÚ©Ù†Ø¯.</small></div>
-            <div>${canCreate ? `<button type="button" class="btn btn-primary" data-me-action="new"><span class="material-icons-round">add</span> Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</button>` : ""}</div>
+            <div class="mr-table-actions">
+              <button type="button" class="btn" data-me-action="print-selected"><span class="material-icons-round">print</span> چاپ انتخاب‌شده</button>
+              ${canCreate ? `<button type="button" class="btn btn-primary" data-me-action="new"><span class="material-icons-round">add</span> Ø¨Ø±Ø¢ÙˆØ±Ø¯ Ú©Ù„ÛŒ Ù…ØµØ§Ù„Ø­</button>` : ""}
+            </div>
           </div>
           <div class="mr-table-wrap">
             <table class="mr-table">
               <thead>
                 <tr>
-                  <th>Ø´Ù…Ø§Ø±Ù‡</th><th>Ù¾Ø±ÙˆÚ˜Ù‡</th><th>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</th><th>ÙˆØ¶Ø¹ÛŒØª</th><th>Ø¢ÛŒØªÙ…</th><th>ØªØ§Ø±ÛŒØ®</th><th>Ù…Ø´Ø§ÙˆØ±</th><th>Ø¹Ù…Ù„ÛŒØ§Øª</th>
+                  <th><input type="checkbox" data-me-select-all aria-label="انتخاب همه برآوردها"></th><th>Ø´Ù…Ø§Ø±Ù‡</th><th>Ù¾Ø±ÙˆÚ˜Ù‡</th><th>Ù¾ÛŒÙ…Ø§Ù†Ú©Ø§Ø±</th><th>ÙˆØ¶Ø¹ÛŒØª</th><th>Ø¢ÛŒØªÙ…</th><th>ØªØ§Ø±ÛŒØ®</th><th>Ù…Ø´Ø§ÙˆØ±</th><th>Ø¹Ù…Ù„ÛŒØ§Øª</th>
                 </tr>
               </thead>
-              <tbody data-me-tbody><tr><td colspan="8"><div class="mr-state-row"><span class="material-icons-round">sync</span>Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ...</div></td></tr></tbody>
+              <tbody data-me-tbody><tr><td colspan="9"><div class="mr-state-row"><span class="material-icons-round">sync</span>Ø¯Ø± Ø­Ø§Ù„ Ø¨Ø§Ø±Ú¯Ø°Ø§Ø±ÛŒ...</div></td></tr></tbody>
             </table>
           </div>
         </section>
@@ -1600,6 +1604,35 @@ async function openEstimatePrintPreview(deps: MaterialRequestsUiDeps, id: number
   popup.document.close();
   popup.focus();
 }
+async function openEstimateBatchPrintPreview(deps: MaterialRequestsUiDeps, ids: number[]): Promise<void> {
+  const cleanIds = Array.from(new Set(ids.map((id) => Number(id || 0)).filter((id) => id > 0)));
+  if (!cleanIds.length) {
+    deps.showToast("حداقل یک برآورد را برای چاپ انتخاب کنید.", "error");
+    return;
+  }
+  const popup = window.open("", "_blank", "width=1100,height=900");
+  if (!popup) {
+    deps.showToast("مرورگر اجازه باز کردن پنجره چاپ را نداد.", "error");
+    return;
+  }
+  popup.document.open();
+  popup.document.write("<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>چاپ گروهی برآورد مصالح</title></head><body style=\"font-family:Tahoma,Arial,sans-serif;padding:24px\">در حال بارگذاری چاپ گروهی برآوردها...</body></html>");
+  popup.document.close();
+  const params = new URLSearchParams();
+  params.set("ids", cleanIds.join(","));
+  const response = await deps.fetch(`/api/v1/material-estimates/print-preview?${params.toString()}`);
+  const html = await response.text();
+  if (!response.ok) {
+    popup.document.open();
+    popup.document.write(`<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خطا در چاپ گروهی برآورد</title></head><body style="font-family:Tahoma,Arial,sans-serif;padding:24px"><pre style="white-space:pre-wrap">${esc(html || "خطا در بارگذاری چاپ گروهی برآورد")}</pre></body></html>`);
+    popup.document.close();
+    throw new Error("چاپ گروهی برآورد بارگذاری نشد.");
+  }
+  popup.document.open();
+  popup.document.write(html);
+  popup.document.close();
+  popup.focus();
+}
 async function loadDetailExtras(root: HTMLElement, key: string, deps: MaterialRequestsUiDeps, id: number): Promise<void> {
   const [timeline, comments, attachments] = await Promise.all([
     fetchJson(deps, `/api/v1/material-requests/${id}/timeline`).catch(() => ({ data: [] })),
@@ -1916,6 +1949,14 @@ function bindRoot(root: HTMLElement, key: string, moduleKey: string, deps: Mater
     }
     const row = target?.closest?.("[data-me-row]") as HTMLElement | null;
     const actionEl = target?.closest?.("[data-me-action]") as HTMLElement | null;
+    const selectAll = target?.closest?.("[data-me-select-all]") as HTMLInputElement | null;
+    if (selectAll) {
+      qa(root, "[data-me-select]").forEach((node) => {
+        if (node instanceof HTMLInputElement) node.checked = selectAll.checked;
+      });
+      return;
+    }
+    if (target?.closest?.("[data-me-select]")) return;
     if (!actionEl && row?.dataset.id) {
       void openEstimateDrawer(root, key, moduleKey, deps, "detail", Number(row.dataset.id));
       return;
@@ -1943,6 +1984,13 @@ function bindRoot(root: HTMLElement, key: string, moduleKey: string, deps: Mater
         const targetId = Number(id || state[key]?.estimateCurrent?.id || 0);
         if (targetId) return openEstimatePrintPreview(deps, targetId);
         return null;
+      }
+      if (action === "print-selected") {
+        const ids = qa(root, "[data-me-select]")
+          .filter((node) => node instanceof HTMLInputElement && node.checked)
+          .map((node) => Number((node as HTMLInputElement).value || 0))
+          .filter((value) => value > 0);
+        return openEstimateBatchPrintPreview(deps, ids);
       }
       if (action === "save") return saveEstimateCurrent(root, key, moduleKey, deps);
       if (action === "submit") return submitEstimateCurrent(root, key, moduleKey, deps);

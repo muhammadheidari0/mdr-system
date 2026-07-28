@@ -38,6 +38,7 @@ const PAYMENT_BOQ_DIMENSION_FIELDS = [
   "measurement_height",
   "measurement_width",
   "measurement_unit_weight",
+  "deduction_quantity",
 ];
 const ACTIVITY_QC_FEEDBACK_SELECTOR = "[data-pcm-qc-feedback-station], [data-pcm-qc-feedback-status]";
 const PC_INTERACTIVE_SELECTOR = `${MEASUREMENT_FIELD_SELECTOR}, ${PAYMENT_BOQ_FIELD_SELECTOR}, ${ACTIVITY_QC_FEEDBACK_SELECTOR}`;
@@ -1185,9 +1186,9 @@ function renderPaymentBoqPanel(row: any, locked: boolean, colspan = 12): string 
   const waiting = row?.boq_items_loaded === false && !Array.isArray(row?.boq_items);
   const errorMessage = String(row?.boq_items_error || "").trim();
   const body = errorMessage
-    ? `<tr><td colspan="13" class="muted"><span class="module-crud-status is-danger">خطا</span> ${esc(errorMessage)}</td></tr>`
+    ? `<tr><td colspan="14" class="muted"><span class="module-crud-status is-danger">خطا</span> ${esc(errorMessage)}</td></tr>`
     : loading || waiting
-    ? `<tr><td colspan="13" class="muted">${loading ? "در حال دریافت جزئیات BOQ..." : "برای نمایش جزئیات BOQ چند لحظه صبر کنید."}</td></tr>`
+    ? `<tr><td colspan="14" class="muted">${loading ? "در حال دریافت جزئیات BOQ..." : "برای نمایش جزئیات BOQ چند لحظه صبر کنید."}</td></tr>`
     : items.map((item) => {
         const warnings = String(item?.warnings || "").trim();
         return `
@@ -1202,6 +1203,7 @@ function renderPaymentBoqPanel(row: any, locked: boolean, colspan = 12): string 
             <td>${paymentBoqDimensionInput(row, item, "measurement_height", disabledAttr)}</td>
             <td>${paymentBoqDimensionInput(row, item, "measurement_width", disabledAttr)}</td>
             <td>${paymentBoqDimensionInput(row, item, "measurement_unit_weight", disabledAttr)}</td>
+            <td>${paymentBoqDimensionInput(row, item, "deduction_quantity", disabledAttr)}</td>
             <td><input class="form-control compact-input" type="number" data-pcw-boq-calculated="supervisor_approved_quantity" value="${esc(inputValue(item?.supervisor_approved_quantity))}" readonly disabled></td>
             <td><b>${esc(item?.gross_amount ?? "-")}</b></td>
             <td>
@@ -1210,7 +1212,7 @@ function renderPaymentBoqPanel(row: any, locked: boolean, colspan = 12): string 
             </td>
           </tr>
         `;
-      }).join("") || `<tr><td colspan="13" class="muted">BOQ تخصیص ندارد.</td></tr>`;
+      }).join("") || `<tr><td colspan="14" class="muted">BOQ تخصیص ندارد.</td></tr>`;
   return `
     <tr class="pc-payment-boq-detail" data-pcw-detail-for="${esc(paymentActivityKey(row))}">
       <td colspan="${esc(colspan)}">
@@ -1221,7 +1223,7 @@ function renderPaymentBoqPanel(row: any, locked: boolean, colspan = 12): string 
               <tr>
                 <th>کد BOQ</th><th>شرح</th><th>واحد</th><th>مقدار پیمان</th><th>نرخ</th>
                 <th>تعداد</th><th>طول</th><th>ارتفاع</th><th>عرض</th><th>وزن واحد</th>
-                <th>مقدار سرپرست</th><th>مبلغ</th><th>وضعیت</th>
+                <th>کسر مقدار</th><th>مقدار سرپرست</th><th>مبلغ</th><th>وضعیت</th>
               </tr>
             </thead>
             <tbody>

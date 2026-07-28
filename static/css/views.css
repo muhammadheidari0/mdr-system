@@ -5594,6 +5594,11 @@ body.permit-qc-drawer-open {
     background: #fff7ed;
 }
 
+.permit-qc-station-document.is-uploading {
+    border-color: #93c5fd;
+    background: #eff6ff;
+}
+
 .permit-qc-station-document-main {
     display: flex;
     align-items: center;
@@ -5619,12 +5624,54 @@ body.permit-qc-drawer-open {
     text-decoration: none;
 }
 
+.permit-qc-station-document-files .permit-qc-attachment-download {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #1d4ed8;
+    cursor: pointer;
+    font: inherit;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.permit-qc-station-document-files .permit-qc-attachment-download:hover {
+    text-decoration: underline;
+}
+
 .permit-qc-station-document-upload {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
     margin-top: 8px;
+}
+
+.permit-qc-station-document-upload-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #1d4ed8;
+    font-size: 0.78rem;
+    font-weight: 800;
+}
+
+.permit-qc-station-document-upload-status::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    border: 2px solid #bfdbfe;
+    border-top-color: #2563eb;
+    border-radius: 999px;
+    animation: spin 0.75s linear infinite;
+}
+
+.permit-qc-station-document-upload-status.is-error {
+    color: #dc2626;
+}
+
+.permit-qc-station-document-upload-status.is-error::before {
+    display: none;
 }
 
 .permit-qc-doc-suggestions {
@@ -5727,6 +5774,113 @@ body.permit-qc-drawer-open {
     background: #ffffff;
 }
 
+.permit-qc-print-options {
+    height: 100%;
+    overflow: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.permit-qc-print-options-head,
+.permit-qc-print-station-picker-head,
+.permit-qc-print-options-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.permit-qc-print-options-head strong,
+.permit-qc-print-station-picker-head strong {
+    color: #0f172a;
+    font-size: 0.95rem;
+    font-weight: 900;
+}
+
+.permit-qc-print-options-head span,
+.permit-qc-print-station-picker-head span {
+    color: #64748b;
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+
+.permit-qc-print-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.permit-qc-print-mode-card {
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    background: #ffffff;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 9px;
+    cursor: pointer;
+}
+
+.permit-qc-print-mode-card input {
+    margin-top: 3px;
+}
+
+.permit-qc-print-mode-card strong {
+    color: #1e3a8a;
+    font-size: 0.9rem;
+    font-weight: 900;
+}
+
+.permit-qc-print-mode-card span {
+    grid-column: 2;
+    color: #475569;
+    line-height: 1.7;
+    font-size: 0.78rem;
+}
+
+.permit-qc-print-station-picker {
+    border: 1px solid #dbeafe;
+    border-radius: 8px;
+    background: #ffffff;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.permit-qc-print-station-picker .module-crud-table-wrap {
+    max-height: 360px;
+    overflow: auto;
+}
+
+.permit-qc-print-options-actions {
+    justify-content: flex-start;
+}
+
+.permit-qc-attachment-download {
+    border: 0;
+    background: transparent;
+    color: #1d4ed8;
+    padding: 0;
+    cursor: pointer;
+    font: inherit;
+    font-weight: 800;
+    text-align: inherit;
+}
+
+.permit-qc-attachment-download:hover {
+    text-decoration: underline;
+}
+
+@media (max-width: 900px) {
+    .permit-qc-print-mode-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 .permit-qc-empty {
     border: 1px dashed #cbd5e1;
     border-radius: 8px;
@@ -5734,6 +5888,96 @@ body.permit-qc-drawer-open {
     padding: 10px;
     color: #64748b;
     font-size: 0.85rem;
+}
+
+.permit-qc-activity-scope-host {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.permit-qc-activity-scope-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.permit-qc-activity-scope-summary,
+.permit-qc-activity-scope-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.permit-qc-activity-scope-summary span {
+    border: 1px solid #dbeafe;
+    border-radius: 999px;
+    background: #eff6ff;
+    color: #1e40af;
+    padding: 5px 9px;
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+
+.permit-qc-activity-scope-actions .module-crud-input {
+    min-width: min(280px, 100%);
+}
+
+.permit-qc-activity-scope-table-wrap {
+    max-height: 460px;
+    overflow: auto;
+}
+
+.permit-qc-activity-select-col {
+    width: 64px;
+}
+
+.permit-qc-activity-select-all {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.permit-qc-activity-select-all input {
+    margin: 0;
+}
+
+.permit-qc-activity-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #bfdbfe;
+    border-radius: 999px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    padding: 3px 8px;
+    font-size: 0.76rem;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.permit-qc-activity-badge.is-consultant {
+    border-color: #bbf7d0;
+    background: #f0fdf4;
+    color: #15803d;
+}
+
+.permit-qc-activity-badge.is-muted {
+    border-color: #e2e8f0;
+    background: #f8fafc;
+    color: #64748b;
+}
+
+.permit-qc-activity-badge.is-locked {
+    border-color: #fed7aa;
+    background: #fff7ed;
+    color: #c2410c;
 }
 
 .permit-qc-template-shell {
@@ -18873,6 +19117,14 @@ body.mr-drawer-open {
     font-size: 0.84rem;
 }
 
+.material-requests-root .mr-table-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 .material-requests-root .mr-table-wrap {
     width: 100%;
     overflow-x: auto;
@@ -19878,11 +20130,13 @@ body.mr-drawer-open {
     }
 
     .material-requests-root .mr-hero-actions,
+    .material-requests-root .mr-table-actions,
     .material-requests-root .mr-footer-actions {
         width: 100%;
     }
 
     .material-requests-root .mr-hero-actions .btn,
+    .material-requests-root .mr-table-actions .btn,
     .material-requests-root .mr-footer-actions .btn {
         flex: 1 1 auto;
     }

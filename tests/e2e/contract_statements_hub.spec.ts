@@ -50,7 +50,8 @@ async function waitForSelectOption(page: Page, selector: string, value: string):
 async function seedVerifiedPaymentSource(
   request: APIRequestContext,
   baseUrl: string,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  options: { verify?: boolean } = {}
 ): Promise<ContractStatementContext> {
   const jsonHeaders = { ...headers, "Content-Type": "application/json" };
   const projectCode = uniqueCode("CSP", 10);
@@ -205,24 +206,28 @@ async function seedVerifiedPaymentSource(
     "contract statements boq quantity patch"
   );
 
-  await expectOkJson(
-    await request.post(`${baseUrl}/api/v1/project-control/activity-measurements/${rowId}/transition`, {
-      headers: jsonHeaders,
-      data: { target: "VERIFIED" },
-    }),
-    "contract statements measurement verify"
-  );
+  if (options.verify !== false) {
+    await expectOkJson(
+      await request.post(`${baseUrl}/api/v1/project-control/activity-measurements/${rowId}/transition`, {
+        headers: jsonHeaders,
+        data: { target: "VERIFIED" },
+      }),
+      "contract statements measurement verify"
+    );
+  }
 
   return { projectCode, disciplineCode, organizationId, contractId, organizationName, contractNumber, activityCode, paymentItemId };
 }
 
-async function openContractsHub(page: Page, context: ContractStatementContext): Promise<void> {
+async function openContractsHub(page: Page, context: ContractStatementContext, sourceStatus = "READY"): Promise<void> {
   await navigateToView(page, "view-contracts", '[data-nav-target="view-contracts"]');
   const root = page.locator(".contract-statements-root");
   await expect(root).toBeVisible({ timeout: 20_000 });
   await page.locator("[data-nav-target='view-contracts-settings']").click();
   await expect(page.locator("#view-contracts-settings")).toBeVisible({ timeout: 20_000 });
   await expect(page.locator("#view-contracts-settings")).toContainText("تنظیمات داخلی قراردادها و صورت‌وضعیت‌ها");
+  await expect(page.locator("#view-contracts-settings [data-contracts-settings-tab='payment-boq']")).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#contractsPaymentBoqRoot")).toContainText("BOQ صورت‌وضعیت", { timeout: 20_000 });
   await page.locator("#view-contracts-settings [data-nav-target='view-contracts']").click();
   await expect(root).toBeVisible({ timeout: 20_000 });
   await waitForSelectOption(page, ".contract-statements-root [data-cs-filter='project']", context.projectCode);
@@ -233,8 +238,16 @@ async function openContractsHub(page: Page, context: ContractStatementContext): 
   await root.locator("[data-cs-filter='contract']").selectOption(String(context.contractId));
   await root.locator("[data-cs-filter='search']").fill(context.activityCode);
   await root.locator("[data-cs-action='run']").click();
+  if (sourceStatus !== "READY") {
+    await root.locator("[data-cs-tab='eligible']").click();
+    await expect(root.locator(`[data-cs-source-status='${sourceStatus}']`)).toBeVisible({ timeout: 20_000 });
+    await root.locator(`[data-cs-source-status='${sourceStatus}']`).click();
+  }
   await expect(root.locator("[data-cs-table]")).toContainText(context.activityCode, { timeout: 20_000 });
-  await expect(root.locator("[data-cs-table]")).toContainText("منابع آماده صورت‌وضعیت", { timeout: 20_000 });
+  await expect(root.locator("[data-cs-table]")).toContainText(
+    sourceStatus === "READY" ? "منابع آماده صورت‌وضعیت" : "منابع صورت‌وضعیت",
+    { timeout: 20_000 }
+  );
 }
 
 test("contracts hub creates a draft from eligible sources and shows statement drawer workflow", async ({
@@ -293,4 +306,31 @@ test("contracts hub creates a draft from eligible sources and shows statement dr
   );
   await root.locator(".cs-drawer-shell [data-cs-action='download-csv']").click();
   expect((await csvResponse).ok(), await (await csvResponse).text()).toBeTruthy();
+});
+
+test("contracts hub creates a draft from measured sources", async ({ page, request, baseURL }) => {
+  const resolvedBaseUrl = resolveBaseUrl(baseURL);
+  const token = await apiLoginToken(request, resolvedBaseUrl);
+  const headers = bearerHeaders(token);
+  const context = await seedVerifiedPaymentSource(request, resolvedBaseUrl, headers, { verify: false });
+
+  await seedAuthToken(page, request, resolvedBaseUrl);
+  await page.goto("/");
+  await openContractsHub(page, context, "MEASURED");
+
+  const root = page.locator(".contract-statements-root");
+  const table = root.locator("[data-cs-table]");
+  await expect(table).toContainText("اندازه‌گیری‌شده", { timeout: 20_000 });
+  await expect(table).toContainText("PENDING_VERIFY", { timeout: 20_000 });
+  await table.locator("input[data-cs-source-key]").first().check();
+  await expect(root.locator(".cs-selection-bar")).toContainText("۱ منبع انتخاب شده");
+
+  const createResponse = page.waitForResponse(
+    (response) => response.url().includes("/api/v1/payment-statements") && response.request().method() === "POST",
+    { timeout: 20_000 }
+  );
+  await root.locator("[data-cs-action='create-draft']").click();
+  expect((await createResponse).ok(), await (await createResponse).text()).toBeTruthy();
+  await expect(table).toContainText("صورت‌وضعیت‌ها", { timeout: 20_000 });
+  await expect(root.locator(".cs-drawer-shell")).toContainText("E2E payment statement BOQ", { timeout: 20_000 });
 });

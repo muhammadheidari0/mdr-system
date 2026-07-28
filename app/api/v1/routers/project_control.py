@@ -71,6 +71,7 @@ class PaymentWorkBoqMeasurementUpdateIn(BaseModel):
     measurement_height: Optional[float] = Field(default=None, ge=0)
     measurement_width: Optional[float] = Field(default=None, ge=0)
     measurement_unit_weight: Optional[float] = Field(default=None, ge=0)
+    deduction_quantity: Optional[float] = Field(default=None, ge=0)
 
 
 def _extract_bearer_token(request: Request) -> str:

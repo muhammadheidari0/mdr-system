@@ -4,9 +4,10 @@ import uuid
 
 from fastapi.testclient import TestClient
 
-from app.db.models import Discipline, Organization, OrganizationApprovalRoute, Project
+from app.db.models import Discipline, Organization, OrganizationApprovalRoute, PermitQcPermit, Project, SiteLogActivityCatalog
 from app.db.session import SessionLocal
 from app.main import app
+from app.services.permit_qc.activity_scope_service import list_permit_activity_scope
 from tests.auth_helpers import get_auth_headers
 
 
@@ -180,6 +181,75 @@ def _assign_template(
     assignment_id = int((assignment_res.json().get("data") or {}).get("id") or 0)
     assert assignment_id > 0
     return assignment_id
+
+
+def test_permit_qc_activity_scope_matches_display_floor_and_block_labels() -> None:
+    project_code = f"PA{uuid.uuid4().hex[:6]}".upper()
+    work_package = f"{project_code}-PKG004"
+    match_code = f"ACT{uuid.uuid4().hex[:6]}".upper()
+    other_floor_code = f"ACT{uuid.uuid4().hex[:6]}".upper()
+    other_block_code = f"ACT{uuid.uuid4().hex[:6]}".upper()
+
+    with SessionLocal() as db:
+        db.add(
+            Project(
+                code=project_code,
+                name_e=f"Activity Scope {project_code}",
+                name_p=f"Activity Scope {project_code}",
+                is_active=True,
+            )
+        )
+        db.add_all(
+            [
+                SiteLogActivityCatalog(
+                    project_code=project_code,
+                    activity_code=match_code,
+                    activity_title="Matched floor and block",
+                    work_package=work_package,
+                    floor="L15",
+                    default_location="A",
+                    is_active=True,
+                    sort_order=1,
+                ),
+                SiteLogActivityCatalog(
+                    project_code=project_code,
+                    activity_code=other_floor_code,
+                    activity_title="Wrong floor",
+                    work_package=work_package,
+                    floor="L14",
+                    default_location="A",
+                    is_active=True,
+                    sort_order=2,
+                ),
+                SiteLogActivityCatalog(
+                    project_code=project_code,
+                    activity_code=other_block_code,
+                    activity_title="Wrong block",
+                    work_package=work_package,
+                    floor="L15",
+                    default_location="B",
+                    is_active=True,
+                    sort_order=3,
+                ),
+            ]
+        )
+        db.commit()
+
+        permit = PermitQcPermit(
+            id=1_900_000_000 + int(uuid.uuid4().int % 1_000_000),
+            permit_no=f"{project_code}-PERMIT-SCOPE",
+            title="Display scope labels",
+            project_code=project_code,
+            discipline_code="PERMIT",
+            status_code="DRAFT",
+            work_package=work_package,
+            floor_label="L15 - طبقه پانزدهم",
+            wall_name="بلوک A",
+        )
+        result = list_permit_activity_scope(db, permit=permit, module_key="contractor")
+
+    codes = {str(row.get("activity_code") or "") for row in result.get("data") or []}
+    assert codes == {match_code}
 
 
 def test_permit_qc_create_does_not_require_discipline_code() -> None:
@@ -467,6 +537,14 @@ def test_permit_qc_core_flow_with_review_timeline_and_attachments() -> None:
         },
     )
     assert edit_locked_res.status_code == 409, edit_locked_res.text
+
+    oversize_upload_res = client.post(
+        f"/api/v1/permit-qc/{permit_id}/attachments",
+        headers=headers,
+        data={"module_key": "contractor", "file_kind": "attachment"},
+        files={"file": ("too_large.bin", b"x" * (25 * 1024 * 1024 + 1), "application/octet-stream")},
+    )
+    assert oversize_upload_res.status_code == 413, oversize_upload_res.text
 
     upload_res = client.post(
         f"/api/v1/permit-qc/{permit_id}/attachments",

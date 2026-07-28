@@ -104,19 +104,10 @@
         }
     }
 
-    function initPaymentBoqSettings() {
-        if (typeof window.initConsultantPaymentBoqSettings !== 'function') return;
-        const result = window.initConsultantPaymentBoqSettings(false);
-        if (result && typeof result.then === 'function') {
-            result.catch(() => {});
-        }
-    }
-
     function initConsultantModuleSettingsView() {
         bindConsultantSettingsTabs();
         bindConsultantOpenProjectTabs();
         initSiteLogActivityCatalogSettings();
-        initPaymentBoqSettings();
         initPermitQcTemplateSettings();
         if (typeof window.initSettingsIntegrations !== 'function') return;
         const result = window.initSettingsIntegrations();

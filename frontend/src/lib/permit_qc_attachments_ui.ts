@@ -65,7 +65,9 @@ function renderAttachmentSection(
           return `
             <div class="permit-qc-attachment-row">
               <div>
-                <a href="/api/v1/permit-qc/attachments/${id}/download?module_key=${module}" target="_blank" rel="noopener">${input.esc(row.file_name || "-")}</a>
+                <button type="button" class="permit-qc-attachment-download" data-pqc-action="download-attachment" data-pqc-module="${module}" data-pqc-attachment-id="${id}">
+                  ${input.esc(row.file_name || "-")}
+                </button>
                 <small>${scopeMeta(input, row)}</small>
               </div>
               ${deleteButton}

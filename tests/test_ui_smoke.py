@@ -460,9 +460,11 @@ def test_ui_smoke_consultant_module_settings_contains_openproject_operations() -
     assert 'id="view-consultant-settings"' in html
     assert 'data-consultant-settings-tab="openproject"' in html
     assert 'data-consultant-settings-tab="site-log-activity"' in html
+    assert 'data-consultant-settings-tab="payment-boq"' not in html
     assert 'data-consultant-settings-tab="permit-qc-template"' in html
     assert 'id="consultantOpenProjectOpsRoot"' in html
     assert 'id="consultantSiteLogActivityCatalogRoot"' in html
+    assert 'id="consultantPaymentBoqRoot"' not in html
     assert 'id="consultantPermitQcTemplateRoot"' in html
     assert 'data-op-tab="project-import"' in html
     assert 'data-op-tab="import"' in html
@@ -486,6 +488,17 @@ def test_ui_smoke_consultant_module_settings_contains_openproject_operations() -
     assert "data-activity-import-errors" in activity_runtime
     assert "generatedPmsTemplateCode" in activity_runtime
     assert 'data-pms-template-field="code" type="text"' not in activity_runtime
+
+
+def test_ui_smoke_contracts_module_settings_contains_payment_boq() -> None:
+    partial = client.get("/ui/partial/contracts-settings")
+    assert partial.status_code == 200, partial.text
+    html = partial.text
+    assert 'id="view-contracts-settings"' in html
+    assert 'data-contracts-settings-tab="payment-boq"' in html
+    assert 'data-contracts-settings-tab="overview"' in html
+    assert 'id="contractsPaymentBoqRoot"' in html
+    assert 'BOQ صورت‌وضعیت' in html
 
 
 def test_ui_smoke_contractor_module_settings_contains_report_catalog_shell() -> None:
@@ -586,7 +599,11 @@ def test_ui_smoke_permit_qc_tabs_present_in_contractor_and_consultant() -> None:
     assert "applyMaterialTypeaheadValue" in material_requests_ui
     assert "openPrintPreview" in material_requests_ui
     assert "openEstimatePrintPreview" in material_requests_ui
+    assert "openEstimateBatchPrintPreview" in material_requests_ui
     assert "/api/v1/material-estimates/${id}/print-preview" in material_requests_ui
+    assert "/api/v1/material-estimates/print-preview?" in material_requests_ui
+    assert 'data-me-action="print-selected"' in material_requests_ui
+    assert "data-me-select" in material_requests_ui
     assert "initShamsiDateInputs" in material_requests_ui
     assert "ensureDrawerShamsiInputs" in material_requests_ui
     assert "renderReadonlyDetail" in material_requests_ui

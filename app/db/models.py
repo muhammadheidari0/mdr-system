@@ -4567,6 +4567,9 @@ class PermitQcPermit(Base):
     events: Mapped[List["PermitQcPermitEvent"]] = relationship(
         back_populates="permit", cascade="all, delete-orphan"
     )
+    activity_scopes: Mapped[List["PermitQcPermitActivityScope"]] = relationship(
+        back_populates="permit", cascade="all, delete-orphan"
+    )
 
 
 class PermitQcPermitStation(Base):
@@ -4749,6 +4752,73 @@ class PermitQcPermitEvent(Base):
     created_by: Mapped["User | None"] = relationship("User", foreign_keys=[created_by_id])
 
 
+class PermitQcPermitActivityScope(Base):
+    __tablename__ = "permit_qc_permit_activity_scopes"
+    __table_args__ = (
+        UniqueConstraint(
+            "permit_id",
+            "activity_catalog_id",
+            name="uq_permit_qc_activity_scope_permit_catalog",
+        ),
+        Index("ix_permit_qc_activity_scope_permit", "permit_id"),
+        Index("ix_permit_qc_activity_scope_catalog", "activity_catalog_id"),
+        Index("ix_permit_qc_activity_scope_work", "project_code", "work_package", "floor_label"),
+        Index("ix_permit_qc_activity_scope_org", "organization_id", "organization_contract_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    permit_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("permit_qc_permits.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    activity_catalog_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("site_log_activity_catalog.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    activity_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    activity_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    project_code: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    organization_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    organization_contract_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("organization_contracts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    work_package: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    block_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    floor_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    default_unit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    default_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    direction_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contractor_selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    consultant_selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    contractor_selected_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    contractor_selected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    consultant_selected_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    consultant_selected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    permit: Mapped["PermitQcPermit"] = relationship(back_populates="activity_scopes")
+    activity_catalog: Mapped["SiteLogActivityCatalog | None"] = relationship("SiteLogActivityCatalog")
+    organization: Mapped["Organization | None"] = relationship("Organization", foreign_keys=[organization_id])
+    organization_contract: Mapped["OrganizationContract | None"] = relationship("OrganizationContract")
+    contractor_selected_by: Mapped["User | None"] = relationship(
+        "User", foreign_keys=[contractor_selected_by_id]
+    )
+    consultant_selected_by: Mapped["User | None"] = relationship(
+        "User", foreign_keys=[consultant_selected_by_id]
+    )
+
+
 class ProjectControlActivityQcFeedback(Base):
     __tablename__ = "project_control_activity_qc_feedback"
     __table_args__ = (
@@ -4919,6 +4989,7 @@ class ProjectControlActivityBoqMeasurement(Base):
     measurement_height: Mapped[float | None] = mapped_column(Float, nullable=True)
     measurement_width: Mapped[float | None] = mapped_column(Float, nullable=True)
     measurement_unit_weight: Mapped[float | None] = mapped_column(Float, nullable=True)
+    deduction_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
     status_code: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(

@@ -21,7 +21,8 @@
     };
 
     function root() {
-        return document.getElementById("consultantPaymentBoqRoot");
+        return document.getElementById("contractsPaymentBoqRoot")
+            || document.getElementById("consultantPaymentBoqRoot");
     }
 
     function esc(value) {
@@ -316,7 +317,7 @@
                     <div class="contractor-settings-drawer-header">
                         <div>
                             <h3>${Number(row.id || 0) > 0 ? "ویرایش آیتم BOQ" : "افزودن آیتم BOQ"}</h3>
-                            <p>آیتم‌های BOQ برای محاسبه کارکرد زنده کنترل پروژه استفاده می‌شوند.</p>
+                            <p>آیتم‌های BOQ برای کارکرد و صورت‌وضعیت قرارداد استفاده می‌شوند.</p>
                         </div>
                         <button type="button" class="btn-archive-icon" data-boq-action="close" title="بستن"><span class="material-icons-round">close</span></button>
                     </div>
@@ -358,7 +359,7 @@
                 <div class="payment-boq-header">
                     <div>
                         <h3 class="module-title"><span class="material-icons-round">request_quote</span> BOQ صورت‌وضعیت</h3>
-                        <p class="module-subtitle">تعریف آیتم‌های قابل پرداخت و نرخ‌های قرارداد برای گزارش زنده کارکرد مشاور.</p>
+                        <p class="module-subtitle">تعریف آیتم‌های قابل پرداخت و نرخ‌های قرارداد برای کارکرد و صورت‌وضعیت.</p>
                         <div class="payment-boq-header-meta">
                             <span>${esc(selectedProjectLabel())}</span>
                             <span>${esc(formatNumber(pagination.total ?? summary.total ?? 0, 0))} ردیف</span>
@@ -676,22 +677,24 @@
         state.bound = true;
     }
 
-    async function initConsultantPaymentBoqSettings(force = false) {
+    async function initPaymentBoqSettings(force = false) {
         bind();
         return load(force);
     }
 
-    window.initConsultantPaymentBoqSettings = initConsultantPaymentBoqSettings;
+    window.initPaymentBoqSettings = initPaymentBoqSettings;
+    window.initContractsPaymentBoqSettings = initPaymentBoqSettings;
+    window.initConsultantPaymentBoqSettings = initPaymentBoqSettings;
 
     if (window.AppEvents?.on) {
         window.AppEvents.on("view:activated", ({ viewId }) => {
-            if (String(viewId || "").trim() === "view-consultant-settings") {
-                void initConsultantPaymentBoqSettings(false);
+            if (String(viewId || "").trim() === "view-contracts-settings") {
+                void initPaymentBoqSettings(false);
             }
         });
     }
 
-    if (document.getElementById("view-consultant-settings")?.classList.contains("active")) {
-        void initConsultantPaymentBoqSettings(false);
+    if (document.getElementById("view-contracts-settings")?.classList.contains("active")) {
+        void initPaymentBoqSettings(false);
     }
 })();

@@ -19359,6 +19359,54 @@
         }
       }
     },
+    "/api/v1/material-estimates/print-preview": {
+      "get": {
+        "tags": [
+          "Material Estimates"
+        ],
+        "summary": "Print Batch Preview",
+        "operationId": "print_batch_preview_api_v1_material_estimates_print_preview_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Ids"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/material-estimates/create": {
       "post": {
         "tags": [
@@ -22660,6 +22708,136 @@
         }
       }
     },
+    "/api/v1/permit-qc/{permit_id}/activities": {
+      "get": {
+        "tags": [
+          "Permit QC"
+        ],
+        "summary": "Permit Qc Activity Scope",
+        "operationId": "permit_qc_activity_scope_api_v1_permit_qc__permit_id__activities_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "permit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Permit Id"
+            }
+          },
+          {
+            "name": "module_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Module Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Permit QC"
+        ],
+        "summary": "Permit Qc Activity Scope Save",
+        "operationId": "permit_qc_activity_scope_save_api_v1_permit_qc__permit_id__activities_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "permit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Permit Id"
+            }
+          },
+          {
+            "name": "module_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Module Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PermitQcActivityScopeSaveIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/permit-qc/{permit_id}/print-preview": {
       "get": {
         "tags": [
@@ -22696,6 +22874,38 @@
                 }
               ],
               "title": "Module Key"
+            }
+          },
+          {
+            "name": "print_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Print Mode"
+            }
+          },
+          {
+            "name": "station_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Station Ids"
             }
           }
         ],
@@ -24588,6 +24798,22 @@
             }
           },
           {
+            "name": "source_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Status"
+            }
+          },
+          {
             "name": "date_from",
             "in": "query",
             "required": false,
@@ -24814,13 +25040,13 @@
         }
       }
     },
-    "/api/v1/payment-statements/{statement_id}": {
+    "/api/v1/payment-statements/{statement_id}.csv": {
       "get": {
         "tags": [
           "Payment Statements"
         ],
-        "summary": "Payment Statement Detail",
-        "operationId": "payment_statement_detail_api_v1_payment_statements__statement_id__get",
+        "summary": "Payment Statement Csv",
+        "operationId": "payment_statement_csv_api_v1_payment_statements__statement_id__csv_get",
         "security": [
           {
             "HTTPBearer": []
@@ -24914,13 +25140,13 @@
         }
       }
     },
-    "/api/v1/payment-statements/{statement_id}.csv": {
+    "/api/v1/payment-statements/{statement_id}": {
       "get": {
         "tags": [
           "Payment Statements"
         ],
-        "summary": "Payment Statement Csv",
-        "operationId": "payment_statement_csv_api_v1_payment_statements__statement_id__csv_get",
+        "summary": "Payment Statement Detail",
+        "operationId": "payment_statement_detail_api_v1_payment_statements__statement_id__get",
         "security": [
           {
             "HTTPBearer": []
@@ -38938,6 +39164,18 @@
               }
             ],
             "title": "Measurement Unit Weight"
+          },
+          "deduction_quantity": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deduction Quantity"
           }
         },
         "type": "object",
@@ -38983,6 +39221,19 @@
           "scope"
         ],
         "title": "PermissionScopeIn"
+      },
+      "PermitQcActivityScopeSaveIn": {
+        "properties": {
+          "activity_catalog_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Activity Catalog Ids"
+          }
+        },
+        "type": "object",
+        "title": "PermitQcActivityScopeSaveIn"
       },
       "PermitQcContractorQcIn": {
         "properties": {

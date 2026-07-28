@@ -469,6 +469,10 @@ function sourceStatusClass(value: unknown): string {
   return "warning";
 }
 
+function isDraftSelectable(row: any): boolean {
+  return row?.is_draft_ready === true && !row?.reserved_statement_id;
+}
+
 function sourceStatusFiltersHtml(): string {
   const items: Array<[string, string]> = [
     ["READY", "آماده Draft"],
@@ -558,7 +562,7 @@ function currentEligibleRows(): any[] {
   const rows = asArray(state.eligible?.data);
   const visibleKeys = new Set(
     rows
-      .filter((row) => state.sourceStatus === "READY" && row?.is_draft_ready === true)
+      .filter(isDraftSelectable)
       .map((row) => String(row?.source_key || "").trim())
       .filter(Boolean)
   );
@@ -569,16 +573,16 @@ function currentEligibleRows(): any[] {
 }
 
 function selectedEligibleRows(rows = currentEligibleRows()): any[] {
-  if (state.sourceStatus !== "READY") return [];
-  return rows.filter((row) => row?.is_draft_ready === true && state.selectedSources.has(String(row?.source_key || "").trim()));
+  return rows.filter((row) => isDraftSelectable(row) && state.selectedSources.has(String(row?.source_key || "").trim()));
 }
 
 function renderSelectionBar(rows: any[], deps: ContractStatementsUiDeps): string {
+  const selectable = rows.filter(isDraftSelectable);
   const selected = selectedEligibleRows(rows);
   const quantity = selected.reduce((total, row) => total + toNumber(row?.quantity), 0);
   const amount = selected.reduce((total, row) => total + toNumber(row?.gross_amount), 0);
   const disabled = selected.length <= 0 || !deps.canEdit() ? "disabled" : "";
-  if (state.sourceStatus !== "READY") {
+  if (!selectable.length && state.sourceStatus !== "READY") {
     return `
       <div class="cs-selection-bar is-readonly">
         <div>
@@ -586,7 +590,7 @@ function renderSelectionBar(rows: any[], deps: ContractStatementsUiDeps): string
           <strong>${esc(formatNumber(rows.length))}</strong>
           <span>منبع برای بررسی</span>
         </div>
-        <span class="module-crud-status is-warning">فقط منابع آماده Draft قابل انتخاب هستند.</span>
+        <span class="module-crud-status is-warning">برای این وضعیت منبع قابل Draft وجود ندارد.</span>
       </div>
     `;
   }
@@ -598,6 +602,7 @@ function renderSelectionBar(rows: any[], deps: ContractStatementsUiDeps): string
         <span>مقدار</span>
         <strong>${esc(formatNumber(amount))}</strong>
         <span>مبلغ</span>
+        ${state.sourceStatus === "MEASURED" ? `<span class="module-crud-status is-warning">نیازمند تایید نهایی</span>` : ""}
       </div>
       ${
         deps.canEdit()
@@ -615,18 +620,18 @@ function renderEligible(root: HTMLElement, deps: ContractStatementsUiDeps): void
   const rows = currentEligibleRows();
   const table = q(root, "[data-cs-table]");
   if (!table) return;
-  const selectableRows = state.sourceStatus === "READY" ? rows.filter((row) => row?.is_draft_ready === true) : [];
+  const selectableRows = rows.filter(isDraftSelectable);
   const allSelected = selectableRows.length > 0 && selectableRows.every((row) => state.selectedSources.has(String(row?.source_key || "").trim()));
   const toggleDisabled = selectableRows.length > 0 ? "" : "disabled";
   const body =
     rows
       .map((row) => {
         const key = String(row?.source_key || "").trim();
-        const ready = state.sourceStatus === "READY" && row?.is_draft_ready === true;
-        const checked = ready && state.selectedSources.has(key) ? "checked" : "";
-        const disabled = ready ? "" : "disabled";
+        const selectable = isDraftSelectable(row);
+        const checked = selectable && state.selectedSources.has(key) ? "checked" : "";
+        const disabled = selectable ? "" : "disabled";
         return `
-          <tr class="${checked ? "is-selected" : ""} ${ready ? "" : "is-readonly"}">
+          <tr class="${checked ? "is-selected" : ""} ${selectable ? "" : "is-readonly"}">
             <td class="cs-check-cell">
               <input type="checkbox" data-cs-source-key="${esc(key)}" ${checked} ${disabled} aria-label="انتخاب منبع">
             </td>
@@ -969,10 +974,6 @@ async function loadAll(root: HTMLElement, deps: ContractStatementsUiDeps): Promi
 }
 
 async function createDraft(root: HTMLElement, deps: ContractStatementsUiDeps): Promise<void> {
-  if (state.sourceStatus !== "READY") {
-    deps.showToast("Draft فقط از منابع آماده ساخته می‌شود.", "warning");
-    return;
-  }
   const selected = Array.from(state.selectedSources).filter(Boolean);
   if (!selected.length) {
     deps.showToast("برای ساخت Draft حداقل یک منبع را انتخاب کنید.", "warning");
@@ -983,6 +984,7 @@ async function createDraft(root: HTMLElement, deps: ContractStatementsUiDeps): P
   query.forEach((val, key) => {
     filters[key] = val;
   });
+  filters.source_status = state.sourceStatus || "READY";
   const body = {
     project_code: filters.project_code || null,
     organization_id: filters.organization_id ? Number(filters.organization_id) : null,
@@ -1081,7 +1083,7 @@ function bind(): void {
 
     const sourceCheckbox = target?.closest<HTMLInputElement>("input[data-cs-source-key]");
     if (sourceCheckbox) {
-      if (sourceCheckbox.disabled || state.sourceStatus !== "READY") return;
+      if (sourceCheckbox.disabled) return;
       const key = String(sourceCheckbox.dataset.csSourceKey || "").trim();
       if (key) {
         if (sourceCheckbox.checked) state.selectedSources.add(key);
@@ -1107,7 +1109,7 @@ function bind(): void {
     } else if (action === "clear-filters") {
       clearFilters(root, deps);
     } else if (action === "toggle-all-sources") {
-      const rows = state.sourceStatus === "READY" ? currentEligibleRows().filter((row) => row?.is_draft_ready === true) : [];
+      const rows = currentEligibleRows().filter(isDraftSelectable);
       const allSelected = rows.length > 0 && rows.every((row) => state.selectedSources.has(String(row?.source_key || "").trim()));
       rows.forEach((row) => {
         const key = String(row?.source_key || "").trim();

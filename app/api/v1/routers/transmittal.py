@@ -32,7 +32,7 @@ from app.db.models import (
     TransmittalDoc,
 )
 from app.services.document_activity_service import log_document_activity
-from app.services.archive_service import create_archive_file_public_share
+from app.services.archive_service import create_archive_file_public_share, public_share_support_payload
 from app.services.folder_service import safe_name
 from app.services.nextcloud_adapter import NextcloudAdapter
 from app.services.pdf_service import generate_transmittal_pdf
@@ -430,6 +430,38 @@ def _active_public_share_url_for_file(db: Session, file_record: Optional[Archive
     return str(row.share_url or "").strip() if row is not None else None
 
 
+_PUBLIC_SHARE_UNAVAILABLE_LABELS = {
+    "not_nextcloud": "فایل روی Nextcloud/WebDAV نیست",
+    "mirror_not_ready": "Mirror Nextcloud آماده نیست",
+    "missing_remote_path": "مسیر Nextcloud فایل ثبت نشده",
+}
+
+
+def _public_share_unavailable_reason(
+    db: Session,
+    document: Optional[MdrDocument],
+    transmittal_doc: TransmittalDoc,
+) -> Optional[str]:
+    if not bool(getattr(transmittal_doc, "electronic_copy", False)):
+        return None
+    if _active_file_public_share_url(db, document, transmittal_doc):
+        return None
+    file_label = _transmittal_file_label(getattr(transmittal_doc, "file_kind", "pdf"))
+    if document is None:
+        return "مدرک در آرشیو پیدا نشد"
+    file_record = _transmittal_doc_archive_file(db, document, transmittal_doc)
+    if file_record is None:
+        return f"فایل {file_label} برای این ریویژن ثبت نشده"
+    file_id = int(getattr(file_record, "id", 0) or 0)
+    if file_id <= 0:
+        return "فایل در جدول فایل‌های آرشیو ثبت نشده"
+    support = public_share_support_payload(file_record)
+    if not bool(support.get("public_share_supported")):
+        status = str(support.get("public_share_status") or "missing_remote_path")
+        return _PUBLIC_SHARE_UNAVAILABLE_LABELS.get(status, "فایل برای لینک عمومی آماده نیست")
+    return "ساخت لینک عمومی Nextcloud ناموفق بود"
+
+
 def _ensure_file_public_share_url(
     db: Session,
     user: User,
@@ -482,6 +514,29 @@ def _download_link_html(url: Optional[str]) -> str:
         return "-"
     escaped_url = html_escape(url, quote=True)
     return f'<a class="download-link" href="{escaped_url}" target="_blank" rel="noopener noreferrer">دانلود</a>'
+
+
+def _download_unavailable_html(reason: Optional[str]) -> str:
+    if not reason:
+        return "-"
+    escaped_reason = html_escape(reason, quote=True)
+    return f'<span class="download-unavailable" title="{escaped_reason}">لینک ندارد</span>'
+
+
+def _receive_cell_html(
+    transmittal_doc: TransmittalDoc,
+    public_share_url: Optional[str],
+    public_share_issue: Optional[str],
+) -> str:
+    if public_share_url:
+        return _download_link_html(public_share_url)
+    if bool(getattr(transmittal_doc, "electronic_copy", False)):
+        reason = str(public_share_issue or "E-Copy ثبت شده اما لینک عمومی Nextcloud ساخته نشده است.").strip()
+        escaped_reason = html_escape(reason, quote=True)
+        return f'<span class="receive-chip is-ecopy" title="{escaped_reason}">E-Copy</span>'
+    if bool(getattr(transmittal_doc, "hard_copy", False)):
+        return '<span class="receive-chip is-hard">کاغذی</span>'
+    return "-"
 
 
 def _zip_safe_segment(value: Any, fallback: str) -> str:
@@ -842,6 +897,11 @@ def _build_transmittal_pdf_payload(db: Session, tr: Transmittal) -> SimpleNamesp
             electronic_copy=d.electronic_copy,
             hard_copy=d.hard_copy,
             public_share_url=_active_file_public_share_url(db, mdr_rows.get(str(d.document_code or "").strip()), d),
+            public_share_issue=_public_share_unavailable_reason(
+                db,
+                mdr_rows.get(str(d.document_code or "").strip()),
+                d,
+            ),
         )
         for d in tr.docs
     ]
@@ -874,12 +934,24 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
     purposes = _purpose_flags(tr.docs)
     rows: list[str] = []
     for idx, doc in enumerate(tr.docs, 1):
-        public_share_url = _active_file_public_share_url(db, mdr_rows.get(str(doc.document_code or "").strip()), doc)
-        receive_note = "لینک عمومی Nextcloud" if public_share_url else (
-            "نسخه کاغذی" if doc.hard_copy else (
-                f"فایل {_transmittal_file_label(getattr(doc, 'file_kind', 'pdf'))}"
-                if doc.electronic_copy
-                else "-"
+        mdr_doc = mdr_rows.get(str(doc.document_code or "").strip())
+        public_share_url = _active_file_public_share_url(db, mdr_doc, doc)
+        public_share_issue = _public_share_unavailable_reason(db, mdr_doc, doc) if not public_share_url else None
+        receive_note = (
+            "لینک عمومی Nextcloud"
+            if public_share_url
+            else (
+                public_share_issue
+                if public_share_issue
+                else (
+                    "نسخه کاغذی"
+                    if doc.hard_copy
+                    else (
+                        f"فایل {_transmittal_file_label(getattr(doc, 'file_kind', 'pdf'))}"
+                        if doc.electronic_copy
+                        else "-"
+                    )
+                )
             )
         )
         row_remarks = _safe_text(getattr(doc, "remarks", None), receive_note)
@@ -892,7 +964,9 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
             f"<td>{html_escape(_safe_text(doc.status, 'IFA'))}</td>"
             f"<td>1</td>"
             f"<td><span class=\"format-badge\">{html_escape(_copy_format_label(doc))}</span></td>"
-            f"<td class=\"download-cell\">{_download_link_html(public_share_url)}</td>"
+            f"<td class=\"download-cell\">"
+            f"{_receive_cell_html(doc, public_share_url, public_share_issue)}"
+            f"</td>"
             f"<td class=\"remarks-cell\">{html_escape(row_remarks)}</td>"
             "</tr>"
         )
@@ -1149,6 +1223,25 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
       font-size: 9px;
     }}
     .download-cell {{ font-weight: 900; }}
+    .receive-chip {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 900;
+      font-size: 8.6px;
+      line-height: 1.25;
+      white-space: nowrap;
+    }}
+    .receive-chip.is-ecopy {{
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }}
+    .receive-chip.is-hard {{
+      background: #f8fafc;
+      color: #475569;
+      border: 1px solid #cbd5e1;
+    }}
     .download-link {{
       display: inline-block;
       padding: 2px 7px;
@@ -1158,6 +1251,17 @@ def _render_transmittal_print_html(db: Session, tr: Transmittal) -> str:
       border: 1px solid #bbf7d0;
       font-weight: 900;
       text-decoration: none;
+    }}
+    .download-unavailable {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #fff7ed;
+      color: #9a3412;
+      border: 1px solid #fed7aa;
+      font-weight: 900;
+      font-size: 8.2px;
+      line-height: 1.25;
     }}
     .remarks-cell {{ color: #334155; font-size: 9px; }}
     .empty-row {{ height: 26mm; color: #64748b; font-weight: 800; }}

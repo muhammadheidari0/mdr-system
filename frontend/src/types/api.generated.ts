@@ -4979,6 +4979,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/material-estimates/print-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Print Batch Preview */
+        get: operations["print_batch_preview_api_v1_material_estimates_print_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/material-estimates/create": {
         parameters: {
             query?: never;
@@ -5599,6 +5616,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/permit-qc/{permit_id}/activities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permit Qc Activity Scope */
+        get: operations["permit_qc_activity_scope_api_v1_permit_qc__permit_id__activities_get"];
+        put?: never;
+        /** Permit Qc Activity Scope Save */
+        post: operations["permit_qc_activity_scope_save_api_v1_permit_qc__permit_id__activities_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/permit-qc/{permit_id}/print-preview": {
         parameters: {
             query?: never;
@@ -6112,15 +6147,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/payment-statements/{statement_id}": {
+    "/api/v1/payment-statements/{statement_id}.csv": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Payment Statement Detail */
-        get: operations["payment_statement_detail_api_v1_payment_statements__statement_id__get"];
+        /** Payment Statement Csv */
+        get: operations["payment_statement_csv_api_v1_payment_statements__statement_id__csv_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6146,15 +6181,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/payment-statements/{statement_id}.csv": {
+    "/api/v1/payment-statements/{statement_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Payment Statement Csv */
-        get: operations["payment_statement_csv_api_v1_payment_statements__statement_id__csv_get"];
+        /** Payment Statement Detail */
+        get: operations["payment_statement_detail_api_v1_payment_statements__statement_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9411,6 +9446,8 @@ export interface components {
             measurement_width?: number | null;
             /** Measurement Unit Weight */
             measurement_unit_weight?: number | null;
+            /** Deduction Quantity */
+            deduction_quantity?: number | null;
         };
         /** PermissionMatrixIn */
         PermissionMatrixIn: {
@@ -9429,6 +9466,11 @@ export interface components {
                     [key: string]: string[];
                 };
             };
+        };
+        /** PermitQcActivityScopeSaveIn */
+        PermitQcActivityScopeSaveIn: {
+            /** Activity Catalog Ids */
+            activity_catalog_ids?: number[];
         };
         /** PermitQcContractorQcIn */
         PermitQcContractorQcIn: {
@@ -21719,6 +21761,37 @@ export interface operations {
             };
         };
     };
+    print_batch_preview_api_v1_material_estimates_print_preview_get: {
+        parameters: {
+            query: {
+                ids: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_estimate_api_v1_material_estimates_create_post: {
         parameters: {
             query?: never;
@@ -23233,10 +23306,82 @@ export interface operations {
             };
         };
     };
+    permit_qc_activity_scope_api_v1_permit_qc__permit_id__activities_get: {
+        parameters: {
+            query?: {
+                module_key?: string | null;
+            };
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permit_qc_activity_scope_save_api_v1_permit_qc__permit_id__activities_post: {
+        parameters: {
+            query?: {
+                module_key?: string | null;
+            };
+            header?: never;
+            path: {
+                permit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermitQcActivityScopeSaveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     permit_qc_print_preview_api_v1_permit_qc__permit_id__print_preview_get: {
         parameters: {
             query?: {
                 module_key?: string | null;
+                print_mode?: string | null;
+                station_ids?: string | null;
             };
             header?: never;
             path: {
@@ -24252,6 +24397,7 @@ export interface operations {
                 organization_ids?: string | null;
                 organization_contract_id?: number | null;
                 payment_contract_item_id?: number | null;
+                source_status?: string | null;
                 date_from?: string | null;
                 date_to?: string | null;
                 search?: string | null;
@@ -24350,7 +24496,7 @@ export interface operations {
             };
         };
     };
-    payment_statement_detail_api_v1_payment_statements__statement_id__get: {
+    payment_statement_csv_api_v1_payment_statements__statement_id__csv_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -24416,7 +24562,7 @@ export interface operations {
             };
         };
     };
-    payment_statement_csv_api_v1_payment_statements__statement_id__csv_get: {
+    payment_statement_detail_api_v1_payment_statements__statement_id__get: {
         parameters: {
             query?: never;
             header?: never;

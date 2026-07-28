@@ -2276,6 +2276,7 @@ import {
         const nextcloudLocalMountRoot = document.getElementById('storageNextcloudLocalMountRootInput');
         const nextcloudSkipSsl = document.getElementById('storageNextcloudSkipSslVerifyInput');
         const nextcloudCredentialBadge = document.getElementById('storageNextcloudCredentialSourceBadge');
+        const nextcloudPublicSharePasswordBadge = document.getElementById('storageNextcloudPublicSharePasswordBadge');
         const nextcloudCredentialHint = document.getElementById('storageNextcloudCredentialManagedHint');
         const nextcloudSslHint = document.getElementById('storageNextcloudSslManagedHint');
         const nextcloudSslWarning = document.getElementById('storageNextcloudSkipSslWarning');

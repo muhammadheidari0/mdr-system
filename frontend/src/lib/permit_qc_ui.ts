@@ -1,5 +1,5 @@
 ﻿// @ts-nocheck
-import { createPermitQcDataBridge } from "./permit_qc_data";
+import { createPermitQcDataBridge, type PermitQcPrintPreviewOptions } from "./permit_qc_data";
 import { renderPermitAttachments } from "./permit_qc_attachments_ui";
 import {
   applyPermitScopeOption as applyPermitScopeOptionFlow,
@@ -99,6 +99,7 @@ const formBridge = createPermitQcFormBridge();
 const stateBridge = createPermitQcStateBridge();
 
 const DEFAULT_PERMIT_PAGE_SIZE = 25;
+const MAX_PERMIT_QC_ATTACHMENT_SIZE_BYTES = 25 * 1024 * 1024;
 
 let actionsBound = false;
 let templateSettingsBound = false;
@@ -2364,6 +2365,7 @@ function enhancePermitDrawerTabs(root: Element, key: string, summaryContent: HTM
   tabs.setAttribute("aria-label", "بخش‌های پرمیت");
   tabs.appendChild(makePermitDrawerTab(key, "summary", "مشخصات و محل اجرا", "assignment", true));
   tabs.appendChild(makePermitDrawerTab(key, "stations", "ایستگاه‌های کنترل", "fact_check"));
+  tabs.appendChild(makePermitDrawerTab(key, "activities", "فعالیت‌های محدوده", "checklist"));
   tabs.appendChild(makePermitDrawerTab(key, "attachments", "پیوست‌ها", "attach_file"));
   tabs.appendChild(makePermitDrawerTab(key, "timeline", "گردش وضعیت", "history"));
 
@@ -2390,6 +2392,18 @@ function enhancePermitDrawerTabs(root: Element, key: string, summaryContent: HTM
   if (stationHost) stationsPanel.appendChild(stationHost);
   panels.appendChild(stationsPanel);
 
+  const activitiesPanel = makePermitDrawerPanel(
+    "activities",
+    "فعالیت‌های مشمول محدوده کاری",
+    "فعالیت‌ها از کاتالوگ اجرایی و براساس سازمان، قرارداد، پکیج کاری، طبقه و محدوده همین پرمیت پیشنهاد می‌شوند."
+  );
+  const activityHost = document.createElement("div");
+  activityHost.id = `pqc-activities-${key}`;
+  activityHost.className = "permit-qc-activity-scope-host";
+  activityHost.innerHTML = `<div class="permit-qc-empty">فعالیت‌های محدوده بعد از باز شدن پرمیت بارگذاری می‌شوند.</div>`;
+  activitiesPanel.appendChild(activityHost);
+  panels.appendChild(activitiesPanel);
+
   const attachmentsPanel = makePermitDrawerPanel("attachments", "پیوست‌ها", "فایل‌ها و مدارک مرتبط با پرمیت را اینجا ببینید یا بارگذاری کنید.");
   if (attachmentUpload) attachmentsPanel.appendChild(attachmentUpload);
   if (attachmentsHost) attachmentsPanel.appendChild(attachmentsHost);
@@ -2408,7 +2422,7 @@ function selectPermitDrawerTab(moduleKey: string, tab: unknown): void {
   const key = keyOf(moduleKey);
   const drawer = getElement(`pqc-drawer-${key}`);
   if (!(drawer instanceof HTMLElement)) return;
-  const selected = ["summary", "stations", "attachments", "timeline"].includes(normalize(tab)) ? normalize(tab) : "summary";
+  const selected = ["summary", "stations", "activities", "attachments", "timeline"].includes(normalize(tab)) ? normalize(tab) : "summary";
 
   drawer.querySelectorAll<HTMLElement>("[data-pqc-tab]").forEach((button) => {
     const isActive = normalize(button.dataset.pqcTab) === selected;
@@ -2550,14 +2564,179 @@ function closePermitPrintPreview(moduleKey: string): void {
   state.printPreviewUrl = "";
   state.printPreviewFileName = "";
   state.printPreviewPermitId = 0;
+  state.printOptionsPermitId = 0;
+  setPermitPrintToolbarEnabled(moduleKey, false);
 }
 
-async function openPermitPrintPreview(moduleKey: string, permitId: number, deps: PermitQcUiDeps): Promise<void> {
+function setPermitPrintToolbarEnabled(moduleKey: string, enabled: boolean): void {
+  const key = keyOf(moduleKey);
+  document
+    .querySelectorAll<HTMLButtonElement>(
+      `#pqc-print-preview-modal-${key} [data-pqc-action="print-preview-print"], #pqc-print-preview-modal-${key} [data-pqc-action="print-preview-download"]`
+    )
+    .forEach((button) => {
+      button.disabled = !enabled;
+    });
+}
+
+function permitPrintModeLabel(mode: unknown): string {
+  const value = normalize(mode || "full");
+  if (value === "stations") return "ایستگاه‌های منتخب";
+  if (value === "summary") return "خلاصه یک‌صفحه‌ای";
+  return "کلی";
+}
+
+function stationPrintStatusLabel(status: unknown): string {
+  const code = upper(status);
+  const labels: Record<string, string> = {
+    CONTRACTOR_DRAFT: "در اختیار پیمانکار",
+    INSPECTION_REQUESTED: "درخواست بازرسی",
+    RETURNED_TO_CONTRACTOR: "عودت به پیمانکار",
+    APPROVED_LOCKED: "تایید و قفل شده",
+  };
+  return labels[code] || code || "-";
+}
+
+async function loadPermitDetailForPrint(
+  moduleKey: string,
+  permitId: number,
+  deps: PermitQcUiDeps
+): Promise<Record<string, unknown>> {
+  const key = keyOf(moduleKey);
+  const state = ensureState(moduleKey);
+  const cached = asRecord(state.currentPermitDetail);
+  if (Number(cached.id || 0) === permitId && Array.isArray(cached.stations)) return cached;
+  const body = asRecord(await dataBridge.get(permitId, key, deps));
+  const data = asRecord(body.data);
+  state.currentPermitDetail = data;
+  return data;
+}
+
+function renderPermitPrintOptionsHtml(moduleKey: string, permit: Record<string, unknown>): string {
+  const key = keyOf(moduleKey);
+  const stations = asRows(permit.stations);
+  const stationRows = stations.length
+    ? stations
+        .map((station, index) => {
+          const id = Number(station.id || 0);
+          const checks = asRows(station.checks).length;
+          const docs = asRows(station.required_documents).length;
+          return `
+            <tr>
+              <td><input type="checkbox" data-pqc-print-station value="${id}" checked></td>
+              <td>${index + 1}</td>
+              <td><strong>${escDisplay(station.station_label || station.station_key, "-")}</strong></td>
+              <td>${escDisplay(stationPrintStatusLabel(station.status_code), "-")}</td>
+              <td>${checks}</td>
+              <td>${docs}</td>
+            </tr>
+          `;
+        })
+        .join("")
+    : `<tr><td colspan="6" class="center-text">ایستگاهی برای این پرمیت ثبت نشده است.</td></tr>`;
+  return `
+    <div class="permit-qc-print-options" data-pqc-print-options data-pqc-module="${stateBridge.esc(key)}">
+      <div class="permit-qc-print-options-head">
+        <strong>انتخاب قالب چاپ</strong>
+        <span>${escDisplay(permit.permit_no || permit.id, "-")}</span>
+      </div>
+      <div class="permit-qc-print-mode-grid" role="radiogroup" aria-label="نوع چاپ پرمیت">
+        <label class="permit-qc-print-mode-card">
+          <input type="radio" name="pqc-print-mode-${stateBridge.esc(key)}" data-pqc-print-mode value="full" checked>
+          <strong>چاپ کلی</strong>
+          <span>مشخصات، ایستگاه‌ها، آیتم‌های کنترلی، پیوست‌ها و محل امضا</span>
+        </label>
+        <label class="permit-qc-print-mode-card">
+          <input type="radio" name="pqc-print-mode-${stateBridge.esc(key)}" data-pqc-print-mode value="stations">
+          <strong>چاپ ایستگاه‌های منتخب</strong>
+          <span>فقط ایستگاه‌هایی که در لیست پایین تیک خورده‌اند با آیتم‌های کنترلی چاپ می‌شوند.</span>
+        </label>
+        <label class="permit-qc-print-mode-card">
+          <input type="radio" name="pqc-print-mode-${stateBridge.esc(key)}" data-pqc-print-mode value="summary">
+          <strong>خلاصه یک‌صفحه‌ای</strong>
+          <span>بدون شرح کامل آیتم‌های کنترلی؛ مناسب گردش و امضا.</span>
+        </label>
+      </div>
+      <div class="permit-qc-print-station-picker">
+        <div class="permit-qc-print-station-picker-head">
+          <strong>ایستگاه‌ها</strong>
+          <span>برای چاپ منتخب، ایستگاه‌های مورد نظر را نگه دارید.</span>
+        </div>
+        <div class="module-crud-table-wrap">
+          <table class="module-crud-table permit-qc-compact-table">
+            <thead>
+              <tr>
+                <th>انتخاب</th>
+                <th>#</th>
+                <th>ایستگاه</th>
+                <th>وضعیت</th>
+                <th>کنترل</th>
+                <th>مدرک QC</th>
+              </tr>
+            </thead>
+            <tbody>${stationRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="permit-qc-print-options-actions">
+        <button type="button" class="btn btn-primary" data-pqc-action="generate-print-preview" data-pqc-module="${stateBridge.esc(key)}">
+          ساخت پیش‌نمایش چاپ
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+async function openPermitPrintOptions(moduleKey: string, permitId: number, deps: PermitQcUiDeps): Promise<void> {
+  const key = keyOf(moduleKey);
+  const id = Math.max(0, Number(permitId) || 0);
+  if (id <= 0) throw new Error("پرمیت برای چاپ مشخص نیست.");
+  const permit = await loadPermitDetailForPrint(moduleKey, id, deps);
+  closePermitPrintPreview(moduleKey);
+  const state = ensureState(moduleKey);
+  const modal = getElement(`pqc-print-preview-modal-${key}`);
+  const body = getElement(`pqc-print-preview-body-${key}`);
+  const meta = getElement(`pqc-print-preview-meta-${key}`);
+  if (!(modal instanceof HTMLElement) || !(body instanceof HTMLElement)) {
+    throw new Error("پنجره پیش‌نمایش چاپ در صفحه پیدا نشد.");
+  }
+  state.printPreviewPermitId = id;
+  state.printOptionsPermitId = id;
+  if (meta) meta.textContent = `Permit QC ${displayText(permit.permit_no || id)} - انتخاب قالب چاپ`;
+  body.innerHTML = renderPermitPrintOptionsHtml(moduleKey, permit);
+  setPermitPrintToolbarEnabled(moduleKey, false);
+  modal.style.display = "flex";
+  modal.setAttribute("aria-hidden", "false");
+}
+
+function collectPermitPrintOptions(moduleKey: string): PermitQcPrintPreviewOptions {
+  const key = keyOf(moduleKey);
+  const root = getElement(`pqc-print-preview-body-${key}`);
+  const modeInput = root?.querySelector<HTMLInputElement>("[data-pqc-print-mode]:checked");
+  const printMode = String(modeInput?.value || "full");
+  const stationIds = Array.from(root?.querySelectorAll<HTMLInputElement>("[data-pqc-print-station]:checked") || [])
+    .map((input) => Number(input.value || 0))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  if (printMode === "stations" && !stationIds.length) {
+    throw new Error("برای چاپ ایستگاه‌های منتخب، حداقل یک ایستگاه را انتخاب کنید.");
+  }
+  return {
+    printMode,
+    stationIds: printMode === "stations" || printMode === "summary" ? stationIds : [],
+  };
+}
+
+async function openPermitPrintPreview(
+  moduleKey: string,
+  permitId: number,
+  deps: PermitQcUiDeps,
+  options?: PermitQcPrintPreviewOptions
+): Promise<void> {
   const key = keyOf(moduleKey);
   const id = Math.max(0, Number(permitId) || 0);
   if (id <= 0) throw new Error("پرمیت برای چاپ مشخص نیست.");
   const state = ensureState(moduleKey);
-  const result = await dataBridge.previewPrint(id, key, deps);
+  const result = await dataBridge.previewPrint(id, key, deps, options);
   closePermitPrintPreview(moduleKey);
   const modal = getElement(`pqc-print-preview-modal-${key}`);
   const body = getElement(`pqc-print-preview-body-${key}`);
@@ -2570,8 +2749,9 @@ async function openPermitPrintPreview(moduleKey: string, permitId: number, deps:
   state.printPreviewUrl = url;
   state.printPreviewFileName = result.fileName || `Permit_QC_${id}.html`;
   state.printPreviewPermitId = id;
-  if (meta) meta.textContent = `Permit QC ${id}`;
+  if (meta) meta.textContent = `Permit QC ${id} - ${permitPrintModeLabel(options?.printMode)}`;
   body.innerHTML = `<iframe class="pqc-print-preview-frame" src="${url}" title="پیش‌نمایش چاپ پرمیت"></iframe>`;
+  setPermitPrintToolbarEnabled(moduleKey, true);
   modal.style.display = "flex";
   modal.setAttribute("aria-hidden", "false");
 }
@@ -2598,6 +2778,23 @@ function downloadPermitPrintHtml(moduleKey: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+async function downloadPermitAttachment(moduleKey: string, attachmentId: number, deps: PermitQcUiDeps): Promise<void> {
+  const id = Math.max(0, Number(attachmentId) || 0);
+  if (id <= 0) throw new Error("پیوست برای دانلود مشخص نیست.");
+  const result = await dataBridge.downloadAttachment(id, moduleKey, deps);
+  const url = window.URL.createObjectURL(result.blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = result.fileName || `permit-qc-attachment-${id}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function updateQuickStats(
@@ -2633,6 +2830,184 @@ function renderAttachments(moduleKey: string, rows: Record<string, unknown>[]): 
     esc: stateBridge.esc,
     isContractorModule,
   });
+}
+
+function permitActivityChecked(row: Record<string, unknown>, moduleKey: string): boolean {
+  if (isConsultantModule(moduleKey)) {
+    return Boolean(row.consultant_touched) ? Boolean(row.consultant_selected) : Boolean(row.contractor_selected);
+  }
+  return Boolean(row.contractor_selected);
+}
+
+function permitActivityBadges(row: Record<string, unknown>): string {
+  const badges: string[] = [];
+  if (Boolean(row.contractor_selected)) {
+    badges.push(`<span class="permit-qc-activity-badge">پیمانکار</span>`);
+  }
+  if (Boolean(row.consultant_touched)) {
+    badges.push(
+      Boolean(row.consultant_selected)
+        ? `<span class="permit-qc-activity-badge is-consultant">مشاور</span>`
+        : `<span class="permit-qc-activity-badge is-muted">حذف مشاور</span>`
+    );
+  }
+  if (Boolean(row.contractor_locked)) {
+    badges.push(`<span class="permit-qc-activity-badge is-locked">قفل پیمانکار</span>`);
+  }
+  return badges.join(" ") || `<span class="permit-qc-muted-text">-</span>`;
+}
+
+function syncPermitActivitySelectAll(moduleKey: string): void {
+  const host = getElement(`pqc-activities-${keyOf(moduleKey)}`);
+  if (!(host instanceof HTMLElement)) return;
+  const master = host.querySelector<HTMLInputElement>("[data-pqc-activity-select-all]");
+  if (!master) return;
+  const boxes = Array.from(host.querySelectorAll<HTMLInputElement>("[data-pqc-activity-check]")).filter((input) => {
+    const row = input.closest<HTMLElement>("[data-pqc-activity-row]");
+    return !input.disabled && !row?.hidden;
+  });
+  const checkedCount = boxes.filter((input) => input.checked).length;
+  master.disabled = boxes.length === 0;
+  master.checked = boxes.length > 0 && checkedCount === boxes.length;
+  master.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+}
+
+function setPermitActivitySelectionForVisibleRows(moduleKey: string, checked: boolean): void {
+  const host = getElement(`pqc-activities-${keyOf(moduleKey)}`);
+  if (!(host instanceof HTMLElement)) return;
+  host.querySelectorAll<HTMLInputElement>("[data-pqc-activity-check]").forEach((input) => {
+    const row = input.closest<HTMLElement>("[data-pqc-activity-row]");
+    if (input.disabled || row?.hidden) return;
+    input.checked = checked;
+  });
+  syncPermitActivitySelectAll(moduleKey);
+}
+
+function permitActivityDirectionLocation(row: Record<string, unknown>): string {
+  const parts = [
+    displayText(row.direction_label || row.direction_location),
+    displayText(row.location_label || row.default_location),
+  ].filter((part) => part && part !== "-");
+  return Array.from(new Set(parts)).join(" / ");
+}
+
+function renderPermitActivityScope(moduleKey: string, payload: Record<string, unknown>): void {
+  const key = keyOf(moduleKey);
+  const host = getElement(`pqc-activities-${key}`);
+  if (!(host instanceof HTMLElement)) return;
+  const rows = asRows(payload.data);
+  const summary = asRecord(payload.summary);
+  const canSave = Boolean(summary.can_save);
+  const contractorCanRemove = Boolean(summary.contractor_can_remove);
+  const readonlyHint = isContractorModule(moduleKey) && !contractorCanRemove
+    ? "پیمانکار بعد از صدور فقط می‌تواند فعالیت جدید اضافه کند؛ انتخاب‌های قبلی برداشته نمی‌شوند."
+    : isConsultantModule(moduleKey)
+      ? "مشاور می‌تواند انتخاب نهایی این مرحله را تغییر دهد؛ اگر تصمیم مشاور ثبت نشده باشد، انتخاب پیمانکار مبناست."
+      : "انتخاب فعالیت‌ها برای پرمیت ثبت می‌شود.";
+  if (!rows.length) {
+    host.innerHTML = `
+      <div class="permit-qc-empty">
+        فعالیت اجرایی منطبق با محدوده این پرمیت پیدا نشد. محدوده با پروژه، سازمان/قرارداد، پکیج کاری، طبقه و بلوک بررسی می‌شود.
+      </div>
+    `;
+    return;
+  }
+  const body = rows
+    .map((row) => {
+      const id = Number(row.activity_catalog_id || row.id || 0);
+      const checked = permitActivityChecked(row, moduleKey);
+      const disabled = Boolean(row.contractor_locked) || !canSave;
+      const directionLocation = permitActivityDirectionLocation(row);
+      const searchKey = [
+        row.activity_code,
+        row.activity_title,
+        row.work_package,
+        row.block_label,
+        row.floor,
+        directionLocation,
+      ].map((item) => displayText(item)).join(" ").toLowerCase();
+      return `
+        <tr data-pqc-activity-row data-pqc-activity-key="${stateBridge.esc(searchKey)}">
+          <td>
+            <input type="checkbox" data-pqc-activity-check value="${id}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>
+          </td>
+          <td><strong>${escDisplay(row.activity_code, "-")}</strong></td>
+          <td>${escDisplay(row.activity_title, "-")}</td>
+          <td>${escDisplay(row.work_package, "-")}</td>
+          <td>${escDisplay(row.floor, "-")}</td>
+          <td>${escDisplay(row.block_label, "-")}</td>
+          <td>${escDisplay(directionLocation, "-")}</td>
+          <td>${permitActivityBadges(row)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+  host.innerHTML = `
+    <div class="permit-qc-activity-scope-toolbar">
+      <div class="permit-qc-activity-scope-summary">
+        <span>کاندید: <strong>${Number(summary.candidate_count || rows.length) || rows.length}</strong></span>
+        <span>انتخاب پیمانکار: <strong>${Number(summary.contractor_selected_count || 0)}</strong></span>
+        <span>انتخاب/تصمیم مشاور: <strong>${Number(summary.consultant_selected_count || 0)}</strong></span>
+        <span>موثر فعلی: <strong>${Number(summary.effective_selected_count || 0)}</strong></span>
+      </div>
+      <div class="permit-qc-activity-scope-actions">
+        <input class="module-crud-input" type="search" data-pqc-activity-search data-pqc-module="${stateBridge.esc(key)}" placeholder="جستجو در فعالیت‌ها...">
+        <button type="button" class="btn btn-primary" data-pqc-action="save-activity-scope" data-pqc-module="${stateBridge.esc(key)}" ${canSave ? "" : "disabled"}>
+          ذخیره فعالیت‌های محدوده
+        </button>
+      </div>
+    </div>
+    <p class="permit-qc-muted-text">${stateBridge.esc(readonlyHint)}</p>
+    <div class="module-crud-table-wrap permit-qc-activity-scope-table-wrap">
+      <table class="module-crud-table permit-qc-settings-table permit-qc-compact-table">
+        <thead>
+          <tr>
+            <th class="permit-qc-activity-select-col">
+              <label class="permit-qc-activity-select-all">
+                <input type="checkbox" data-pqc-activity-select-all data-pqc-module="${stateBridge.esc(key)}" ${canSave ? "" : "disabled"}>
+                <span>انتخاب</span>
+              </label>
+            </th>
+            <th>کد فعالیت</th>
+            <th>عنوان</th>
+            <th>پکیج کاری</th>
+            <th>طبقه</th>
+            <th>بلوک</th>
+            <th>جهت / محل</th>
+            <th>وضعیت انتخاب</th>
+          </tr>
+        </thead>
+        <tbody>${body}</tbody>
+      </table>
+    </div>
+  `;
+  syncPermitActivitySelectAll(moduleKey);
+}
+
+async function loadPermitActivityScope(moduleKey: string, permitId: number, deps: PermitQcUiDeps): Promise<void> {
+  const host = getElement(`pqc-activities-${keyOf(moduleKey)}`);
+  if (host) host.innerHTML = `<div class="permit-qc-empty">در حال بارگذاری فعالیت‌های محدوده...</div>`;
+  const payload = await dataBridge.listActivities(permitId, moduleKey, deps);
+  renderPermitActivityScope(moduleKey, payload);
+}
+
+function collectPermitActivityScopeSelection(moduleKey: string): number[] {
+  const host = getElement(`pqc-activities-${keyOf(moduleKey)}`);
+  if (!(host instanceof HTMLElement)) return [];
+  return Array.from(host.querySelectorAll<HTMLInputElement>("[data-pqc-activity-check]:checked"))
+    .map((input) => Number(input.value || 0))
+    .filter((id) => Number.isFinite(id) && id > 0);
+}
+
+function filterPermitActivityScopeRows(moduleKey: string, query: string): void {
+  const host = getElement(`pqc-activities-${keyOf(moduleKey)}`);
+  if (!(host instanceof HTMLElement)) return;
+  const needle = normalize(query);
+  host.querySelectorAll<HTMLElement>("[data-pqc-activity-row]").forEach((row) => {
+    const haystack = normalize(row.dataset.pqcActivityKey || row.textContent || "");
+    row.hidden = Boolean(needle) && !haystack.includes(needle);
+  });
+  syncPermitActivitySelectAll(moduleKey);
 }
 
 function clearForm(moduleKey: string): void {
@@ -2711,6 +3086,7 @@ async function openDetail(moduleKey: string, permitId: number, deps: PermitQcUiD
   const body = asRecord(await dataBridge.get(permitId, key, deps));
   const data = asRecord(body.data);
   state.selectedPermitId = Number(data.id || 0);
+  state.currentPermitDetail = data;
   fillForm(moduleKey, data);
   if (isContractorModule(moduleKey)) {
     await refreshModuleCatalogForSelection(moduleKey, deps, "form");
@@ -2731,6 +3107,12 @@ async function openDetail(moduleKey: string, permitId: number, deps: PermitQcUiD
   }
   stateBridge.renderTimeline(getElement(`pqc-timeline-${key}`), asRows(data.timeline));
   renderAttachments(moduleKey, asRows(data.attachments));
+  await loadPermitActivityScope(moduleKey, Number(data.id || permitId || 0), deps).catch((error) => {
+    const host = getElement(`pqc-activities-${key}`);
+    if (host) {
+      host.innerHTML = `<div class="permit-qc-empty">${stateBridge.esc(String((error as Error)?.message || "بارگذاری فعالیت‌های محدوده ناموفق بود."))}</div>`;
+    }
+  });
   if (isContractorModule(moduleKey)) {
     await previewAssignment(moduleKey, deps).catch(() => {});
   }
@@ -5058,6 +5440,11 @@ function bindActions(): void {
   document.addEventListener("input", (event) => {
     const target = event?.target;
     if (!(target instanceof HTMLInputElement)) return;
+    if (target.matches("[data-pqc-activity-search]")) {
+      const activityModule = moduleFromActionElement(target);
+      if (activityModule) filterPermitActivityScopeRows(activityModule, target.value);
+      return;
+    }
     if (!target.id.startsWith("pqc-filter-search-")) return;
     const moduleKey = target.id.endsWith("-contractor") ? "contractor" : target.id.endsWith("-consultant") ? "consultant" : "";
     if (!moduleKey) return;
@@ -5078,6 +5465,16 @@ function bindActions(): void {
   document.addEventListener("change", (event) => {
     const target = event?.target;
     if (!(target instanceof HTMLElement)) return;
+    if (target instanceof HTMLInputElement && target.matches("[data-pqc-activity-select-all]")) {
+      const activityModule = moduleFromActionElement(target);
+      if (activityModule) setPermitActivitySelectionForVisibleRows(activityModule, target.checked);
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.matches("[data-pqc-activity-check]")) {
+      const activityModule = moduleFromActionElement(target);
+      if (activityModule) syncPermitActivitySelectAll(activityModule);
+      return;
+    }
     const moduleKey = target.id.endsWith("-contractor") ? "contractor" : target.id.endsWith("-consultant") ? "consultant" : "";
     if (!moduleKey) return;
     const runtimeFetch = (window as any).fetchWithAuth;
@@ -5265,7 +5662,13 @@ function bindActions(): void {
       }
       if (action === "open-print") {
         const id = permitId > 0 ? permitId : Number(state.selectedPermitId || 0);
-        await openPermitPrintPreview(moduleKey, id, deps);
+        await openPermitPrintOptions(moduleKey, id, deps);
+        return;
+      }
+      if (action === "generate-print-preview") {
+        const id = Number(state.printOptionsPermitId || state.printPreviewPermitId || state.selectedPermitId || 0);
+        const options = collectPermitPrintOptions(moduleKey);
+        await openPermitPrintPreview(moduleKey, id, deps, options);
         return;
       }
       if (action === "close-print-preview") {
@@ -5278,6 +5681,11 @@ function bindActions(): void {
       }
       if (action === "print-preview-download") {
         downloadPermitPrintHtml(moduleKey);
+        return;
+      }
+      if (action === "download-attachment") {
+        const attachmentId = Number(actionEl.getAttribute("data-pqc-attachment-id") || 0);
+        await downloadPermitAttachment(moduleKey, attachmentId, deps);
         return;
       }
       if (action === "preview-assignment") {
@@ -5348,6 +5756,23 @@ function bindActions(): void {
         deps.showToast?.("پرمیت با یادداشت شما به صورت نهایی رد شد.", "success");
         await loadList(moduleKey, deps);
         await openDetail(moduleKey, currentPermit, deps);
+        return;
+      }
+      if (action === "save-activity-scope") {
+        const currentPermit = Number(state.selectedPermitId || 0);
+        if (currentPermit <= 0) {
+          deps.showToast?.("پرمیت فعال برای ذخیره فعالیت‌های محدوده پیدا نشد.", "warning");
+          return;
+        }
+        const selectedActivityIds = collectPermitActivityScopeSelection(moduleKey);
+        try {
+          const response = await dataBridge.saveActivities(currentPermit, moduleKey, selectedActivityIds, deps);
+          renderPermitActivityScope(moduleKey, response);
+        } catch (error) {
+          deps.showToast?.(String((error as Error)?.message || "ذخیره فعالیت‌های محدوده ناموفق بود."), "error");
+          return;
+        }
+        deps.showToast?.("فعالیت‌های محدوده کاری پرمیت ذخیره شد.", "success");
         return;
       }
       if (action === "save-contractor-qc") {
@@ -5490,6 +5915,7 @@ function bindActions(): void {
         return;
       }
       if (action === "upload-station-document") {
+        if (actionEl.getAttribute("data-pqc-uploading") === "1") return;
         if (!isContractorModule(moduleKey)) {
           deps.showToast?.("پیوست مدارک QC ایستگاه از مسیر پیمانکار انجام می‌شود.", "warning");
           return;
@@ -5501,19 +5927,53 @@ function bindActions(): void {
           deps.showToast?.("پرمیت، ایستگاه یا مدرک QC مشخص نیست. صفحه را به‌روزرسانی کنید.", "warning");
           return;
         }
-        const row = actionEl.closest<HTMLElement>("[data-pqc-station-document-id]");
-        const input = row?.querySelector<HTMLInputElement>(`[data-pqc-station-document-file="${stationDocumentId}"]`);
+        const row = actionEl.closest<HTMLElement>(".permit-qc-station-document");
+        const uploadHost = actionEl.closest<HTMLElement>(".permit-qc-station-document-upload");
+        const input =
+          uploadHost?.querySelector<HTMLInputElement>(`[data-pqc-station-document-file="${stationDocumentId}"]`) ||
+          row?.querySelector<HTMLInputElement>(`[data-pqc-station-document-file="${stationDocumentId}"]`);
+        const statusEl =
+          uploadHost?.querySelector<HTMLElement>("[data-pqc-station-document-upload-status]") ||
+          row?.querySelector<HTMLElement>("[data-pqc-station-document-upload-status]");
         const file = input?.files?.[0];
         if (!file) {
           deps.showToast?.("ابتدا فایل مدرک QC را انتخاب کنید.", "warning");
           return;
         }
+        if (file.size > MAX_PERMIT_QC_ATTACHMENT_SIZE_BYTES) {
+          deps.showToast?.("حداکثر حجم مجاز هر پیوست پرمیت 25 مگابایت است.", "warning");
+          return;
+        }
+        const setUploadState = (isUploading: boolean, message = ""): void => {
+          actionEl.setAttribute("data-pqc-uploading", isUploading ? "1" : "0");
+          (actionEl as HTMLButtonElement).disabled = isUploading;
+          if (input) input.disabled = isUploading;
+          row?.classList.toggle("is-uploading", isUploading);
+          if (statusEl) {
+            statusEl.textContent = message;
+            statusEl.hidden = !message;
+            statusEl.classList.toggle("is-error", !isUploading && Boolean(message));
+          }
+          if (isUploading) {
+            actionEl.textContent = "در حال بارگذاری...";
+          } else {
+            actionEl.textContent = "پیوست مدرک";
+          }
+        };
         const formData = new FormData();
         formData.append("file", file);
         formData.append("file_kind", "qc_document");
         formData.append("station_id", String(stationId));
         formData.append("station_document_id", String(stationDocumentId));
-        await dataBridge.uploadAttachment(currentPermit, moduleKey, formData, deps);
+        setUploadState(true, "در حال بارگذاری مدرک...");
+        try {
+          await dataBridge.uploadAttachment(currentPermit, moduleKey, formData, deps);
+        } catch (error) {
+          setUploadState(false, "بارگذاری ناموفق بود.");
+          deps.showToast?.(String((error as Error)?.message || "بارگذاری مدرک QC ناموفق بود."), "error");
+          return;
+        }
+        if (input) input.value = "";
         deps.showToast?.("مدرک QC ایستگاه پیوست شد.", "success");
         await openDetail(moduleKey, currentPermit, deps);
         return;
@@ -5604,6 +6064,10 @@ function bindActions(): void {
         const input = getElement(`pqc-attachment-file-${keyOf(moduleKey)}`) as HTMLInputElement | null;
         const file = input?.files?.[0];
         if (!file) return;
+        if (file.size > MAX_PERMIT_QC_ATTACHMENT_SIZE_BYTES) {
+          deps.showToast?.("حداکثر حجم مجاز هر پیوست پرمیت 25 مگابایت است.", "warning");
+          return;
+        }
         const formData = new FormData();
         formData.append("file", file);
         formData.append("file_kind", "attachment");

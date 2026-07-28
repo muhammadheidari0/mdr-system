@@ -646,6 +646,7 @@ def _render_estimate_print_html(db: Session, row: MaterialEstimate) -> str:
     .items-table td.desc {{ text-align:right; word-break:normal; overflow-wrap:anywhere; }}
     .items-table .code,.items-table .num,.items-table .unit,.items-table .date {{ white-space:nowrap; }}
     .items-table .loc {{ word-break:normal; overflow-wrap:anywhere; }}
+    .items-table .print-table-context th {{ background:#EAF2FF; color:#163B6D; font-size:8.8px; text-align:right; padding:3px 6px; }}
     .items-table .col-row {{ width:4%; }}
     .items-table .col-code {{ width:9%; }}
     .items-table .col-name {{ width:19%; }}
@@ -726,7 +727,7 @@ def _render_estimate_print_html(db: Session, row: MaterialEstimate) -> str:
         <col class="col-row"><col class="col-code"><col class="col-name"><col class="col-spec"><col class="col-unit">
         <col class="col-estimated"><col class="col-approved"><col class="col-date"><col class="col-location"><col class="col-review">
       </colgroup>
-      <thead><tr><th>ردیف</th><th>کد مصالح</th><th>نام مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار برآوردی</th><th>مقدار تاییدی</th><th>تاریخ نیاز</th><th>بلوک / محل / طبقه</th><th>نظر مشاور</th></tr></thead><tbody>{item_rows}</tbody></table>
+      <thead><tr class="print-table-context"><th colspan="10">برآورد: {html_escape(estimate_no)} | پروژه: {html_escape(project_code)} | پیمانکار: {html_escape(str(payload.get("organization_name") or ""))}</th></tr><tr><th>ردیف</th><th>کد مصالح</th><th>نام مصالح</th><th>مشخصات</th><th>واحد</th><th>مقدار برآوردی</th><th>مقدار تاییدی</th><th>تاریخ نیاز</th><th>بلوک / محل / طبقه</th><th>نظر مشاور</th></tr></thead><tbody>{item_rows}</tbody></table>
   </section>
   <section class="section"><div class="section-title">نتیجه بررسی و توضیحات</div><div class="decision">
     <div class="card"><b>توضیحات پیمانکار</b><br>{html_escape(str(payload.get("contractor_note") or ""))}</div>
@@ -739,6 +740,66 @@ def _render_estimate_print_html(db: Session, row: MaterialEstimate) -> str:
     <div class="sig"><div class="sig-title">کارفرما</div><div class="sig-date">تاریخ:</div><div class="sig-line">مهر / امضا</div></div>
   </div></section>
 </div></main>
+</body></html>"""
+
+
+def _extract_html_part(source: str, start_marker: str, end_marker: str, *, include_markers: bool = False) -> str:
+    start = source.find(start_marker)
+    if start < 0:
+        return ""
+    end = source.find(end_marker, start + len(start_marker))
+    if end < 0:
+        return ""
+    if include_markers:
+        return source[start : end + len(end_marker)]
+    return source[start + len(start_marker) : end]
+
+
+def _render_estimate_batch_print_html(db: Session, rows: list[MaterialEstimate]) -> str:
+    if not rows:
+        raise HTTPException(status_code=400, detail="At least one material estimate id is required.")
+    if len(rows) == 1:
+        return _render_estimate_print_html(db, rows[0])
+    rendered = [_render_estimate_print_html(db, row) for row in rows]
+    base_style = _extract_html_part(rendered[0], "<style>", "</style>")
+    pages = []
+    for html in rendered:
+        page = _extract_html_part(html, '<main class="page">', "</main>", include_markers=True)
+        if page:
+            pages.append(page.replace('<main class="page">', '<main class="page batch-page">', 1))
+    if not pages:
+        raise HTTPException(status_code=500, detail="Could not build material estimate print preview.")
+    title = "چاپ گروهی برآورد کلی مصالح"
+    estimate_numbers = [str(row.estimate_no or "") for row in rows if str(row.estimate_no or "").strip()]
+    number_text = "، ".join(estimate_numbers[:8])
+    if len(estimate_numbers) > 8:
+        number_text = f"{number_text} و {len(estimate_numbers) - 8} مورد دیگر"
+    return f"""<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>{html_escape(title)}</title>
+  <style>
+{base_style}
+    .batch-page {{ break-after:page; page-break-after:always; }}
+    .batch-page:last-child {{ break-after:auto; page-break-after:auto; }}
+  </style>
+</head>
+<body>
+<div class="screen-toolbar">
+  <button type="button" class="primary" onclick="window.print()">چاپ</button>
+  <button type="button" onclick="window.print()" title="برای ذخیره PDF، در پنجره چاپ گزینه Save as PDF را انتخاب کنید.">دانلود PDF</button>
+</div>
+<div class="print-running-header">
+  <span>{html_escape(title)}</span>
+  <strong>{len(rows)} برآورد</strong>
+  <span>{html_escape(number_text)}</span>
+</div>
+<div class="print-running-footer">
+  <span>{html_escape(title)}</span>
+  <span>صفحه <span class="print-page-number"></span></span>
+</div>
+{''.join(pages)}
 </body></html>"""
 
 
@@ -1315,6 +1376,38 @@ def report_estimate_summary_csv(
         "approver_org_name",
     ]
     return dict_rows_csv_response(rows, filename=filename, columns=columns)
+
+
+@router.get("/print-preview", response_class=HTMLResponse)
+def print_batch_preview(
+    ids: str = Query(..., min_length=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("material_requests:read")),
+):
+    estimate_ids: list[int] = []
+    seen: set[int] = set()
+    for token in str(ids or "").replace(";", ",").split(","):
+        value = token.strip()
+        if not value:
+            continue
+        try:
+            estimate_id = int(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid material estimate id list.") from exc
+        if estimate_id <= 0 or estimate_id in seen:
+            continue
+        seen.add(estimate_id)
+        estimate_ids.append(estimate_id)
+    if not estimate_ids:
+        raise HTTPException(status_code=400, detail="At least one material estimate id is required.")
+    if len(estimate_ids) > 50:
+        raise HTTPException(status_code=400, detail="At most 50 material estimates can be printed together.")
+    rows: list[MaterialEstimate] = []
+    for estimate_id in estimate_ids:
+        row = _load_estimate_or_404(db, estimate_id)
+        _enforce_estimate_scope(db, user, row)
+        rows.append(row)
+    return HTMLResponse(_render_estimate_batch_print_html(db, rows))
 
 
 @router.post("/create")

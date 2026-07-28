@@ -22,6 +22,9 @@ from app.services.storage_policy import get_storage_integrations
 from app.services.storage_sync import resolve_nextcloud_runtime
 
 
+MAX_PERMIT_QC_ATTACHMENT_SIZE_BYTES = 25 * 1024 * 1024
+
+
 def _lower(value: object) -> str:
     return str(value or "").strip().lower()
 
@@ -47,6 +50,21 @@ def _attachment_scope(station_id: int | None, station_document_id: int | None) -
     if station_id:
         return "station-level"
     return "permit-level"
+
+
+def _validate_upload_file_size(file: UploadFile) -> None:
+    size = getattr(file, "size", None)
+    if size is None:
+        try:
+            stream = file.file
+            current_position = stream.tell()
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(current_position, os.SEEK_SET)
+        except Exception:
+            size = None
+    if size is not None and int(size) > MAX_PERMIT_QC_ATTACHMENT_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="حداکثر حجم مجاز هر پیوست پرمیت 25 مگابایت است.")
 
 
 def _validate_station_attachment_scope(
@@ -109,6 +127,7 @@ def create_attachment_from_upload(
 ) -> PermitQcPermitAttachment:
     if not file or not file.filename:
         raise HTTPException(status_code=400, detail="file is required")
+    _validate_upload_file_size(file)
     station, station_document = _validate_station_attachment_scope(
         db,
         permit=permit,

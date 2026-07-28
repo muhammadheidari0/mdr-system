@@ -205,6 +205,111 @@ def test_transmittal_download_cover_returns_pdf_attachment():
             db.commit()
 
 
+def test_transmittal_print_preview_explains_missing_e_copy_public_link():
+    headers = _auth_headers()
+    project_code, discipline_code = ensure_project_discipline(client, headers)
+    doc_number = f"{project_code}-LOCAL-SHARE-{uuid.uuid4().hex[:6].upper()}-TGEN"
+    document_id = 0
+    revision_id = 0
+    archive_file_id = 0
+    transmittal_no = ""
+
+    with SessionLocal() as db:
+        document = MdrDocument(
+            doc_number=doc_number,
+            doc_title_e="Local Share Diagnostic Test",
+            doc_title_p="Local Share Diagnostic Test",
+            subject="Local Share Diagnostic Test",
+            project_code=project_code,
+            discipline_code=discipline_code,
+            mdr_code="E",
+            package_code=None,
+            block="T",
+            level_code=None,
+        )
+        db.add(document)
+        db.flush()
+        document_id = int(document.id or 0)
+        revision = DocumentRevision(
+            document_id=document_id,
+            revision="00",
+            status="IFA",
+            file_name=f"{doc_number}.pdf",
+            file_path=f"archive_storage/{doc_number}.pdf",
+        )
+        db.add(revision)
+        db.flush()
+        revision_id = int(revision.id or 0)
+        archive_file = ArchiveFile(
+            revision_id=revision_id,
+            original_name=f"{doc_number}.pdf",
+            stored_path=f"archive_storage/{doc_number}.pdf",
+            mime_type="application/pdf",
+            detected_mime="application/pdf",
+            size_bytes=2048,
+            storage_backend="local",
+            file_kind="pdf",
+            is_primary=True,
+            revision="00",
+            status="IFA",
+        )
+        db.add(archive_file)
+        db.flush()
+        archive_file_id = int(archive_file.id or 0)
+        db.commit()
+
+    try:
+        create_response = client.post(
+            "/api/v1/transmittal/create",
+            headers={**headers, "Content-Type": "application/json"},
+            json={
+                "project_code": project_code,
+                "sender": "O",
+                "receiver": "C",
+                "subject": f"local-share-{uuid.uuid4().hex[:6]}",
+                "notes": "",
+                "documents": [
+                    {
+                        "document_code": doc_number,
+                        "revision": "00",
+                        "status": "IFA",
+                        "file_kind": "pdf",
+                        "electronic_copy": True,
+                        "hard_copy": False,
+                    }
+                ],
+            },
+        )
+        assert create_response.status_code == 200, create_response.text
+        transmittal_no = create_response.json()["transmittal_no"]
+
+        preview_response = client.get(f"/api/v1/transmittal/{transmittal_no}/print-preview", headers=headers)
+        assert preview_response.status_code == 200, preview_response.text
+        assert 'class="receive-chip is-ecopy"' in preview_response.text
+        assert ">E-Copy</span>" in preview_response.text
+        assert '<td class="download-cell">-' not in preview_response.text
+        assert "فایل روی Nextcloud/WebDAV نیست" in preview_response.text
+    finally:
+        with SessionLocal() as db:
+            if transmittal_no:
+                db.query(TransmittalDoc).filter(TransmittalDoc.transmittal_id == transmittal_no).delete(
+                    synchronize_session=False
+                )
+                db.query(Transmittal).filter(Transmittal.id == transmittal_no).delete(synchronize_session=False)
+            if archive_file_id > 0:
+                db.query(ArchiveFilePublicShare).filter(ArchiveFilePublicShare.file_id == archive_file_id).delete(
+                    synchronize_session=False
+                )
+                db.query(ArchiveFile).filter(ArchiveFile.id == archive_file_id).delete(synchronize_session=False)
+            if revision_id > 0:
+                db.query(DocumentRevision).filter(DocumentRevision.id == revision_id).delete(synchronize_session=False)
+            if document_id > 0:
+                document = db.query(MdrDocument).filter(MdrDocument.id == document_id).first()
+                if document is not None:
+                    db.delete(document)
+            db.commit()
+
+
 def test_transmittal_e_copy_auto_creates_pdf_and_native_public_links(monkeypatch):
     headers = _auth_headers()
     project_code, discipline_code = ensure_project_discipline(client, headers)

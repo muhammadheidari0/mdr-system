@@ -31,6 +31,10 @@ from app.services.permit_qc.attachment_service import (
     list_attachments as _service_list_attachments,
     upload_permit_attachment as _service_upload_permit_attachment,
 )
+from app.services.permit_qc.activity_scope_service import (
+    list_permit_activity_scope as _service_list_permit_activity_scope,
+    save_permit_activity_scope as _service_save_permit_activity_scope,
+)
 from app.services.permit_qc.catalog_service import (
     permit_catalog as _service_permit_catalog,
 )
@@ -302,6 +306,27 @@ class PermitQcRejectIn(BaseModel):
     note: Optional[str] = None
 
 
+class PermitQcActivityScopeSaveIn(BaseModel):
+    activity_catalog_ids: list[int] = Field(default_factory=list)
+
+
+def _parse_print_station_ids(raw_value: str | None) -> list[int] | None:
+    if not raw_value:
+        return None
+    values: list[int] = []
+    for part in str(raw_value).replace(";", ",").split(","):
+        value = part.strip()
+        if not value:
+            continue
+        try:
+            parsed = int(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid station_ids value") from exc
+        if parsed > 0:
+            values.append(parsed)
+    return values or None
+
+
 class PermitQcTemplateUpsertIn(BaseModel):
     id: Optional[int] = Field(default=None, ge=1)
     code: Optional[str] = Field(default=None, max_length=64)
@@ -495,8 +520,8 @@ def permit_qc_get(
     return {"ok": True, "data": _service_serialize_permit_detail(db, user, row, module_key=module)}
 
 
-@router.get("/{permit_id:int}/print-preview", response_class=HTMLResponse)
-def permit_qc_print_preview(
+@router.get("/{permit_id:int}/activities")
+def permit_qc_activity_scope(
     permit_id: int,
     module_key: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
@@ -504,8 +529,53 @@ def permit_qc_print_preview(
 ):
     row = _service_load_permit_or_404(db, permit_id)
     module = _enforce_permit_module_access(db, user, row, module_key=_effective_read_module_key(user, module_key))
+    return _service_list_permit_activity_scope(db, permit=row, module_key=module)
+
+
+@router.post("/{permit_id:int}/activities")
+def permit_qc_activity_scope_save(
+    permit_id: int,
+    payload: PermitQcActivityScopeSaveIn,
+    module_key: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_any_permission(
+        "permit_qc:update",
+        "permit_qc:save_contractor_qc",
+        "permit_qc:request_inspection",
+        "permit_qc:review",
+    )),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    module = _enforce_permit_module_access(db, user, row, module_key=_effective_read_module_key(user, module_key))
+    return _service_save_permit_activity_scope(
+        db,
+        permit=row,
+        module_key=module,
+        activity_catalog_ids=payload.activity_catalog_ids,
+        user_id=getattr(user, "id", None),
+    )
+
+
+@router.get("/{permit_id:int}/print-preview", response_class=HTMLResponse)
+def permit_qc_print_preview(
+    permit_id: int,
+    module_key: Optional[str] = Query(default=None),
+    print_mode: Optional[str] = Query(default=None),
+    station_ids: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("permit_qc:read")),
+):
+    row = _service_load_permit_or_404(db, permit_id)
+    module = _enforce_permit_module_access(db, user, row, module_key=_effective_read_module_key(user, module_key))
     del module
-    return HTMLResponse(_service_render_permit_qc_print_html(db, row))
+    return HTMLResponse(
+        _service_render_permit_qc_print_html(
+            db,
+            row,
+            print_mode=print_mode,
+            station_ids=_parse_print_station_ids(station_ids),
+        )
+    )
 
 
 @router.put("/{permit_id:int}")

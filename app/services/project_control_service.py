@@ -49,6 +49,7 @@ BOQ_DIMENSION_FIELDS = (
     "measurement_height",
     "measurement_width",
     "measurement_unit_weight",
+    "deduction_quantity",
 )
 IGNORED_PERMIT_QC_STATUSES = {"DRAFT", "CANCELLED"}
 NO_DISCIPLINE_SCOPE = "__NO_DISC__"
@@ -1542,7 +1543,8 @@ def _calculate_boq_supervisor_quantity_from_dimensions(
         factor = _safe_float(getattr(measurement, field, None))
         if factor is not None:
             value *= factor
-    return value
+    deduction = _safe_float(getattr(measurement, "deduction_quantity", None)) or 0.0
+    return value - deduction
 
 
 def _boq_measurement_identity_from_row(row: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1704,6 +1706,7 @@ def _serialize_activity_boq_item(
         "measurement_height": _safe_round(_boq_measurement_dimension_value(measurement, "measurement_height")),
         "measurement_width": _safe_round(_boq_measurement_dimension_value(measurement, "measurement_width")),
         "measurement_unit_weight": _safe_round(_boq_measurement_dimension_value(measurement, "measurement_unit_weight")),
+        "deduction_quantity": _safe_round(_boq_measurement_dimension_value(measurement, "deduction_quantity")),
         "status_code": (
             _upper(getattr(measurement, "status_code", None))
             if measurement is not None and _upper(getattr(measurement, "status_code", None)) in BOQ_MEASUREMENT_STATUSES
@@ -4543,7 +4546,10 @@ def update_payment_work_boq_measurement(
         touched = True
     if dimension_fields:
         value = _calculate_boq_supervisor_quantity_from_dimensions(measurement)
-        measurement.supervisor_approved_quantity = value
+        if value < -1e-9:
+            db.rollback()
+            raise HTTPException(status_code=400, detail="Deduction quantity cannot exceed calculated BOQ quantity.")
+        measurement.supervisor_approved_quantity = max(value, 0.0)
         measurement.supervisor_approved_at = now
         measurement.supervisor_approved_by_user_id = getattr(user, "id", None)
         touched = True
