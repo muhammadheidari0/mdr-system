@@ -28,6 +28,7 @@ SYSTEM_PERMISSION_KEYS: tuple[str, ...] = (
     "site_cache:manage",
     "integrations:read",
     "integrations:update",
+    "ai_chat:use",
 )
 
 CATEGORY_ALL: tuple[str, ...] = ("consultant", "contractor", "employer", "dcc")
@@ -300,6 +301,13 @@ EXACT_PERMISSION_META: dict[str, dict[str, Any]] = {
         "page_key": "site_logs_consultant",
         "depends_on": ["project_control:view"],
         "category_relevance": CATEGORY_CONSULTANT,
+    },
+    "ai_chat:use": {
+        "label_fa": "Use AI Chat",
+        "type": "action",
+        "page_key": "settings",
+        "depends_on": [],
+        "category_relevance": CATEGORY_ALL,
     },
     "module_permit_qc_consultant:read": {
         "label_fa": "نمایش Permit + QC مشاور",
@@ -700,7 +708,7 @@ def feature_catalog() -> list[dict[str, Any]]:
             "page_label": "ذخیره‌سازی",
             "category_relevance": list(CATEGORY_ALL),
             "base_permissions": ["storage:read", "integrations:read", "site_cache:read"],
-            "action_permissions": ["storage:update", "storage:sync_manage", "integrations:update", "site_cache:manage", "lookup:read", "lookup:manage"],
+            "action_permissions": ["storage:update", "storage:sync_manage", "integrations:update", "site_cache:manage", "lookup:read", "lookup:manage", "ai_chat:use"],
         },
     ]
     return features

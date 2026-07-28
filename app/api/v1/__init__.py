@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1.routers.archive import router as archive_router
+from app.api.v1.routers.ai_chat import router as ai_chat_router
 from app.api.v1.routers.auth import router as auth_router
 from app.api.v1.routers.bim import router as bim_router
 from app.api.v1.routers.communication_items import router as communication_items_router
@@ -28,6 +29,7 @@ from app.api.v1.routers.workboard import router as workboard_router
 api_router = APIRouter()
 
 api_router.include_router(lookup_router)
+api_router.include_router(ai_chat_router)
 api_router.include_router(settings_router)
 api_router.include_router(site_cache_router)
 api_router.include_router(storage_router)

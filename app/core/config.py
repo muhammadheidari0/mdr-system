@@ -79,6 +79,13 @@ class Settings(BaseSettings):
     STORAGE_REQUIRE_ABSOLUTE_PATHS: bool = True
     STORAGE_VALIDATE_WRITABLE_ON_SAVE: bool = True
 
+    # AI chat integration
+    AI_CHAT_ENABLED: bool = False
+    AI_CHAT_BASE_URL: str = ""
+    AI_CHAT_API_KEY: str = ""
+    AI_CHAT_MODEL: str = ""
+    AI_CHAT_TIMEOUT_SECONDS: int = 60
+
     # Test auth (read from .env or process environment)
     TEST_ADMIN_EMAIL: str | None = None
     TEST_ADMIN_PASSWORD: str | None = None

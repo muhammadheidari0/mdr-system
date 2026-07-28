@@ -916,6 +916,7 @@ function applyNavigationPayload(payload) {
     Object.keys(capabilities).forEach((key) => {
         NAV_CAPABILITIES[key] = capabilities[key] === true;
     });
+    window.dispatchEvent(new CustomEvent('navigation:capabilities-updated'));
 
     HUB_VISIBILITY = {
         dashboard: hubs.dashboard !== false,
