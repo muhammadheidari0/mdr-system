@@ -1386,6 +1386,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/payment-contract-items/{item_id}/pms-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Payment Contract Item Pms Options */
+        get: operations["payment_contract_item_pms_options_api_v1_settings_payment_contract_items__item_id__pms_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/payment-contract-items/{item_id}/pms-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Payment Contract Item Pms Rules */
+        post: operations["save_payment_contract_item_pms_rules_api_v1_settings_payment_contract_items__item_id__pms_rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/payment-contract-items/template": {
         parameters: {
             query?: never;
@@ -9369,6 +9403,20 @@ export interface components {
             /** Id */
             id: number;
         };
+        /** PaymentContractItemPmsRuleIn */
+        PaymentContractItemPmsRuleIn: {
+            /** Id */
+            id?: number | null;
+            /** Pms Template Id */
+            pms_template_id: number;
+            /** Unlock Step Code */
+            unlock_step_code: string;
+        };
+        /** PaymentContractItemPmsRulesIn */
+        PaymentContractItemPmsRulesIn: {
+            /** Rules */
+            rules?: components["schemas"]["PaymentContractItemPmsRuleIn"][];
+        };
         /** PaymentContractItemUpsertIn */
         PaymentContractItemUpsertIn: {
             /** Id */
@@ -13766,6 +13814,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PaymentContractItemDeleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    payment_contract_item_pms_options_api_v1_settings_payment_contract_items__item_id__pms_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_payment_contract_item_pms_rules_api_v1_settings_payment_contract_items__item_id__pms_rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentContractItemPmsRulesIn"];
             };
         };
         responses: {

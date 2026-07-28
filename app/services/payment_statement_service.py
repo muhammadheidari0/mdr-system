@@ -16,19 +16,25 @@ from app.db.models import (
     Organization,
     OrganizationContract,
     PaymentContractItem,
+    PaymentContractItemPmsRule,
     PaymentStatement,
     PaymentStatementLine,
     PaymentStatementLineSource,
     ProjectControlActivityBoqMeasurement,
     ProjectControlActivityMeasurementState,
+    SiteLogActivityCatalog,
+    SiteLogActivityPaymentItem,
+    SiteLogActivityPmsMapping,
 )
 
 
 STATEMENT_STATUSES = {"DRAFT", "SUBMITTED", "APPROVED", "CANCELLED"}
 ACTIVE_STATEMENT_STATUSES = {"DRAFT", "SUBMITTED", "APPROVED"}
 LOCKING_STATEMENT_STATUSES = {"SUBMITTED", "APPROVED"}
-SOURCE_STATUS_FILTERS = {"READY", "MEASURED", "RESERVED", "MISSING_QUANTITY", "DRAFT", "ALL"}
+SOURCE_STATUS_FILTERS = {"READY", "MEASURED", "RESERVED", "MISSING_QUANTITY", "DRAFT", "REVIEW", "ALL"}
 DRAFTABLE_SOURCE_STATUSES = {"READY", "MEASURED"}
+PMS_DRAFTABLE_GATE_STATUSES = {"NO_RULE", "UNLOCKED"}
+PMS_REVIEW_GATE_STATUSES = {"MISSING_PMS", "NOT_UNLOCKED"}
 
 
 @dataclass(frozen=True)
@@ -61,9 +67,29 @@ class PaymentSource:
     is_draft_ready: bool
     verified_at: datetime | None
     verified_by_user_id: int | None
+    pms_rule_id: int | None = None
+    pms_mapping_id: int | None = None
+    pms_template_code: str | None = None
+    pms_template_title: str | None = None
+    pms_template_version: int | None = None
+    pms_step_code: str | None = None
+    pms_step_title: str | None = None
+    pms_gate_status: str = "NO_RULE"
     reserved_statement_id: int | None = None
     reserved_statement_no: str | None = None
     reserved_status_code: str | None = None
+
+
+@dataclass(frozen=True)
+class PmsGateResult:
+    pms_rule_id: int | None
+    pms_mapping_id: int | None
+    pms_template_code: str | None
+    pms_template_title: str | None
+    pms_template_version: int | None
+    pms_step_code: str | None
+    pms_step_title: str | None
+    pms_gate_status: str
 
 
 def _norm(value: Any) -> str:
@@ -192,6 +218,8 @@ def _source_query(db: Session, user: User, filters: dict[str, Any] | None = None
             ProjectControlActivityBoqMeasurement.supervisor_approved_quantity.label("quantity"),
             ProjectControlActivityMeasurementState.measurement_status.label("measurement_status"),
             ProjectControlActivityMeasurementState.qc_status.label("qc_status"),
+            ProjectControlActivityMeasurementState.supervisor_pms_step_code.label("supervisor_pms_step_code"),
+            ProjectControlActivityMeasurementState.supervisor_pms_step_title.label("supervisor_pms_step_title"),
             _source_verified_at_expr().label("verified_at"),
             ProjectControlActivityMeasurementState.measurement_updated_by_user_id.label("verified_by_user_id"),
         )
@@ -334,6 +362,179 @@ def _reserved_source_map(db: Session, filters: dict[str, Any] | None = None) -> 
     return reserved
 
 
+def _active_pms_rule_map(db: Session, item_ids: set[int]) -> dict[int, list[PaymentContractItemPmsRule]]:
+    safe_ids = {int(item_id) for item_id in item_ids if int(item_id or 0) > 0}
+    if not safe_ids:
+        return {}
+    rows = (
+        db.query(PaymentContractItemPmsRule)
+        .filter(
+            PaymentContractItemPmsRule.payment_contract_item_id.in_(safe_ids),
+            PaymentContractItemPmsRule.is_active == True,
+        )
+        .order_by(
+            PaymentContractItemPmsRule.payment_contract_item_id.asc(),
+            PaymentContractItemPmsRule.unlock_step_sort_order.asc(),
+            PaymentContractItemPmsRule.id.asc(),
+        )
+        .all()
+    )
+    out: dict[int, list[PaymentContractItemPmsRule]] = {}
+    for row in rows:
+        out.setdefault(int(row.payment_contract_item_id or 0), []).append(row)
+    return out
+
+
+def _source_activity_pms_mapping(
+    db: Session,
+    *,
+    project_code: str | None,
+    activity_code: str | None,
+    payment_contract_item_id: int | None,
+    cache: dict[tuple[str, str, int], SiteLogActivityPmsMapping | None] | None = None,
+) -> SiteLogActivityPmsMapping | None:
+    project = _upper(project_code)
+    activity = _upper(activity_code)
+    item_id = int(payment_contract_item_id or 0)
+    if not project or not activity or item_id <= 0:
+        return None
+    key = (project, activity, item_id)
+    if cache is not None and key in cache:
+        return cache[key]
+    row = (
+        db.query(SiteLogActivityCatalog)
+        .options(
+            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
+            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
+        )
+        .outerjoin(
+            SiteLogActivityPaymentItem,
+            SiteLogActivityPaymentItem.activity_catalog_id == SiteLogActivityCatalog.id,
+        )
+        .filter(
+            SiteLogActivityCatalog.project_code == project,
+            func.upper(SiteLogActivityCatalog.activity_code) == activity,
+            or_(
+                SiteLogActivityCatalog.payment_contract_item_id == item_id,
+                SiteLogActivityPaymentItem.payment_contract_item_id == item_id,
+            ),
+        )
+        .order_by(SiteLogActivityCatalog.id.asc())
+        .first()
+    )
+    mapping = getattr(row, "pms_mapping", None) if row is not None else None
+    if cache is not None:
+        cache[key] = mapping
+    return mapping
+
+
+def _mapping_step_info(mapping: SiteLogActivityPmsMapping | None, step_code: str | None) -> dict[str, Any] | None:
+    target = _upper(step_code)
+    if not mapping or not target:
+        return None
+    for step in sorted(getattr(mapping, "steps", []) or [], key=lambda item: (int(getattr(item, "sort_order", 0) or 0), int(getattr(item, "id", 0) or 0))):
+        if _upper(getattr(step, "step_code", None)) == target:
+            return {
+                "step_code": target,
+                "step_title": _norm(getattr(step, "step_title", None)) or None,
+                "sort_order": int(getattr(step, "sort_order", 0) or 0),
+            }
+    return None
+
+
+def _evaluate_pms_gate(
+    rules: list[PaymentContractItemPmsRule],
+    *,
+    mapping: SiteLogActivityPmsMapping | None,
+    supervisor_step_code: str | None,
+    supervisor_step_title: str | None,
+    consumed: bool = False,
+) -> PmsGateResult:
+    template = getattr(mapping, "template", None) if mapping is not None else None
+    mapping_id = int(getattr(mapping, "id", 0) or 0) or None
+    template_id = int(getattr(mapping, "template_id", 0) or 0) if mapping is not None else 0
+    template_code = _upper(getattr(mapping, "template_code", None)) or None
+    template_title = _norm(getattr(mapping, "template_title", None)) or None
+    template_version = int(getattr(mapping, "snapshot_version", 0) or getattr(template, "version", 0) or 0) or None
+    step_code = _upper(supervisor_step_code) or None
+    step_info = _mapping_step_info(mapping, step_code)
+    step_title = _norm(supervisor_step_title) or (step_info or {}).get("step_title") or None
+    current_sort_order = (step_info or {}).get("sort_order")
+
+    if consumed:
+        return PmsGateResult(
+            pms_rule_id=None,
+            pms_mapping_id=mapping_id,
+            pms_template_code=template_code,
+            pms_template_title=template_title,
+            pms_template_version=template_version,
+            pms_step_code=step_code,
+            pms_step_title=step_title,
+            pms_gate_status="CONSUMED",
+        )
+    if not rules:
+        return PmsGateResult(
+            pms_rule_id=None,
+            pms_mapping_id=mapping_id,
+            pms_template_code=template_code,
+            pms_template_title=template_title,
+            pms_template_version=template_version,
+            pms_step_code=step_code,
+            pms_step_title=step_title,
+            pms_gate_status="NO_RULE",
+        )
+    if not mapping_id or not template_code or not step_code:
+        return PmsGateResult(
+            pms_rule_id=None,
+            pms_mapping_id=mapping_id,
+            pms_template_code=template_code,
+            pms_template_title=template_title,
+            pms_template_version=template_version,
+            pms_step_code=step_code,
+            pms_step_title=step_title,
+            pms_gate_status="MISSING_PMS",
+        )
+
+    for rule in rules:
+        rule_template_id = int(rule.pms_template_id or 0)
+        rule_template_code = _upper(rule.pms_template_code)
+        same_template = (rule_template_id > 0 and rule_template_id == template_id) or (
+            bool(rule_template_code) and rule_template_code == template_code
+        )
+        if not same_template:
+            continue
+        unlock_code = _upper(rule.unlock_step_code)
+        unlock_sort_order = int(rule.unlock_step_sort_order) if rule.unlock_step_sort_order is not None else None
+        code_match = bool(unlock_code and step_code == unlock_code)
+        order_match = (
+            current_sort_order is not None
+            and unlock_sort_order is not None
+            and int(current_sort_order) >= int(unlock_sort_order)
+        )
+        if code_match or order_match:
+            return PmsGateResult(
+                pms_rule_id=int(rule.id or 0) or None,
+                pms_mapping_id=mapping_id,
+                pms_template_code=template_code,
+                pms_template_title=template_title,
+                pms_template_version=template_version,
+                pms_step_code=step_code,
+                pms_step_title=step_title,
+                pms_gate_status="UNLOCKED",
+            )
+
+    return PmsGateResult(
+        pms_rule_id=None,
+        pms_mapping_id=mapping_id,
+        pms_template_code=template_code,
+        pms_template_title=template_title,
+        pms_template_version=template_version,
+        pms_step_code=step_code,
+        pms_step_title=step_title,
+        pms_gate_status="NOT_UNLOCKED",
+    )
+
+
 def _payment_sources(
     db: Session,
     user: User,
@@ -348,15 +549,36 @@ def _payment_sources(
     source_query_filters = dict(filters or {})
     if include_reserved and source_status_filter == "READY":
         source_query_filters["source_status"] = "ALL"
+    query_rows = _source_query(db, user, source_query_filters).all()
+    active_rules = _active_pms_rule_map(
+        db,
+        {int(getattr(row, "payment_contract_item_id", 0) or 0) for row in query_rows},
+    )
+    pms_mapping_cache: dict[tuple[str, str, int], SiteLogActivityPmsMapping | None] = {}
     sources: list[PaymentSource] = []
-    for row in _source_query(db, user, source_query_filters).all():
+    for row in query_rows:
         key = _source_key(row.project_code, row.discipline_code, row.measurement_key, row.payment_contract_item_id)
         if wanted_keys and key not in wanted_keys:
             continue
         reservation = reserved.get(key)
         quantity = _safe_float(row.quantity)
         source_status = _source_status(row.measurement_status, quantity, reservation)
-        is_draft_ready = _is_draft_ready(source_status, quantity)
+        item_id = int(row.payment_contract_item_id or 0)
+        mapping = _source_activity_pms_mapping(
+            db,
+            project_code=row.project_code,
+            activity_code=row.activity_code,
+            payment_contract_item_id=item_id,
+            cache=pms_mapping_cache,
+        )
+        pms_gate = _evaluate_pms_gate(
+            active_rules.get(item_id, []),
+            mapping=mapping,
+            supervisor_step_code=getattr(row, "supervisor_pms_step_code", None),
+            supervisor_step_title=getattr(row, "supervisor_pms_step_title", None),
+            consumed=bool(reservation),
+        )
+        is_draft_ready = _is_draft_ready(source_status, quantity) and pms_gate.pms_gate_status in PMS_DRAFTABLE_GATE_STATUSES
         if source_status_filter == "READY" and source_status != "READY":
             if not (include_reserved and source_status == "RESERVED"):
                 continue
@@ -368,6 +590,11 @@ def _payment_sources(
             continue
         if source_status_filter == "DRAFT" and source_status != "DRAFT":
             continue
+        if source_status_filter == "REVIEW" and pms_gate.pms_gate_status not in PMS_REVIEW_GATE_STATUSES:
+            continue
+        if source_status_filter in {"READY", "MEASURED"} and pms_gate.pms_gate_status not in PMS_DRAFTABLE_GATE_STATUSES:
+            if not (include_reserved and source_status == "RESERVED"):
+                continue
         if reservation and not include_reserved and source_status_filter not in {"RESERVED", "ALL"}:
             continue
         unit_rate = _safe_round(row.unit_rate)
@@ -388,7 +615,7 @@ def _payment_sources(
                 organization_contract_id=int(row.organization_contract_id or 0) or None,
                 contract_number=_norm(row.contract_number) or None,
                 contract_subject=_norm(row.contract_subject) or None,
-                payment_contract_item_id=int(row.payment_contract_item_id or 0),
+                payment_contract_item_id=item_id,
                 payment_item_code=_upper(row.payment_item_code) or None,
                 payment_item_title=_norm(row.payment_item_title) or None,
                 payment_unit=_norm(row.payment_unit) or None,
@@ -402,6 +629,14 @@ def _payment_sources(
                 is_draft_ready=is_draft_ready,
                 verified_at=row.verified_at if isinstance(row.verified_at, datetime) else None,
                 verified_by_user_id=int(row.verified_by_user_id or 0) or None,
+                pms_rule_id=pms_gate.pms_rule_id,
+                pms_mapping_id=pms_gate.pms_mapping_id,
+                pms_template_code=pms_gate.pms_template_code,
+                pms_template_title=pms_gate.pms_template_title,
+                pms_template_version=pms_gate.pms_template_version,
+                pms_step_code=pms_gate.pms_step_code,
+                pms_step_title=pms_gate.pms_step_title,
+                pms_gate_status=pms_gate.pms_gate_status,
                 reserved_statement_id=reservation.get("statement_id") if reservation else None,
                 reserved_statement_no=reservation.get("statement_no") if reservation else None,
                 reserved_status_code=reservation.get("status_code") if reservation else None,
@@ -439,6 +674,14 @@ def _serialize_source(source: PaymentSource) -> dict[str, Any]:
         "source_status": source.source_status,
         "is_draft_ready": bool(source.is_draft_ready),
         "verified_at": _to_iso(source.verified_at),
+        "pms_rule_id": source.pms_rule_id,
+        "pms_mapping_id": source.pms_mapping_id,
+        "pms_template_code": source.pms_template_code,
+        "pms_template_title": source.pms_template_title,
+        "pms_template_version": source.pms_template_version,
+        "pms_step_code": source.pms_step_code,
+        "pms_step_title": source.pms_step_title,
+        "pms_gate_status": source.pms_gate_status,
         "reserved_statement_id": source.reserved_statement_id,
         "reserved_statement_no": source.reserved_statement_no,
         "reserved_status_code": source.reserved_status_code,
@@ -458,6 +701,10 @@ def _source_warnings(source: PaymentSource) -> list[str]:
         warnings.append("PENDING_VERIFY")
     if source.source_status == "MISSING_QUANTITY":
         warnings.append("MISSING_VERIFIED_QUANTITY")
+    if source.pms_gate_status == "MISSING_PMS":
+        warnings.append("MISSING_PMS")
+    if source.pms_gate_status == "NOT_UNLOCKED":
+        warnings.append("PMS_NOT_UNLOCKED")
     return warnings
 
 
@@ -473,9 +720,12 @@ def list_eligible_lines(
     rows = [_serialize_source(source) for source in sources]
     warnings = [code for row in rows for code in str(row.get("warnings") or "").split(",") if code]
     by_source_status: dict[str, int] = {}
+    by_pms_gate_status: dict[str, int] = {}
     for row in rows:
         status = _upper(row.get("source_status")) or "READY"
         by_source_status[status] = by_source_status.get(status, 0) + 1
+        pms_status = _upper(row.get("pms_gate_status")) or "NO_RULE"
+        by_pms_gate_status[pms_status] = by_pms_gate_status.get(pms_status, 0) + 1
     return {
         "ok": True,
         "data": rows,
@@ -490,6 +740,7 @@ def list_eligible_lines(
             "reserved_count": len([row for row in rows if row.get("reserved_statement_id")]),
             "ready_count": len([row for row in rows if row.get("is_draft_ready") is True]),
             "by_source_status": by_source_status,
+            "by_pms_gate_status": by_pms_gate_status,
         },
     }
 
@@ -498,7 +749,11 @@ def contract_hub_payload(db: Session, user: User, *, filters: dict[str, Any] | N
     query_filters = dict(filters or {})
     item_query = (
         db.query(PaymentContractItem)
-        .options(joinedload(PaymentContractItem.organization), joinedload(PaymentContractItem.organization_contract))
+        .options(
+            joinedload(PaymentContractItem.organization),
+            joinedload(PaymentContractItem.organization_contract),
+            selectinload(PaymentContractItem.pms_rules),
+        )
         .filter(PaymentContractItem.is_active == True)
     )
     item_query = apply_scope_query_filters(item_query, db, user, project_column=PaymentContractItem.project_code)
@@ -572,6 +827,16 @@ def contract_hub_payload(db: Session, user: User, *, filters: dict[str, Any] | N
                 "available_source_count": len(available_sources),
                 "reserved_source_count": len(reserved_sources),
                 "warning_count": sum(len(_source_warnings(source)) for source in item_sources),
+                "pms_rule_count": len(
+                    [rule for rule in (getattr(item, "pms_rules", []) or []) if bool(getattr(rule, "is_active", False))]
+                ),
+                "pms_template_codes": sorted(
+                    {
+                        _upper(getattr(rule, "pms_template_code", None))
+                        for rule in (getattr(item, "pms_rules", []) or [])
+                        if bool(getattr(rule, "is_active", False)) and _upper(getattr(rule, "pms_template_code", None))
+                    }
+                ),
             }
         )
 
@@ -638,6 +903,11 @@ def create_statement(
         for source in _payment_sources(db, user, filters=filters, include_reserved=False, source_keys=source_keys)
         if source.is_draft_ready
     ]
+    if source_keys and len({source.source_key for source in sources}) != len(set(source_keys)):
+        raise HTTPException(
+            status_code=400,
+            detail="Some selected payment sources are no longer draft-ready or are blocked by PMS unlock rules.",
+        )
     if not sources:
         raise HTTPException(status_code=400, detail="No draft-ready, unreserved payment sources are eligible for this statement.")
 
@@ -727,6 +997,14 @@ def create_statement(
                     activity_code=source.activity_code,
                     activity_title=source.activity_title,
                     payment_contract_item_id=source.payment_contract_item_id,
+                    pms_rule_id=source.pms_rule_id,
+                    pms_mapping_id=source.pms_mapping_id,
+                    pms_template_code=source.pms_template_code,
+                    pms_template_title=source.pms_template_title,
+                    pms_template_version=source.pms_template_version,
+                    pms_step_code=source.pms_step_code,
+                    pms_step_title=source.pms_step_title,
+                    pms_gate_status=source.pms_gate_status,
                     supervisor_approved_quantity=source.quantity,
                     unit_rate=source.unit_rate,
                     gross_amount=source.gross_amount,
@@ -781,6 +1059,14 @@ def _serialize_line(line: PaymentStatementLine, include_sources: bool = False) -
                 "activity_code": source.activity_code,
                 "activity_title": source.activity_title,
                 "payment_contract_item_id": int(source.payment_contract_item_id or 0) or None,
+                "pms_rule_id": int(source.pms_rule_id or 0) or None,
+                "pms_mapping_id": int(source.pms_mapping_id or 0) or None,
+                "pms_template_code": source.pms_template_code,
+                "pms_template_title": source.pms_template_title,
+                "pms_template_version": int(source.pms_template_version or 0) or None,
+                "pms_step_code": source.pms_step_code,
+                "pms_step_title": source.pms_step_title,
+                "pms_gate_status": source.pms_gate_status,
                 "supervisor_approved_quantity": _safe_round(source.supervisor_approved_quantity),
                 "unit_rate": _safe_round(source.unit_rate),
                 "gross_amount": _safe_round(source.gross_amount),
@@ -870,8 +1156,64 @@ def get_statement(db: Session, user: User, statement_id: int) -> dict[str, Any]:
     return {"ok": True, "data": _serialize_statement(statement, include_lines=True)}
 
 
+def _validate_statement_pms_unlock_for_submit(db: Session, statement: PaymentStatement) -> None:
+    lines = list(getattr(statement, "lines", []) or [])
+    sources = [source for line in lines for source in (getattr(line, "sources", []) or [])]
+    active_rules = _active_pms_rule_map(
+        db,
+        {int(getattr(source, "payment_contract_item_id", 0) or 0) for source in sources},
+    )
+    pms_mapping_cache: dict[tuple[str, str, int], SiteLogActivityPmsMapping | None] = {}
+    errors: list[str] = []
+    for source in sources:
+        item_id = int(getattr(source, "payment_contract_item_id", 0) or 0)
+        rules = active_rules.get(item_id, [])
+        measurement_state = getattr(source, "measurement_state", None)
+        mapping = _source_activity_pms_mapping(
+            db,
+            project_code=getattr(source, "project_code", None),
+            activity_code=getattr(source, "activity_code", None),
+            payment_contract_item_id=item_id,
+            cache=pms_mapping_cache,
+        )
+        result = _evaluate_pms_gate(
+            rules,
+            mapping=mapping,
+            supervisor_step_code=getattr(measurement_state, "supervisor_pms_step_code", None),
+            supervisor_step_title=getattr(measurement_state, "supervisor_pms_step_title", None),
+            consumed=False,
+        )
+        if result.pms_gate_status not in PMS_DRAFTABLE_GATE_STATUSES:
+            errors.append(
+                f"{_norm(getattr(source, 'measurement_key', None)) or source.id}: {result.pms_gate_status}"
+            )
+            continue
+        source.pms_rule_id = result.pms_rule_id
+        source.pms_mapping_id = result.pms_mapping_id
+        source.pms_template_code = result.pms_template_code
+        source.pms_template_title = result.pms_template_title
+        source.pms_template_version = result.pms_template_version
+        source.pms_step_code = result.pms_step_code
+        source.pms_step_title = result.pms_step_title
+        source.pms_gate_status = result.pms_gate_status
+    if errors:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Payment statement sources are blocked by current PMS unlock rules: {', '.join(errors[:10])}",
+        )
+
+
 def transition_statement(db: Session, user: User, statement_id: int, target: str) -> dict[str, Any]:
-    statement = db.query(PaymentStatement).filter(PaymentStatement.id == int(statement_id or 0)).first()
+    statement = (
+        db.query(PaymentStatement)
+        .options(
+            selectinload(PaymentStatement.lines)
+            .selectinload(PaymentStatementLine.sources)
+            .joinedload(PaymentStatementLineSource.measurement_state)
+        )
+        .filter(PaymentStatement.id == int(statement_id or 0))
+        .first()
+    )
     if not statement:
         raise HTTPException(status_code=404, detail="Payment statement not found.")
     current = _statement_status(statement.status_code)
@@ -880,6 +1222,7 @@ def transition_statement(db: Session, user: User, statement_id: int, target: str
     if target_status == "SUBMITTED":
         if current != "DRAFT":
             raise HTTPException(status_code=400, detail="Only DRAFT payment statements can be submitted.")
+        _validate_statement_pms_unlock_for_submit(db, statement)
         statement.status_code = "SUBMITTED"
         statement.contractor_submitted_by_id = getattr(user, "id", None)
         statement.submitted_at = now
@@ -923,6 +1266,9 @@ def statement_csv_text(db: Session, user: User, statement_id: int) -> str:
         ("period_gross_amount", "Period Amount"),
         ("cumulative_gross_amount", "Cumulative Amount"),
         ("source_count", "Sources"),
+        ("pms_template_codes", "PMS Templates"),
+        ("pms_step_codes", "PMS Steps"),
+        ("pms_gate_statuses", "PMS Gate Statuses"),
     ]
     writer = csv.DictWriter(out, fieldnames=[key for key, _label in columns], extrasaction="ignore")
     writer.writerow({key: label for key, label in columns})
@@ -933,7 +1279,19 @@ def statement_csv_text(db: Session, user: User, statement_id: int) -> str:
         "contract_number": payload.get("contract_number"),
     }
     for line in payload.get("lines") or []:
-        writer.writerow({**base, **dict(line or {})})
+        source_rows = list((line or {}).get("sources") or [])
+        pms_template_codes = sorted({_upper(source.get("pms_template_code")) for source in source_rows if _upper(source.get("pms_template_code"))})
+        pms_step_codes = sorted({_upper(source.get("pms_step_code")) for source in source_rows if _upper(source.get("pms_step_code"))})
+        pms_gate_statuses = sorted({_upper(source.get("pms_gate_status")) for source in source_rows if _upper(source.get("pms_gate_status"))})
+        writer.writerow(
+            {
+                **base,
+                **dict(line or {}),
+                "pms_template_codes": ";".join(pms_template_codes),
+                "pms_step_codes": ";".join(pms_step_codes),
+                "pms_gate_statuses": ";".join(pms_gate_statuses),
+            }
+        )
     return out.getvalue()
 
 

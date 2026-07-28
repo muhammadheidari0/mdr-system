@@ -2392,3 +2392,228 @@ def test_payment_statement_creates_draft_from_measured_boq_source() -> None:
     assert len(reserved_rows) == 1
     assert reserved_rows[0].get("source_status") == "RESERVED"
     assert reserved_rows[0].get("is_draft_ready") is False
+
+
+def test_payment_statement_pms_unlock_rules_gate_sources_and_submit() -> None:
+    admin = admin_headers(client)
+    context = _seed_project_control_measurement(admin)
+    project_code = str(context["project_code"])
+    activity_code = str(context["activity_code"])
+    organization_id = int(context["organization_id"])
+
+    payment_item_id = _seed_and_link_payment_boq(
+        admin,
+        project_code=project_code,
+        organization_id=organization_id,
+        activity_code=activity_code,
+        title="PMS unlocked BOQ item",
+        contract_quantity=100.0,
+        unit_rate=20.0,
+    )
+    row = _measurement_row(admin, project_code=project_code, activity_code=activity_code)
+    row_id = int(row.get("row_id") or 0)
+
+    options_res = client.get(f"/api/v1/settings/payment-contract-items/{payment_item_id}/pms-options", headers=admin)
+    assert options_res.status_code == 200, options_res.text
+    options = options_res.json()
+    template = (options.get("templates") or [])[0]
+    template_id = int(template.get("pms_template_id") or 0)
+    assert template_id > 0
+    assert {step.get("step_code") for step in template.get("steps") or []} >= {"WORK", "QC"}
+
+    save_rules_res = client.post(
+        f"/api/v1/settings/payment-contract-items/{payment_item_id}/pms-rules",
+        json={"rules": [{"pms_template_id": template_id, "unlock_step_code": "QC"}]},
+        headers=admin,
+    )
+    assert save_rules_res.status_code == 200, save_rules_res.text
+    active_rules = save_rules_res.json().get("active_rules") or []
+    assert len(active_rules) == 1
+    rule_id = int(active_rules[0].get("id") or 0)
+    assert rule_id > 0
+    assert active_rules[0].get("unlock_step_code") == "QC"
+
+    patch_boq_res = client.patch(
+        f"/api/v1/project-control/payment-work-activities/{row_id}/boq/{payment_item_id}",
+        json={"specialist_approved_quantity": 10.0, "supervisor_approved_quantity": 12.5},
+        headers=admin,
+    )
+    assert patch_boq_res.status_code == 200, patch_boq_res.text
+
+    work_step_res = client.patch(
+        f"/api/v1/project-control/activity-measurements/{row_id}",
+        json={"supervisor_pms_step_code": "WORK"},
+        headers=admin,
+    )
+    assert work_step_res.status_code == 200, work_step_res.text
+
+    measured_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={payment_item_id}&source_status=MEASURED"
+        ),
+        headers=admin,
+    )
+    assert measured_res.status_code == 200, measured_res.text
+    assert measured_res.json().get("data") == []
+
+    review_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={payment_item_id}&source_status=REVIEW"
+        ),
+        headers=admin,
+    )
+    assert review_res.status_code == 200, review_res.text
+    review_rows = review_res.json().get("data") or []
+    assert len(review_rows) == 1
+    assert review_rows[0].get("pms_gate_status") == "NOT_UNLOCKED"
+    assert review_rows[0].get("is_draft_ready") is False
+
+    blocked_create_res = client.post(
+        "/api/v1/payment-statements",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "source_keys": [review_rows[0]["source_key"]],
+            "filters": {"source_status": "REVIEW"},
+        },
+        headers=admin,
+    )
+    assert blocked_create_res.status_code == 400, blocked_create_res.text
+
+    or_rules_res = client.post(
+        f"/api/v1/settings/payment-contract-items/{payment_item_id}/pms-rules",
+        json={
+            "rules": [
+                {"pms_template_id": template_id, "unlock_step_code": "WORK"},
+                {"pms_template_id": template_id, "unlock_step_code": "QC"},
+            ]
+        },
+        headers=admin,
+    )
+    assert or_rules_res.status_code == 200, or_rules_res.text
+    assert len(or_rules_res.json().get("active_rules") or []) == 2
+    or_unlocked_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={payment_item_id}&source_status=MEASURED"
+        ),
+        headers=admin,
+    )
+    assert or_unlocked_res.status_code == 200, or_unlocked_res.text
+    or_rows = or_unlocked_res.json().get("data") or []
+    assert len(or_rows) == 1
+    assert or_rows[0].get("pms_gate_status") == "UNLOCKED"
+
+    restore_qc_rule_res = client.post(
+        f"/api/v1/settings/payment-contract-items/{payment_item_id}/pms-rules",
+        json={"rules": [{"pms_template_id": template_id, "unlock_step_code": "QC"}]},
+        headers=admin,
+    )
+    assert restore_qc_rule_res.status_code == 200, restore_qc_rule_res.text
+    restored_payload = restore_qc_rule_res.json()
+    assert len(restored_payload.get("active_rules") or []) == 1
+    assert any(rule.get("unlock_step_code") == "WORK" and rule.get("is_active") is False for rule in restored_payload.get("rules") or [])
+
+    qc_step_res = client.patch(
+        f"/api/v1/project-control/activity-measurements/{row_id}",
+        json={"supervisor_pms_step_code": "QC"},
+        headers=admin,
+    )
+    assert qc_step_res.status_code == 200, qc_step_res.text
+
+    previous_stage_item_id = _seed_and_link_payment_boq(
+        admin,
+        project_code=project_code,
+        organization_id=organization_id,
+        activity_code=activity_code,
+        title="Previous PMS stage BOQ item",
+        contract_quantity=100.0,
+        unit_rate=10.0,
+    )
+    previous_rule_res = client.post(
+        f"/api/v1/settings/payment-contract-items/{previous_stage_item_id}/pms-rules",
+        json={"rules": [{"pms_template_id": template_id, "unlock_step_code": "WORK"}]},
+        headers=admin,
+    )
+    assert previous_rule_res.status_code == 200, previous_rule_res.text
+    previous_boq_patch_res = client.patch(
+        f"/api/v1/project-control/payment-work-activities/{row_id}/boq/{previous_stage_item_id}",
+        json={"specialist_approved_quantity": 4.0, "supervisor_approved_quantity": 4.0},
+        headers=admin,
+    )
+    assert previous_boq_patch_res.status_code == 200, previous_boq_patch_res.text
+    previous_stage_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={previous_stage_item_id}&source_status=MEASURED"
+        ),
+        headers=admin,
+    )
+    assert previous_stage_res.status_code == 200, previous_stage_res.text
+    previous_rows = previous_stage_res.json().get("data") or []
+    assert len(previous_rows) == 1
+    assert previous_rows[0].get("pms_gate_status") == "UNLOCKED"
+    assert float(previous_rows[0].get("gross_amount") or 0) == 40.0
+
+    unlocked_res = client.get(
+        (
+            f"/api/v1/payment-statements/eligible-lines?project_code={project_code}"
+            f"&payment_contract_item_id={payment_item_id}&source_status=MEASURED"
+        ),
+        headers=admin,
+    )
+    assert unlocked_res.status_code == 200, unlocked_res.text
+    unlocked_rows = unlocked_res.json().get("data") or []
+    assert len(unlocked_rows) == 1
+    assert unlocked_rows[0].get("pms_gate_status") == "UNLOCKED"
+    assert int(unlocked_rows[0].get("pms_rule_id") or 0) == rule_id
+    assert int(unlocked_rows[0].get("pms_mapping_id") or 0) == int(context["mapping_id"])
+    assert float(unlocked_rows[0].get("gross_amount") or 0) == 250.0
+
+    create_res = client.post(
+        "/api/v1/payment-statements",
+        json={
+            "project_code": project_code,
+            "organization_id": organization_id,
+            "source_keys": [unlocked_rows[0]["source_key"]],
+            "filters": {"source_status": "MEASURED"},
+        },
+        headers=admin,
+    )
+    assert create_res.status_code == 200, create_res.text
+    statement = create_res.json().get("data") or {}
+    statement_id = int(statement.get("id") or 0)
+    assert statement_id > 0
+    source_snapshot = ((statement.get("lines") or [{}])[0].get("sources") or [{}])[0]
+    assert int(source_snapshot.get("pms_rule_id") or 0) == rule_id
+    assert int(source_snapshot.get("pms_mapping_id") or 0) == int(context["mapping_id"])
+    assert source_snapshot.get("pms_gate_status") == "UNLOCKED"
+
+    reverted_step_res = client.patch(
+        f"/api/v1/project-control/activity-measurements/{row_id}",
+        json={"supervisor_pms_step_code": "WORK"},
+        headers=admin,
+    )
+    assert reverted_step_res.status_code == 200, reverted_step_res.text
+    blocked_submit_res = client.post(
+        f"/api/v1/payment-statements/{statement_id}/transition",
+        json={"target": "SUBMITTED"},
+        headers=admin,
+    )
+    assert blocked_submit_res.status_code == 409, blocked_submit_res.text
+
+    restored_step_res = client.patch(
+        f"/api/v1/project-control/activity-measurements/{row_id}",
+        json={"supervisor_pms_step_code": "QC"},
+        headers=admin,
+    )
+    assert restored_step_res.status_code == 200, restored_step_res.text
+    submit_res = client.post(
+        f"/api/v1/payment-statements/{statement_id}/transition",
+        json={"target": "SUBMITTED"},
+        headers=admin,
+    )
+    assert submit_res.status_code == 200, submit_res.text
+    assert (submit_res.json().get("data") or {}).get("status_code") == "SUBMITTED"

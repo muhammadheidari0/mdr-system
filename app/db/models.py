@@ -311,6 +311,63 @@ class PaymentContractItem(Base):
         back_populates="payment_contract_item",
         cascade="all, delete-orphan",
     )
+    pms_rules: Mapped[List["PaymentContractItemPmsRule"]] = relationship(
+        "PaymentContractItemPmsRule",
+        back_populates="payment_contract_item",
+        cascade="all, delete-orphan",
+        order_by="PaymentContractItemPmsRule.id",
+    )
+
+
+class PaymentContractItemPmsRule(Base):
+    __tablename__ = "payment_contract_item_pms_rules"
+    __table_args__ = (
+        Index("ix_payment_contract_item_pms_rules_item_active", "payment_contract_item_id", "is_active"),
+        Index("ix_payment_contract_item_pms_rules_template_step", "pms_template_id", "unlock_step_code"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    payment_contract_item_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("payment_contract_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    pms_template_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("site_log_pms_templates.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    pms_template_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    pms_template_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pms_template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    unlock_step_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    unlock_step_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    unlock_step_sort_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    payment_contract_item: Mapped["PaymentContractItem"] = relationship(
+        "PaymentContractItem",
+        back_populates="pms_rules",
+    )
+    pms_template: Mapped["SiteLogPmsTemplate | None"] = relationship("SiteLogPmsTemplate")
+    created_by_user: Mapped["User | None"] = relationship("User", foreign_keys=[created_by_user_id])
+    updated_by_user: Mapped["User | None"] = relationship("User", foreign_keys=[updated_by_user_id])
 
 
 class OrganizationApprovalRoute(Base):
@@ -5151,6 +5208,24 @@ class PaymentStatementLineSource(Base):
         nullable=True,
         index=True,
     )
+    pms_rule_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("payment_contract_item_pms_rules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    pms_mapping_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("site_log_activity_pms_mappings.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    pms_template_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pms_template_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pms_template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pms_step_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pms_step_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pms_gate_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     supervisor_approved_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
     unit_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     gross_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -5171,4 +5246,6 @@ class PaymentStatementLineSource(Base):
         "ProjectControlActivityMeasurementState"
     )
     payment_contract_item: Mapped["PaymentContractItem | None"] = relationship("PaymentContractItem")
+    pms_rule: Mapped["PaymentContractItemPmsRule | None"] = relationship("PaymentContractItemPmsRule")
+    pms_mapping: Mapped["SiteLogActivityPmsMapping | None"] = relationship("SiteLogActivityPmsMapping")
     verified_by_user: Mapped["User | None"] = relationship("User", foreign_keys=[verified_by_user_id])

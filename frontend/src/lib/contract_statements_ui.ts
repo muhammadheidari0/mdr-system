@@ -454,8 +454,9 @@ function sourceStatusLabel(value: unknown): string {
   return {
     READY: "آماده Draft",
     MEASURED: "اندازه‌گیری‌شده",
-    RESERVED: "رزرو شده",
+    RESERVED: "رزرو/مصرف‌شده",
     MISSING_QUANTITY: "کسری مقدار",
+    REVIEW: "نیازمند بررسی",
     DRAFT: "در انتظار",
     ALL: "همه وضعیت‌ها",
   }[status] || status || "-";
@@ -466,6 +467,7 @@ function sourceStatusClass(value: unknown): string {
   if (status === "READY") return "success";
   if (status === "RESERVED") return "info";
   if (status === "MISSING_QUANTITY") return "danger";
+  if (status === "REVIEW") return "warning";
   return "warning";
 }
 
@@ -473,11 +475,40 @@ function isDraftSelectable(row: any): boolean {
   return row?.is_draft_ready === true && !row?.reserved_statement_id;
 }
 
+function pmsGateLabel(value: unknown): string {
+  const status = String(value || "").toUpperCase();
+  return {
+    NO_RULE: "بدون Rule",
+    UNLOCKED: "PMS آزاد",
+    MISSING_PMS: "PMS ناقص",
+    NOT_UNLOCKED: "آزاد نشده",
+    CONSUMED: "مصرف‌شده",
+  }[status] || status || "-";
+}
+
+function pmsGateClass(value: unknown): string {
+  const status = String(value || "").toUpperCase();
+  if (status === "UNLOCKED") return "success";
+  if (status === "CONSUMED") return "info";
+  if (status === "MISSING_PMS" || status === "NOT_UNLOCKED") return "warning";
+  return "neutral";
+}
+
+function pmsGateBadge(row: any): string {
+  const status = row?.pms_gate_status || "NO_RULE";
+  const template = [row?.pms_template_code, row?.pms_step_code].filter(Boolean).join(" / ");
+  return `
+    <span class="module-crud-status is-${pmsGateClass(status)}">${esc(pmsGateLabel(status))}</span>
+    ${template ? `<br><span class="muted">${esc(template)}</span>` : ""}
+  `;
+}
+
 function sourceStatusFiltersHtml(): string {
   const items: Array<[string, string]> = [
     ["READY", "آماده Draft"],
     ["MEASURED", "اندازه‌گیری‌شده"],
-    ["RESERVED", "رزرو شده"],
+    ["RESERVED", "رزرو/مصرف‌شده"],
+    ["REVIEW", "نیازمند بررسی"],
     ["ALL", "همه وضعیت‌ها"],
   ];
   return `
@@ -532,10 +563,11 @@ function renderContracts(root: HTMLElement): void {
             <td class="num">${esc(formatNumber(row.unit_rate))}</td>
             <td class="num"><b>${esc(formatNumber(row.gross_amount))}</b></td>
             <td>${esc(formatNumber(row.available_source_count || 0))} / ${esc(formatNumber(row.source_count || 0))}</td>
+            <td>${Number(row.pms_rule_count || 0) > 0 ? `<span class="module-crud-status is-info">${esc(formatNumber(row.pms_rule_count))} Rule</span><br><span class="muted">${esc(asArray(row.pms_template_codes).join("، "))}</span>` : `<span class="module-crud-status is-neutral">بدون Rule</span>`}</td>
           </tr>
         `
       )
-      .join("") || `<tr><td colspan="13">${renderEmpty("برای فیلتر فعلی BOQ فعالی پیدا نشد.")}</td></tr>`;
+      .join("") || `<tr><td colspan="14">${renderEmpty("برای فیلتر فعلی BOQ فعالی پیدا نشد.")}</td></tr>`;
 
   table.innerHTML = `
     <div class="cs-table-title">
@@ -550,6 +582,7 @@ function renderContracts(root: HTMLElement): void {
           <tr>
             <th>کد BOQ</th><th>شرح</th><th>پروژه</th><th>قرارداد / سازمان</th><th>واحد</th>
             <th>مقدار پیمان</th><th>تاییدشده</th><th>آماده</th><th>رزرو</th><th>مانده</th><th>نرخ</th><th>مبلغ</th><th>منابع</th>
+            <th>PMS</th>
           </tr>
         </thead>
         <tbody>${body}</tbody>
@@ -641,6 +674,7 @@ function renderEligible(root: HTMLElement, deps: ContractStatementsUiDeps): void
             <td>${esc(row.contract_number || "-")}<br><span class="muted">${esc(row.organization_name || "-")}</span></td>
             <td>${esc(dateText(row.verified_at))}</td>
             <td><span class="module-crud-status is-${sourceStatusClass(row.source_status)}">${esc(sourceStatusLabel(row.source_status))}</span></td>
+            <td>${pmsGateBadge(row)}</td>
             <td class="num"><b>${esc(formatNumber(row.quantity))}</b></td>
             <td class="num">${esc(formatNumber(row.unit_rate))}</td>
             <td class="num"><b>${esc(formatNumber(row.gross_amount))}</b></td>
@@ -648,7 +682,7 @@ function renderEligible(root: HTMLElement, deps: ContractStatementsUiDeps): void
           </tr>
         `;
       })
-      .join("") || `<tr><td colspan="11">${renderEmpty(state.sourceStatus === "READY" ? "منبع تاییدشده و مصرف‌نشده‌ای وجود ندارد." : "منبعی برای این وضعیت وجود ندارد.")}</td></tr>`;
+      .join("") || `<tr><td colspan="12">${renderEmpty(state.sourceStatus === "READY" ? "منبع تاییدشده و مصرف‌نشده‌ای وجود ندارد." : "منبعی برای این وضعیت وجود ندارد.")}</td></tr>`;
 
   table.innerHTML = `
     <div class="cs-table-title">
@@ -665,7 +699,7 @@ function renderEligible(root: HTMLElement, deps: ContractStatementsUiDeps): void
           <tr>
             <th class="cs-check-cell"><input type="checkbox" data-cs-action="toggle-all-sources" ${allSelected ? "checked" : ""} ${toggleDisabled} aria-label="انتخاب همه"></th>
             <th>منبع</th><th>BOQ</th><th>فعالیت</th><th>قرارداد / سازمان</th><th>تاریخ</th><th>وضعیت</th>
-            <th>مقدار</th><th>نرخ</th><th>مبلغ</th><th>هشدار</th>
+            <th>PMS</th><th>مقدار</th><th>نرخ</th><th>مبلغ</th><th>هشدار</th>
           </tr>
         </thead>
         <tbody>${body}</tbody>
@@ -755,7 +789,7 @@ function lineSourcesTable(line: any): string {
         <div class="cs-source-snapshot">
           <strong>منابع snapshot شده</strong>
           <table class="edms-table compact cs-nested-table">
-            <thead><tr><th>منبع</th><th>فعالیت</th><th>پکیج</th><th>تاریخ تایید</th><th>مقدار</th><th>مبلغ</th></tr></thead>
+            <thead><tr><th>منبع</th><th>فعالیت</th><th>پکیج</th><th>تاریخ تایید</th><th>PMS</th><th>Rule / Mapping</th><th>مقدار</th><th>مبلغ</th></tr></thead>
             <tbody>
               ${sources
                 .map(
@@ -765,6 +799,8 @@ function lineSourcesTable(line: any): string {
                       <td>${esc(source.activity_code || "-")}<br><span class="muted">${esc(source.activity_title || "-")}</span></td>
                       <td>${esc(source.work_package || "-")}</td>
                       <td>${esc(dateText(source.verified_at))}</td>
+                      <td>${pmsGateBadge(source)}</td>
+                      <td><code>${esc(source.pms_rule_id || "-")}</code><br><span class="muted">Mapping: ${esc(source.pms_mapping_id || "-")}</span></td>
                       <td class="num"><b>${esc(formatNumber(source.supervisor_approved_quantity))}</b></td>
                       <td class="num">${esc(formatNumber(source.gross_amount))}</td>
                     </tr>

@@ -18,6 +18,12 @@
             search: "",
         },
         editing: null,
+        pms: {
+            openFor: null,
+            loading: false,
+            payload: null,
+            selected: new Set(),
+        },
     };
 
     function root() {
@@ -223,6 +229,20 @@
         return `<span class="payment-boq-status is-${isActive ? "active" : "inactive"}">${isActive ? "فعال" : "غیرفعال"}</span>`;
     }
 
+    function pmsRuleKey(templateId, stepCode) {
+        return `${Number(templateId || 0)}::${upper(stepCode)}`;
+    }
+
+    function pmsSummary(row) {
+        const count = Number(row.pms_rule_count || 0);
+        const codes = asArray(row.pms_template_codes).filter(Boolean);
+        if (count <= 0) return `<span class="payment-boq-pms-pill is-empty">بدون PMS</span>`;
+        return `
+            <span class="payment-boq-pms-pill">${esc(formatNumber(count, 0))} Rule</span>
+            ${codes.length ? `<small class="payment-boq-pms-codes">${esc(codes.join("، "))}</small>` : ""}
+        `;
+    }
+
     function rowDataset(row) {
         return `
             data-id="${Number(row.id || 0)}"
@@ -245,7 +265,7 @@
         if (!rows.length) {
             return `
                 <tr>
-                    <td colspan="10" class="payment-boq-empty">
+                    <td colspan="11" class="payment-boq-empty">
                         <span class="material-icons-round">request_quote</span>
                         <strong>آیتم BOQ ثبت نشده است.</strong>
                         <small>برای شروع، یک آیتم اضافه کنید یا فایل Excel را وارد کنید.</small>
@@ -269,10 +289,14 @@
                 <td class="payment-boq-number">${esc(formatNumber(row.contract_quantity))}</td>
                 <td class="payment-boq-number">${esc(formatNumber(row.unit_rate))}</td>
                 <td><span class="payment-boq-count-pill">${esc(formatNumber(row.activity_count ?? 0, 0))}</span></td>
+                <td class="payment-boq-pms-cell">${pmsSummary(row)}</td>
                 <td>${statusPill(row.is_active !== false)}</td>
                 <td class="payment-boq-number">${esc(formatNumber(row.sort_order ?? 0, 0))}</td>
                 <td class="payment-boq-actions-cell">
                     ${canUpdate() ? `
+                        <button type="button" class="btn-archive-icon" data-boq-action="pms" data-id="${Number(row.id || 0)}" data-title="${esc(row.title || row.item_code || "")}" title="PMS پرداخت">
+                            <span class="material-icons-round">account_tree</span>
+                        </button>
                         <button type="button" class="btn-archive-icon" data-boq-action="edit" ${rowDataset(row)} title="ویرایش">
                             <span class="material-icons-round">edit</span>
                         </button>
@@ -302,6 +326,65 @@
                     <span class="payment-boq-page-label">صفحه ${esc(formatNumber(page, 0))} / ${esc(formatNumber(pages, 0))}</span>
                     <button type="button" class="btn btn-secondary" data-boq-action="next-page" ${page >= pages ? "disabled" : ""}>بعدی</button>
                 </div>
+            </div>
+        `;
+    }
+
+    function renderPmsDrawer() {
+        const pms = state.pms || {};
+        if (!pms.openFor) return "";
+        const payload = pms.payload || {};
+        const templates = asArray(payload.templates);
+        const selected = pms.selected instanceof Set ? pms.selected : new Set();
+        const disabled = canUpdate() ? "" : " disabled";
+        const body = pms.loading
+            ? `<div class="payment-boq-empty"><strong>در حال دریافت PMS...</strong></div>`
+            : templates.length
+              ? templates.map((template) => `
+                    <section class="payment-boq-pms-template">
+                        <div class="payment-boq-pms-template-head">
+                            <strong>${esc(template.pms_template_code || "-")}</strong>
+                            <span>${esc(template.pms_template_title || "")}</span>
+                            <small>${esc(formatNumber(asArray(template.activities).length, 0))} فعالیت</small>
+                        </div>
+                        <div class="payment-boq-pms-step-grid">
+                            ${asArray(template.steps).map((step) => {
+                                const key = pmsRuleKey(template.pms_template_id, step.step_code);
+                                const checked = selected.has(key) ? " checked" : "";
+                                return `
+                                    <label class="payment-boq-pms-step">
+                                        <input type="checkbox" data-boq-pms-rule="${esc(key)}" data-template-id="${Number(template.pms_template_id || 0)}" data-step-code="${esc(step.step_code || "")}"${checked}${disabled}>
+                                        <span>
+                                            <b>${esc(step.step_code || "-")}</b>
+                                            <small>${esc(step.step_title || "")}</small>
+                                        </span>
+                                    </label>
+                                `;
+                            }).join("")}
+                        </div>
+                    </section>
+                `).join("")
+              : `<div class="payment-boq-empty"><strong>برای این BOQ فعالیت PMSدار متصل نشده است.</strong><small>ابتدا فعالیت‌های کاتالوگ را به این BOQ و PMS متصل کنید.</small></div>`;
+        return `
+            <div class="contractor-settings-drawer payment-boq-pms-drawer" data-boq-pms-drawer>
+                <div class="contractor-settings-drawer-backdrop" data-boq-action="close-pms"></div>
+                <section class="contractor-settings-drawer-panel" role="dialog" aria-modal="true">
+                    <div class="contractor-settings-drawer-header">
+                        <div>
+                            <h3>PMS پرداخت BOQ</h3>
+                            <p>${esc(pms.title || "انتخاب مرحله‌های بازکننده پرداخت")}</p>
+                        </div>
+                        <button type="button" class="btn-archive-icon" data-boq-action="close-pms" title="بستن"><span class="material-icons-round">close</span></button>
+                    </div>
+                    <div class="contractor-settings-drawer-body">
+                        <div class="payment-boq-pms-note">PMS فقط مرحله پرداخت را باز می‌کند و هیچ درصد یا وزنی در مبلغ اعمال نمی‌شود.</div>
+                        ${body}
+                    </div>
+                    <div class="contractor-settings-drawer-footer">
+                        <button type="button" class="btn btn-secondary" data-boq-action="close-pms">لغو</button>
+                        ${canUpdate() ? `<button type="button" class="btn btn-primary" data-boq-action="save-pms" ${pms.loading ? "disabled" : ""}>ذخیره PMS</button>` : ""}
+                    </div>
+                </section>
             </div>
         `;
     }
@@ -419,7 +502,7 @@
                     <table class="edms-table compact payment-boq-table">
                         <thead>
                             <tr>
-                                <th>کد / شرح</th><th>پروژه</th><th>سازمان / قرارداد</th><th>واحد</th><th>مقدار پیمان</th><th>نرخ واحد</th><th>فعالیت‌ها</th><th>وضعیت</th><th>ترتیب</th><th>عملیات</th>
+                                <th>کد / شرح</th><th>پروژه</th><th>سازمان / قرارداد</th><th>واحد</th><th>مقدار پیمان</th><th>نرخ واحد</th><th>فعالیت‌ها</th><th>PMS</th><th>وضعیت</th><th>ترتیب</th><th>عملیات</th>
                             </tr>
                         </thead>
                         <tbody>${renderRows()}</tbody>
@@ -427,6 +510,7 @@
                 </div>
                 ${renderPagination()}
                 ${renderEditor()}
+                ${renderPmsDrawer()}
             </section>
         `;
     }
@@ -510,6 +594,63 @@
             return true;
         } catch (error) {
             notify("error", error.message || "غیرفعال‌سازی BOQ ناموفق بود.");
+            return false;
+        }
+    }
+
+    async function openPms(button) {
+        const id = Number(button?.dataset?.id || 0);
+        if (id <= 0) return false;
+        state.pms = {
+            openFor: id,
+            title: norm(button?.dataset?.title || ""),
+            loading: true,
+            payload: null,
+            selected: new Set(),
+        };
+        render();
+        try {
+            const payload = await request(`${ENDPOINT}/${id}/pms-options`);
+            const selected = new Set();
+            asArray(payload.active_rules || payload.rules)
+                .filter((rule) => rule?.is_active !== false)
+                .forEach((rule) => selected.add(pmsRuleKey(rule.pms_template_id, rule.unlock_step_code)));
+            state.pms = {
+                ...state.pms,
+                loading: false,
+                payload,
+                selected,
+            };
+            render();
+            return true;
+        } catch (error) {
+            notify("error", error.message || "دریافت PMS BOQ ناموفق بود.");
+            state.pms = { openFor: null, loading: false, payload: null, selected: new Set() };
+            render();
+            return false;
+        }
+    }
+
+    async function savePms() {
+        const id = Number(state.pms?.openFor || 0);
+        if (id <= 0) return false;
+        const selected = state.pms?.selected instanceof Set ? state.pms.selected : new Set();
+        const rules = Array.from(selected).map((key) => {
+            const [templateId, stepCode] = String(key || "").split("::");
+            return {
+                pms_template_id: Number(templateId || 0),
+                unlock_step_code: upper(stepCode || ""),
+            };
+        }).filter((rule) => rule.pms_template_id > 0 && rule.unlock_step_code);
+        try {
+            await request(`${ENDPOINT}/${id}/pms-rules`, { method: "POST", body: JSON.stringify({ rules }) });
+            notify("success", "Ruleهای PMS ذخیره شد.");
+            state.pms = { openFor: null, loading: false, payload: null, selected: new Set() };
+            await load(true);
+            window.dispatchEvent(new CustomEvent("payment-boq:updated"));
+            return true;
+        } catch (error) {
+            notify("error", error.message || "ذخیره PMS BOQ ناموفق بود.");
             return false;
         }
     }
@@ -598,7 +739,13 @@
                 state.editing = null;
                 render();
             }
+            if (action === "pms") void openPms(actionEl);
+            if (action === "close-pms") {
+                state.pms = { openFor: null, loading: false, payload: null, selected: new Set() };
+                render();
+            }
             if (action === "save") void save();
+            if (action === "save-pms") void savePms();
             if (action === "delete") void deleteItem(actionEl);
             if (action === "reload") {
                 state.pagination.page = 1;
@@ -656,6 +803,17 @@
                 state.pagination.page_size = Number(target.value || 100) || 100;
                 state.pagination.page = 1;
                 void load(true);
+                return;
+            }
+            if (target.matches("[data-boq-pms-rule]")) {
+                const selected = state.pms?.selected instanceof Set ? state.pms.selected : new Set();
+                const key = target.dataset.boqPmsRule || "";
+                if (key) {
+                    if (target.checked) selected.add(key);
+                    else selected.delete(key);
+                }
+                state.pms.selected = selected;
+                render();
                 return;
             }
             if (target.matches('[data-boq-field="organization_id"]')) {

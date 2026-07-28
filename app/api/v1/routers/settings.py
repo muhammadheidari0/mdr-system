@@ -39,7 +39,7 @@ from app.db.models import (
     SiteLogActivityCatalog, SiteLogRoleCatalog, SiteLogWorkSectionCatalog, SiteLogLocationCatalog, SiteLogEquipmentCatalog, SiteLogMaterialCatalog, SiteLogUnitCatalog, SiteLogEquipmentStatusCatalog,
     SiteLogAttachmentTypeCatalog, SiteLogIssueTypeCatalog, SiteLogShiftCatalog, SiteLogWeatherCatalog,
     SiteLogActivityPaymentItem, SiteLogActivityPmsMapping, SiteLogActivityPmsStep, SiteLogPmsTemplate, SiteLogPmsTemplateStep,
-    PaymentContractItem,
+    PaymentContractItem, PaymentContractItemPmsRule,
 )
 
 # ✅ استفاده از سرویس Seed
@@ -462,6 +462,16 @@ class PaymentContractItemDeleteIn(BaseModel):
     id: int = Field(..., ge=1)
 
 
+class PaymentContractItemPmsRuleIn(BaseModel):
+    id: Optional[int] = Field(default=None, ge=1)
+    pms_template_id: int = Field(..., ge=1)
+    unlock_step_code: str = Field(..., min_length=1, max_length=64)
+
+
+class PaymentContractItemPmsRulesIn(BaseModel):
+    rules: List[PaymentContractItemPmsRuleIn] = Field(default_factory=list)
+
+
 class SiteLogActivityCatalogBulkUpdateIn(BaseModel):
     activity_ids: List[int] = Field(..., min_length=1)
     organization_id: Optional[int] = Field(default=None, ge=1)
@@ -524,6 +534,12 @@ def _norm(s: Any) -> str:
 
 def _upper(s: Any) -> str:
     return _norm(s).upper()
+
+
+def _to_iso(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return None
 
 
 def _db_has_table(db: Session, table_name: str) -> bool:
@@ -844,6 +860,12 @@ def _serialize_site_log_activity_catalog_row(row: SiteLogActivityCatalog) -> Dic
 def _serialize_payment_contract_item(row: PaymentContractItem) -> Dict[str, Any]:
     contract = getattr(row, "organization_contract", None)
     organization = getattr(row, "organization", None)
+    active_pms_rules = [
+        rule
+        for rule in (getattr(row, "pms_rules", []) or [])
+        if bool(getattr(rule, "is_active", False))
+    ]
+    pms_template_codes = sorted({_upper(getattr(rule, "pms_template_code", None)) for rule in active_pms_rules if _upper(getattr(rule, "pms_template_code", None))})
     return {
         "id": int(row.id or 0),
         "project_code": _upper(row.project_code),
@@ -872,6 +894,8 @@ def _serialize_payment_contract_item(row: PaymentContractItem) -> Dict[str, Any]
                 if int(getattr(link, "activity_catalog_id", 0) or 0) > 0
             }
         ),
+        "pms_rule_count": len(active_pms_rules),
+        "pms_template_codes": pms_template_codes,
     }
 
 
@@ -1027,6 +1051,7 @@ def _load_payment_contract_item_or_404(db: Session, item_id: int) -> PaymentCont
             joinedload(PaymentContractItem.organization_contract),
             selectinload(PaymentContractItem.activity_catalog_rows),
             selectinload(PaymentContractItem.activity_catalog_links),
+            selectinload(PaymentContractItem.pms_rules),
         )
         .filter(PaymentContractItem.id == int(item_id))
         .first()
@@ -1110,6 +1135,116 @@ def _serialize_activity_pms_summary(mapping: SiteLogActivityPmsMapping | None) -
         "pms_status": status,
         "pms_status_label": "قدیمی شده" if status == "stale" else "دارای PMS",
         "pms_steps": steps,
+    }
+
+
+def _payment_boq_pms_activity_rows(db: Session, item_id: int) -> List[SiteLogActivityCatalog]:
+    return (
+        db.query(SiteLogActivityCatalog)
+        .options(
+            joinedload(SiteLogActivityCatalog.pms_mapping).joinedload(SiteLogActivityPmsMapping.template),
+            joinedload(SiteLogActivityCatalog.pms_mapping).selectinload(SiteLogActivityPmsMapping.steps),
+            selectinload(SiteLogActivityCatalog.payment_item_links),
+        )
+        .outerjoin(
+            SiteLogActivityPaymentItem,
+            SiteLogActivityPaymentItem.activity_catalog_id == SiteLogActivityCatalog.id,
+        )
+        .filter(
+            SiteLogActivityCatalog.is_active == True,
+            or_(
+                SiteLogActivityCatalog.payment_contract_item_id == int(item_id),
+                SiteLogActivityPaymentItem.payment_contract_item_id == int(item_id),
+            ),
+        )
+        .order_by(SiteLogActivityCatalog.project_code.asc(), SiteLogActivityCatalog.activity_code.asc())
+        .distinct()
+        .all()
+    )
+
+
+def _serialize_payment_boq_pms_rule(rule: PaymentContractItemPmsRule) -> Dict[str, Any]:
+    return {
+        "id": int(rule.id or 0),
+        "payment_contract_item_id": int(rule.payment_contract_item_id or 0),
+        "pms_template_id": int(rule.pms_template_id or 0) or None,
+        "pms_template_code": _upper(rule.pms_template_code),
+        "pms_template_title": _norm(rule.pms_template_title) or None,
+        "pms_template_version": int(rule.pms_template_version or 0) or None,
+        "unlock_step_code": _upper(rule.unlock_step_code),
+        "unlock_step_title": _norm(rule.unlock_step_title) or None,
+        "unlock_step_sort_order": int(rule.unlock_step_sort_order or 0),
+        "is_active": bool(rule.is_active),
+        "created_at": _to_iso(rule.created_at),
+        "updated_at": _to_iso(rule.updated_at),
+    }
+
+
+def _payment_boq_pms_options_payload(db: Session, item: PaymentContractItem) -> Dict[str, Any]:
+    rows = _payment_boq_pms_activity_rows(db, int(item.id or 0))
+    templates: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        mapping = getattr(row, "pms_mapping", None)
+        if not mapping:
+            continue
+        template_id = int(getattr(mapping, "template_id", 0) or 0)
+        if template_id <= 0:
+            continue
+        template = getattr(mapping, "template", None)
+        entry = templates.setdefault(
+            template_id,
+            {
+                "pms_template_id": template_id,
+                "pms_template_code": _upper(getattr(mapping, "template_code", None)),
+                "pms_template_title": _norm(getattr(mapping, "template_title", None)) or None,
+                "pms_template_version": int(getattr(mapping, "snapshot_version", 0) or getattr(template, "version", 0) or 0) or None,
+                "pms_mapping_ids": set(),
+                "activities": [],
+                "steps": {},
+            },
+        )
+        entry["pms_mapping_ids"].add(int(mapping.id or 0))
+        entry["activities"].append(
+            {
+                "id": int(row.id or 0),
+                "project_code": _upper(row.project_code),
+                "activity_code": _upper(row.activity_code),
+                "activity_title": _norm(row.activity_title),
+                "pms_mapping_id": int(mapping.id or 0),
+            }
+        )
+        for step in sorted(getattr(mapping, "steps", []) or [], key=lambda item: (int(getattr(item, "sort_order", 0) or 0), int(getattr(item, "id", 0) or 0))):
+            if not bool(getattr(step, "is_active", False)):
+                continue
+            step_code = _upper(getattr(step, "step_code", None))
+            if not step_code:
+                continue
+            entry["steps"].setdefault(
+                step_code,
+                {
+                    "step_code": step_code,
+                    "step_title": _norm(getattr(step, "step_title", None)) or None,
+                    "sort_order": int(getattr(step, "sort_order", 0) or 0),
+                },
+            )
+    rules = sorted(getattr(item, "pms_rules", []) or [], key=lambda rule: int(rule.id or 0))
+    template_items: List[Dict[str, Any]] = []
+    for template in templates.values():
+        steps = sorted(template["steps"].values(), key=lambda step: (int(step.get("sort_order") or 0), str(step.get("step_code") or "")))
+        template_items.append(
+            {
+                **{key: value for key, value in template.items() if key not in {"steps", "pms_mapping_ids"}},
+                "pms_mapping_ids": sorted(template["pms_mapping_ids"]),
+                "steps": steps,
+            }
+        )
+    template_items.sort(key=lambda item: (_upper(item.get("pms_template_code")), int(item.get("pms_template_id") or 0)))
+    return {
+        "ok": True,
+        "item": _serialize_payment_contract_item(item),
+        "templates": template_items,
+        "rules": [_serialize_payment_boq_pms_rule(rule) for rule in rules],
+        "active_rules": [_serialize_payment_boq_pms_rule(rule) for rule in rules if bool(rule.is_active)],
     }
 
 
@@ -4723,6 +4858,7 @@ def _payment_contract_items_query(
         joinedload(PaymentContractItem.organization_contract),
         selectinload(PaymentContractItem.activity_catalog_rows),
         selectinload(PaymentContractItem.activity_catalog_links),
+        selectinload(PaymentContractItem.pms_rules),
     )
     project_value = _upper(project_code)
     if project_value:
@@ -5149,6 +5285,109 @@ def delete_payment_contract_item(
     )
     db.commit()
     return {"ok": True, "item": after}
+
+
+@router.get("/payment-contract-items/{item_id}/pms-options")
+def payment_contract_item_pms_options(
+    item_id: int,
+    db: Session = Depends(get_db),
+    _: DbUser = Depends(require_permission("settings:read")),
+):
+    item = _load_payment_contract_item_or_404(db, int(item_id))
+    return _payment_boq_pms_options_payload(db, item)
+
+
+@router.post("/payment-contract-items/{item_id}/pms-rules")
+def save_payment_contract_item_pms_rules(
+    item_id: int,
+    payload: PaymentContractItemPmsRulesIn,
+    db: Session = Depends(get_db),
+    current_user: DbUser = Depends(require_permission("settings:update")),
+):
+    item = _load_payment_contract_item_or_404(db, int(item_id))
+    before = _payment_boq_pms_options_payload(db, item)
+    available: Dict[tuple[int, str], Dict[str, Any]] = {}
+    for template in before.get("templates") or []:
+        template_id = int(template.get("pms_template_id") or 0)
+        if template_id <= 0:
+            continue
+        for step in template.get("steps") or []:
+            step_code = _upper(step.get("step_code"))
+            if not step_code:
+                continue
+            available[(template_id, step_code)] = {
+                "pms_template_id": template_id,
+                "pms_template_code": _upper(template.get("pms_template_code")),
+                "pms_template_title": _norm(template.get("pms_template_title")) or None,
+                "pms_template_version": int(template.get("pms_template_version") or 0) or None,
+                "unlock_step_code": step_code,
+                "unlock_step_title": _norm(step.get("step_title")) or None,
+                "unlock_step_sort_order": int(step.get("sort_order") or 0),
+            }
+
+    desired: Dict[tuple[int, str], Dict[str, Any]] = {}
+    for raw_rule in payload.rules or []:
+        template_id = int(raw_rule.pms_template_id or 0)
+        step_code = _upper(raw_rule.unlock_step_code)
+        key = (template_id, step_code)
+        option = available.get(key)
+        if not option:
+            raise HTTPException(
+                status_code=400,
+                detail=f"PMS unlock step is not available for this BOQ item: template={template_id}, step={step_code}",
+            )
+        desired[key] = option
+
+    now = datetime.utcnow()
+    existing = (
+        db.query(PaymentContractItemPmsRule)
+        .filter(PaymentContractItemPmsRule.payment_contract_item_id == int(item.id or 0))
+        .order_by(PaymentContractItemPmsRule.id.asc())
+        .all()
+    )
+    existing_by_key: Dict[tuple[int, str], PaymentContractItemPmsRule] = {}
+    for rule in existing:
+        key = (int(rule.pms_template_id or 0), _upper(rule.unlock_step_code))
+        existing_by_key[key] = rule
+        if key not in desired and bool(rule.is_active):
+            rule.is_active = False
+            rule.updated_at = now
+            rule.updated_by_user_id = current_user.id
+
+    for key, option in desired.items():
+        rule = existing_by_key.get(key)
+        if rule is None:
+            rule = PaymentContractItemPmsRule(
+                payment_contract_item_id=int(item.id or 0),
+                created_at=now,
+                created_by_user_id=current_user.id,
+            )
+            db.add(rule)
+        rule.pms_template_id = option["pms_template_id"]
+        rule.pms_template_code = option["pms_template_code"]
+        rule.pms_template_title = option["pms_template_title"]
+        rule.pms_template_version = option["pms_template_version"]
+        rule.unlock_step_code = option["unlock_step_code"]
+        rule.unlock_step_title = option["unlock_step_title"]
+        rule.unlock_step_sort_order = option["unlock_step_sort_order"]
+        rule.is_active = True
+        rule.updated_at = now
+        rule.updated_by_user_id = current_user.id
+
+    db.flush()
+    db.expire(item, ["pms_rules"])
+    after = _payment_boq_pms_options_payload(db, _load_payment_contract_item_or_404(db, int(item.id or 0)))
+    _audit_log(
+        db,
+        actor=current_user,
+        action="payment_contract_item.pms_rules.save",
+        target_type="payment_contract_item",
+        target_key=str(item.id),
+        before=before,
+        after=after,
+    )
+    db.commit()
+    return after
 
 
 @router.get("/payment-contract-items/template")

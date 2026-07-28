@@ -17,6 +17,7 @@ type ContractStatementContext = {
   contractNumber: string;
   activityCode: string;
   paymentItemId: number;
+  pmsMappingId?: number;
 };
 
 function uniqueCode(prefix: string, size = 10): string {
@@ -51,7 +52,7 @@ async function seedVerifiedPaymentSource(
   request: APIRequestContext,
   baseUrl: string,
   headers: Record<string, string>,
-  options: { verify?: boolean } = {}
+  options: { verify?: boolean; withPms?: boolean } = {}
 ): Promise<ContractStatementContext> {
   const jsonHeaders = { ...headers, "Content-Type": "application/json" };
   const projectCode = uniqueCode("CSP", 10);
@@ -120,6 +121,38 @@ async function seedVerifiedPaymentSource(
   const activityId = Number(activityBody?.item?.id || 0);
   expect(activityId).toBeGreaterThan(0);
 
+  let pmsTemplateId = 0;
+  let pmsMappingId = 0;
+  if (options.withPms) {
+    const pmsBody = await expectOkJson(
+      await request.post(`${baseUrl}/api/v1/settings/site-log-pms/templates/upsert`, {
+        headers: jsonHeaders,
+        data: {
+          code: uniqueCode("CSPMS", 12),
+          title: "E2E Contract Statement PMS",
+          sort_order: 10,
+          is_active: true,
+          steps: [
+            { step_code: "WORK", step_title: "Work Done", weight_pct: 50, sort_order: 10, is_active: true },
+            { step_code: "QC", step_title: "QC Accepted", weight_pct: 50, sort_order: 20, is_active: true },
+          ],
+        },
+      }),
+      "contract statements pms template upsert"
+    );
+    pmsTemplateId = Number(pmsBody?.item?.id || 0);
+    expect(pmsTemplateId).toBeGreaterThan(0);
+    const mappingBody = await expectOkJson(
+      await request.post(`${baseUrl}/api/v1/settings/site-log-pms/mappings/apply`, {
+        headers: jsonHeaders,
+        data: { activity_ids: [activityId], template_id: pmsTemplateId, overwrite: false },
+      }),
+      "contract statements pms mapping apply"
+    );
+    pmsMappingId = Number((mappingBody?.items || [])[0]?.pms_mapping_id || 0);
+    expect(pmsMappingId).toBeGreaterThan(0);
+  }
+
   const paymentBody = await expectOkJson(
     await request.post(`${baseUrl}/api/v1/settings/payment-contract-items/upsert`, {
       headers: jsonHeaders,
@@ -165,6 +198,7 @@ async function seedVerifiedPaymentSource(
             activity_code: activityCode,
             activity_title: "E2E contract statement activity",
             source_system: "CATALOG",
+            ...(pmsMappingId ? { pms_mapping_id: pmsMappingId, pms_step_code: "WORK" } : {}),
             block: "Zone A",
             floor: "L01",
             unit: "m2",
@@ -206,6 +240,23 @@ async function seedVerifiedPaymentSource(
     "contract statements boq quantity patch"
   );
 
+  if (options.withPms) {
+    await expectOkJson(
+      await request.patch(`${baseUrl}/api/v1/project-control/activity-measurements/${rowId}`, {
+        headers: jsonHeaders,
+        data: { supervisor_pms_step_code: "QC" },
+      }),
+      "contract statements supervisor pms step patch"
+    );
+    await expectOkJson(
+      await request.post(`${baseUrl}/api/v1/settings/payment-contract-items/${paymentItemId}/pms-rules`, {
+        headers: jsonHeaders,
+        data: { rules: [{ pms_template_id: pmsTemplateId, unlock_step_code: "QC" }] },
+      }),
+      "contract statements payment boq pms rule save"
+    );
+  }
+
   if (options.verify !== false) {
     await expectOkJson(
       await request.post(`${baseUrl}/api/v1/project-control/activity-measurements/${rowId}/transition`, {
@@ -216,7 +267,7 @@ async function seedVerifiedPaymentSource(
     );
   }
 
-  return { projectCode, disciplineCode, organizationId, contractId, organizationName, contractNumber, activityCode, paymentItemId };
+  return { projectCode, disciplineCode, organizationId, contractId, organizationName, contractNumber, activityCode, paymentItemId, pmsMappingId };
 }
 
 async function openContractsHub(page: Page, context: ContractStatementContext, sourceStatus = "READY"): Promise<void> {
@@ -258,7 +309,7 @@ test("contracts hub creates a draft from eligible sources and shows statement dr
   const resolvedBaseUrl = resolveBaseUrl(baseURL);
   const token = await apiLoginToken(request, resolvedBaseUrl);
   const headers = bearerHeaders(token);
-  const context = await seedVerifiedPaymentSource(request, resolvedBaseUrl, headers);
+  const context = await seedVerifiedPaymentSource(request, resolvedBaseUrl, headers, { withPms: true });
 
   await seedAuthToken(page, request, resolvedBaseUrl);
   await page.goto("/");
@@ -268,6 +319,7 @@ test("contracts hub creates a draft from eligible sources and shows statement dr
   const table = root.locator("[data-cs-table]");
   await expect(root.locator("[data-cs-kpis]")).toContainText("منبع آماده", { timeout: 20_000 });
   await expect(table).toContainText("E2E payment statement BOQ", { timeout: 20_000 });
+  await expect(table).toContainText("PMS آزاد", { timeout: 20_000 });
 
   await table.locator("input[data-cs-source-key]").first().check();
   await expect(root.locator(".cs-selection-bar")).toContainText("۱ منبع انتخاب شده");
@@ -283,13 +335,14 @@ test("contracts hub creates a draft from eligible sources and shows statement dr
   await expect(table).toContainText("پیش‌نویس", { timeout: 20_000 });
   await expect(root.locator(".cs-drawer-shell")).toBeVisible({ timeout: 20_000 });
   await expect(root.locator(".cs-drawer-shell")).toContainText("E2E payment statement BOQ");
+  await expect(root.locator(".cs-drawer-shell")).toContainText("Mapping");
 
   await root.locator(".cs-drawer-header [data-cs-action='close-drawer']").click();
   await expect(root.locator(".cs-drawer-shell")).toHaveCount(0);
   await root.locator("[data-cs-tab='eligible']").click();
   await expect(table).toContainText("منبع تاییدشده و مصرف‌نشده‌ای وجود ندارد.", { timeout: 20_000 });
   await root.locator("[data-cs-source-status='RESERVED']").click();
-  await expect(table).toContainText("رزرو شده", { timeout: 20_000 });
+  await expect(table).toContainText("رزرو/مصرف‌شده", { timeout: 20_000 });
   await expect(table).toContainText("E2E payment statement BOQ", { timeout: 20_000 });
   await expect(table.locator("input[data-cs-source-key]").first()).toBeDisabled();
 

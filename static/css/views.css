@@ -9715,6 +9715,41 @@ body.permit-qc-drawer-open {
     background: #ecfeff;
 }
 
+.payment-boq-pms-cell {
+    min-width: 120px;
+}
+
+.payment-boq-pms-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 9px;
+    border: 1px solid rgba(37, 99, 235, 0.2);
+    border-radius: 999px;
+    background: rgba(37, 99, 235, 0.08);
+    color: #1d4ed8;
+    font-size: 0.76rem;
+    font-weight: 850;
+    white-space: nowrap;
+}
+
+.payment-boq-pms-pill.is-empty {
+    border-color: rgba(100, 116, 139, 0.22);
+    background: rgba(100, 116, 139, 0.08);
+    color: #64748b;
+}
+
+.payment-boq-pms-codes {
+    display: block;
+    margin-top: 4px;
+    color: #64748b;
+    font-size: 0.72rem;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .payment-boq-status.is-active {
     color: #047857;
     background: #dcfce7;
@@ -9777,6 +9812,66 @@ body.permit-qc-drawer-open {
 .payment-boq-empty small {
     margin-top: 4px;
     font-size: 0.78rem;
+}
+
+.payment-boq-pms-note {
+    border: 1px solid rgba(37, 99, 235, 0.18);
+    border-radius: 8px;
+    background: rgba(37, 99, 235, 0.06);
+    color: #1e3a8a;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    font-weight: 750;
+}
+
+.payment-boq-pms-template {
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 12px;
+    background: #fff;
+}
+
+.payment-boq-pms-template-head {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.payment-boq-pms-template-head span,
+.payment-boq-pms-template-head small {
+    color: #64748b;
+}
+
+.payment-boq-pms-step-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px;
+}
+
+.payment-boq-pms-step {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    border: 1px solid #dbeafe;
+    border-radius: 8px;
+    padding: 8px;
+    cursor: pointer;
+}
+
+.payment-boq-pms-step input {
+    margin-top: 4px;
+}
+
+.payment-boq-pms-step span,
+.payment-boq-pms-step small {
+    display: block;
+}
+
+.payment-boq-pms-step small {
+    color: #64748b;
 }
 
 .payment-boq-pagination {

@@ -3737,6 +3737,106 @@
         ]
       }
     },
+    "/api/v1/settings/payment-contract-items/{item_id}/pms-options": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Payment Contract Item Pms Options",
+        "operationId": "payment_contract_item_pms_options_api_v1_settings_payment_contract_items__item_id__pms_options_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings/payment-contract-items/{item_id}/pms-rules": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save Payment Contract Item Pms Rules",
+        "operationId": "save_payment_contract_item_pms_rules_api_v1_settings_payment_contract_items__item_id__pms_rules_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentContractItemPmsRulesIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings/payment-contract-items/template": {
       "get": {
         "tags": [
@@ -38834,6 +38934,52 @@
           "id"
         ],
         "title": "PaymentContractItemDeleteIn"
+      },
+      "PaymentContractItemPmsRuleIn": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "pms_template_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Pms Template Id"
+          },
+          "unlock_step_code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Unlock Step Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pms_template_id",
+          "unlock_step_code"
+        ],
+        "title": "PaymentContractItemPmsRuleIn"
+      },
+      "PaymentContractItemPmsRulesIn": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentContractItemPmsRuleIn"
+            },
+            "type": "array",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "title": "PaymentContractItemPmsRulesIn"
       },
       "PaymentContractItemUpsertIn": {
         "properties": {
